@@ -114,6 +114,9 @@ class Ticker:
     best_bid_micro_usdt: Optional[int]
     best_ask_micro_usdt: Optional[int]
     timestamp: str
+    delta: Optional[Decimal] = None
+    vega_micro_usdt: Optional[int] = None
+    iv: Optional[Decimal] = None
 
 
 @dataclass(frozen=True)
@@ -322,6 +325,9 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
     ask_raw = _pick(raw, "best_ask", "ask")
     bid = _atomic(bid_raw, MICRO_USDT, "best_bid") if bid_raw is not None else None
     ask = _atomic(ask_raw, MICRO_USDT, "best_ask") if ask_raw is not None else None
+    delta_raw = _pick(raw, "delta", "option_delta")
+    vega_raw = _pick(raw, "vega", "option_vega")
+    iv_raw = _pick(raw, "iv", "implied_volatility")
     return Ticker(
         symbol=symbol,
         mark_price_micro_usdt=mark,
@@ -329,6 +335,11 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
         best_bid_micro_usdt=bid,
         best_ask_micro_usdt=ask,
         timestamp=_iso_timestamp(_pick(raw, "timestamp", "ts", "time")),
+        delta=_decimal(delta_raw, "delta") if delta_raw is not None else None,
+        vega_micro_usdt=(
+            _atomic(vega_raw, MICRO_USDT, "vega")
+            if vega_raw is not None else None),
+        iv=_decimal(iv_raw, "iv") if iv_raw is not None else None,
     )
 
 

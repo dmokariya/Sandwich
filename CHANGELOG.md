@@ -24,6 +24,39 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.15.0-PHASE4-STEP4 — CANDIDATE DISPATCH PIPELINE
+
+### Added
+
+- `app/engine/pipeline.py`: 50-trade UTC-day ceiling, Tier 1/2/3 priority
+  ordering, Layer 4 Sentinel interception and matcher handoff.
+- Structural `ForwardProposalResolver` that resolves frozen strategy legs from
+  the instrument cache, live order books and ticker Greeks/IV. Missing books,
+  Greeks, IV or variant direction are skipped fail-closed; no predictive
+  indicator fit was introduced.
+- `CandidateProposal` and `PipelineRunResult` contracts.
+- Matcher failures are rolled back by the matcher and recorded as `SYS` vetoes
+  in `risk_events`.
+- 9 pipeline/resolver tests covering the 50th/51st trade boundary, daily UTC
+  rollover, Tier 1→2→3 ordering, Tier 3-only recovery, Sentinel veto isolation
+  and structural proposal resolution.
+
+### Boundaries
+
+- No live execution, real balances or private endpoints.
+- No database migration.
+- Ticker Greeks/IV and directional variant choices remain caller-supplied
+  inputs; absent values skip, never guess.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.14.0-PHASE4-STEP3 — SESSION HOROLOGY
 
 ### Added

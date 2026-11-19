@@ -216,6 +216,7 @@ self-daemonize and never starts a second server.
 | Experience scorecard | Implemented in Phase 4.1 |
 | Synthetic paper matcher | Implemented in Phase 4.2 |
 | Session horology | Implemented in Phase 4.3 |
+| Candidate dispatch pipeline | Implemented in Phase 4.4 |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |
 | 120-bucket ledger, score events, candle horizon | Implemented in Phase 2 Step 1 |

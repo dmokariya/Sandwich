@@ -61,6 +61,7 @@ make backup
 | Experience scorecard | `app/engine/scorecard.py` | Implemented (Phase 4.1) |
 | Synthetic paper matcher | `app/engine/matcher.py` | Implemented (Phase 4.2) |
 | Session horology | `app/engine/horology.py` | Implemented (Phase 4.3) |
+| Candidate dispatch pipeline | `app/engine/pipeline.py` | Implemented (Phase 4.4) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

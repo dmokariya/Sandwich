@@ -37,8 +37,11 @@ These rules apply to every agent working in this repository.
 - The authorized Phase 4.2 module is `app/engine/matcher.py`: depth-aware
   synthetic fills, atomic order/position writes and fee/TDS tracking.
 - The authorized Phase 4.3 module is `app/engine/horology.py`: family holding
-  horizons, expiry-buffer exits and calendar front-leg checks. Do not add the
-  pipeline until authorized.
+  horizons, expiry-buffer exits and calendar front-leg checks.
+- The authorized Phase 4.4 modules are `app/engine/pipeline.py` (50-trade
+  ceiling, Tier 1/2/3 dispatch, Sentinel interception and matcher handoff) and
+  its structural resolver. Ticker Greeks/IV and variant directions must be
+  supplied; missing inputs are skipped, not invented.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;
