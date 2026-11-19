@@ -4,6 +4,41 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.1.0-INIT — PHASE 1 INITIAL PAPERWORK
+
+### Added
+
+- `SANDWICH_CONSTITUTION.md` (`DOC-SW-CONST-001`, `1.0.0-DRAFT`): paper
+  isolation, no-overfitting law, 7-calendar-day lookback cap, air-gapped risk
+  priority, engine independence and invariant protection.
+- `PROJECT_OVERVIEW.md` (`DOC-SW-OVERVIEW-001`): mission, runtime, resource
+  footprint and PowerStation lifecycle contract.
+- `ARCHITECTURE.md` (`DOC-SW-ARCH-001`): topology, four-tier state machine,
+  break-disposition specification and database standard.
+- `DECISIONS.md`: ADR-001 independent identity/port 6262, ADR-002 integer-only
+  finance, ADR-003 terminal-position predicate, ADR-004 deferred mathematics.
+- `OPEN_QUESTIONS.md`: five owner determinations blocking quantitative work.
+
+### Governance
+
+- All five Phase 1 documents mirrored byte-identically under `docs/`.
+- `protected.manifest.json` re-pinned so the five documents — plus the existing
+  agent rules and schema — fail boot on hash drift.
+- Quantitative scope explicitly labelled `PENDING OWNER SPECIFICATION &
+  ARCHITECTURAL FREEZE`; no formula, threshold, fee rate or regime rule was
+  introduced.
+- No runtime/application code was changed or generated in this phase.
+
+### Verification
+
+- `make verify`: all doctrine gates pass, including `T-DOC-03`
+  paper-isolation/no-overfitting token scan.
+- `make test`: 63 tests pass.
+- No live order path, order-matching loop, backtest engine or unapproved
+  mathematical formula exists in the repository.
+
+---
+
 ## 2026-11-19 — 0.1.0 — ARCHITECTURAL SCAFFOLD
 
 ### Added

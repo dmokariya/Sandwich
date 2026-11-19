@@ -4,6 +4,7 @@
 Checks:
   T-DOC-01  protected manifest hashes
   T-DOC-02  root/docs mirror parity
+  T-DOC-03  paper isolation: no order-capability or overfitting tokens in code
   T-DOC-07  migration is generated from the canonical schema document
   T-DOC-08  identity scrub (no source-project or legacy-port residue)
   T-DOC-09  domain purge (no strategy, broker or statutory-cost modules)
@@ -65,6 +66,13 @@ BACKGROUND_PATTERNS = (
     "schedule.every",
     "setInterval(",
 )
+CODE_SUFFIXES = {".py", ".js", ".ts", ".sql", ".sh"}
+CAPABILITY_PATTERN = re.compile(
+    r"(?i)place_order|modify_order|cancel_order|order_placement|"
+    r"submit_order|broker_write|live_trading|enable_live|"
+    r"backtest|back_test|forward_test|forwardtest|walk_forward|walkforward|"
+    r"curve_fit|hyperopt")
+CAPABILITY_ALLOW = {"tools/ci/verify.py"}
 
 
 def pass_(name, detail=""):
@@ -123,6 +131,25 @@ def check_mirrors():
         fail("T-DOC-02", "mirror drift: {0}".format(", ".join(drifted)))
     else:
         pass_("T-DOC-02", "{0}/{0} mirrors identical".format(len(documents)))
+
+
+def check_paper_isolation():
+    hits = []
+    for path in iter_text_files():
+        if path.suffix not in CODE_SUFFIXES:
+            continue
+        relative = str(path.relative_to(ROOT))
+        if relative in CAPABILITY_ALLOW:
+            continue
+        for number, line in enumerate(
+                path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            if CAPABILITY_PATTERN.search(line):
+                hits.append("{0}:{1}".format(relative, number))
+    if hits:
+        fail("T-DOC-03", "forbidden capability tokens: {0}".format(
+            ", ".join(hits[:5])))
+    else:
+        pass_("T-DOC-03", "paper-only: no order routing or overfitting tokens")
 
 
 def check_schema_sync():
@@ -266,6 +293,7 @@ def check_secrets():
 def main():
     check_protected()
     check_mirrors()
+    check_paper_isolation()
     check_schema_sync()
     check_identity()
     check_domain_purge()

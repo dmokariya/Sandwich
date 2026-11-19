@@ -21,6 +21,10 @@ MANIFEST = ROOT / "protected.manifest.json"
 
 PROTECTED = (
     "docs/SANDWICH_CONSTITUTION.md",
+    "docs/PROJECT_OVERVIEW.md",
+    "docs/ARCHITECTURE.md",
+    "docs/DECISIONS.md",
+    "docs/OPEN_QUESTIONS.md",
     "docs/DATABASE_SCHEMA.md",
     "docs/AGENTS.md",
 )
@@ -37,7 +41,7 @@ def main() -> int:
     manifest = {
         "note": ("Pinned SHA-256 hashes for frozen governance documents. "
                  "Update only with an owner amendment and `make pin`."),
-        "version": "1.0.0",
+        "version": "1.1.0",
         "protected": protected,
     }
     MANIFEST.write_text(

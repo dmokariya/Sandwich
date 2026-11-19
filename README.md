@@ -56,10 +56,11 @@ make backup
 
 ## DOCUMENTATION
 
-Start with `DEVELOPMENT_GUIDE.md`, then `ARCHITECTURE.md`,
-`SANDWICH_CONSTITUTION.md`, `DATABASE_SCHEMA.md` and
-`BACKUP_AND_RECOVERY.md`. Every root specification is mirrored byte-identically
-under `docs/`; `make verify` fails on drift.
+Start with `PROJECT_OVERVIEW.md`, then `SANDWICH_CONSTITUTION.md`,
+`ARCHITECTURE.md`, `DECISIONS.md` and `OPEN_QUESTIONS.md`. Operational detail
+lives in `DEVELOPMENT_GUIDE.md`, `DATABASE_SCHEMA.md`,
+`BACKUP_AND_RECOVERY.md` and `BACKUP.md`. Every root specification is mirrored
+byte-identically under `docs/`; `make verify` fails on drift.
 
 ---
 
