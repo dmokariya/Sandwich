@@ -24,6 +24,38 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.14.0-PHASE4-STEP3 — SESSION HOROLOGY
+
+### Added
+
+- `app/engine/horology.py`: pure `HorologyCheck` evaluation driven by the frozen
+  `app.domain.strategies` family and `max_hold_minutes` registry.
+- 15-minute expiry buffer: all exits at `min(family cap, expiry − 15m)`.
+- Front-leg expiry support for calendar/diagonal positions, with back-leg
+  sequence validation.
+- Naive-UTC and aware-UTC timestamp support; no floating-point epoch seconds.
+- Fail-closed `INVALID_TIME_SEQUENCE` for opened-after-current, current-after-
+  expiry and opened-after-expiry inputs.
+- 12 unit tests covering every frozen strategy, exact 07:45 UTC buffer behavior,
+  time-stop precedence, calendar front/back legs, invalid sequences and unknown
+  strategies.
+
+### Notes
+
+- The Step 4.3 memo's family grouping conflicts with the frozen strategy module;
+  the module is authoritative. For example, `STRAT-15` is SCALP (30m) and
+  `STRAT-19` is RANGE_THETA (12h), not SCALP.
+- No database migration, pipeline or execution code.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.13.0-PHASE4-STEP2 — DEPTH-AWARE PAPER MATCHER
 
 ### Amended

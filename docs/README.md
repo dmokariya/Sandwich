@@ -60,6 +60,7 @@ make backup
 | Layer 4 risk Sentinel | `app/domain/sentinel.py` | Implemented (Phase 3.3) |
 | Experience scorecard | `app/engine/scorecard.py` | Implemented (Phase 4.1) |
 | Synthetic paper matcher | `app/engine/matcher.py` | Implemented (Phase 4.2) |
+| Session horology | `app/engine/horology.py` | Implemented (Phase 4.3) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

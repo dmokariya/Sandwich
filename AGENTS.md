@@ -35,8 +35,10 @@ These rules apply to every agent working in this repository.
   classification, atomic 10-step score updates and observational Welford/LCB
   diagnostics.
 - The authorized Phase 4.2 module is `app/engine/matcher.py`: depth-aware
-  synthetic fills, atomic order/position writes and fee/TDS tracking. Do not add
-  pipeline or horology until authorized.
+  synthetic fills, atomic order/position writes and fee/TDS tracking.
+- The authorized Phase 4.3 module is `app/engine/horology.py`: family holding
+  horizons, expiry-buffer exits and calendar front-leg checks. Do not add the
+  pipeline until authorized.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;

@@ -1,13 +1,14 @@
 # SANDWICH — RISK MANAGEMENT
 
 **Document ID:** `DOC-SW-RISK-001`  
-**Version:** `1.4.0-LOCKED`  
+**Version:** `1.5.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layer 4, out-of-band risk authorization.
 
 This document freezes the crypto risk sentinel, holding horizons, exchange fees,
 funding and fail-closed protocol. The Phase 3.3 implementation is
-`app/domain/sentinel.py`; it must match this document exactly.
+`app/domain/sentinel.py`; the Phase 4.3 horology implementation is
+`app/engine/horology.py`. Both must match this document exactly.
 
 ---
 
