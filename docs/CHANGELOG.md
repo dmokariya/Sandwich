@@ -28,23 +28,23 @@ All notable changes are recorded here. Dates are UTC.
 
 ### Amended
 
-- ADR-010 and `RISK_MANAGEMENT.md` now adopt the depth-aware slippage formula:
-  half-spread, L2 depth impact and mark-price floor, applied once in the fill.
-- The simple spread/LTP formula is retired.
+- ADR-010 and the frozen math documents now adopt the L2 depth-aware formula:
+  half-spread, book-walk VWAP impact, 20-bps LTP floor and an illiquidity step
+  when resting depth is insufficient. The old static/mark-floor formula is
+  retired.
 
 ### Added
 
 - `app/engine/matcher.py`: synthetic buy at ask + slippage, sell at bid −
   slippage, exact integer micro-USDT arithmetic.
-- Atomic multi-leg parent transaction writing `orders`, `positions` and
-  `tax_reserve_entries`.
-- Taker fee cap, 18% GST, 1% TDS reserve on gross positive sell premium and
-  versioned `cost_model_version`.
+- Atomic multi-leg parent transaction writing `orders` and `positions`.
+- Taker fee cap, 18% GST, versioned `cost_model_version`, and close-time 1% TDS
+  reserve in append-only `tax_reserve_entries` on positive net settlement.
 - `contract_multiplier × 1e8` integer storage for fractional BTC/ETH contracts,
   with exact decimal text retained in `metadata_json`.
-- 9 matcher tests covering slippage dominance, crossed books, fills, fees, TDS,
-  duplicate-parent rollback, invalid depth, non-positive sell prices and exact
-  multiplier metadata.
+- 12 matcher tests covering all three slippage dominances, insufficient depth,
+  crossed books, fills, fee caps, GST, close-time TDS, duplicate-parent rollback,
+  invalid quantity and exact multiplier metadata.
 
 ### Boundaries
 

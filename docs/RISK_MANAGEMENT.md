@@ -1,7 +1,7 @@
 # SANDWICH — RISK MANAGEMENT
 
 **Document ID:** `DOC-SW-RISK-001`  
-**Version:** `1.3.0-LOCKED`  
+**Version:** `1.4.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layer 4, out-of-band risk authorization.
 
@@ -236,27 +236,28 @@ option_premium      = option_price × contract_multiplier × quantity
 | 30% VDA | external reporting note on gross positive P&L; not a net deduction |
 | Funding | `round(notional × funding_rate_e8 / 10^8)` per 8-hour cycle |
 
-Each component is rounded `ROUND_HALF_UP` to the settlement atomic unit before
-summation. `cost_model_version` is stored on every order, position and trade.
+Taker fee, GST and TDS reserve use integer ceiling division; funding uses
+`ROUND_HALF_UP`. `cost_model_version` is stored on every order, position and
+trade.
 
-### 5.2 Slippage (depth-aware, ADR-010)
+### 5.2 Slippage (L2 depth-aware, ADR-010)
 
 Applied once, inside the fill:
 
 ```text
 slippage_atomic = max(
-    ceil(0.5 × spread_atomic),
-    ceil(impact_bps_e8 × notional_atomic / depth_atomic / 10^8),
-    ceil(0.0010 × mark_price_atomic)
+    ceil((ask_atomic − bid_atomic) / 2),
+    abs(VWAP_atomic(Q) − top_atomic),
+    ceil(0.0020 × ltp_atomic)
 )
 ```
 
-- `spread_atomic` is the L2 top-of-book ask minus bid.
-- `depth_atomic` is the executable top-of-book notional depth.
-- `impact_bps_e8` is a versioned integer calibration coefficient.
-- `mark_price_atomic` is the venue mark price.
-- The half-spread, depth-impact and mark-floor terms are all integer atomic
-  units. The maximum is applied once, inside the fill.
+- `VWAP_atomic(Q)` walks the resting L2 side up to quantity `Q`.
+- If resting depth is below `Q`, the unfilled quantity is priced at the worst
+  observed level plus one `illiquidity_step_bps_e8` step (20 bps baseline).
+- `top_atomic` is the best bid for a sell and the best ask for a buy.
+- The floor is 20 bps of LTP.
+- All components are integer `_micro_usdt`; ceiling division is used.
 - Slippage is never a friction line and is never added twice.
 
 ### 5.3 TDS reserve and net paper capital

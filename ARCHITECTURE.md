@@ -1,7 +1,7 @@
 # SANDWICH — ARCHITECTURE
 
 **Document ID:** `DOC-SW-ARCH-001`  
-**Version:** `3.2.0-LOCKED`  
+**Version:** `3.3.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.2.0-INIT`
 
@@ -382,9 +382,9 @@ friction_atomic = exchange_fee
 | VDA 30% | reporting provision on gross positive paper P&L; not silently deducted |
 | Funding | not a fee; accrued at 00/08/16 UTC into P&L |
 
-Each component is computed in fixed-point decimal and rounded
-`ROUND_HALF_UP` to the settlement atomic unit. `cost_model_version` is stored on
-every order, position and trade.
+Taker fee, GST and TDS reserve use integer ceiling division; funding uses
+`ROUND_HALF_UP`. `cost_model_version` is stored on every order, position and
+trade.
 
 ### 9.2 Slippage
 
@@ -392,15 +392,16 @@ Slippage is applied once, inside the fill price:
 
 ```text
 slippage_atomic = max(
-    ceil(0.5 × spread_atomic),
-    ceil(impact_bps_e8 × notional_atomic / depth_atomic / 10^8),
-    ceil(0.0010 × mark_price_atomic)
+    ceil((ask_atomic − bid_atomic) / 2),
+    abs(VWAP_atomic(Q) − top_atomic),
+    ceil(0.0020 × ltp_atomic)
 )
 ```
 
-`spread_atomic` comes from the L2 book, `depth_atomic` is the executable depth at
-the touch, and `impact_bps_e8` is a versioned calibration parameter. It is never
-added to the friction line.
+`VWAP_atomic(Q)` walks the resting L2 side up to quantity `Q`. If resting depth
+is below `Q`, the unfilled quantity is priced at the worst observed level plus
+one `illiquidity_step_bps_e8` step (20 bps baseline). The floor is 20 bps of LTP.
+The maximum is applied once; it is never added to the friction line.
 
 ### 9.3 Funding
 

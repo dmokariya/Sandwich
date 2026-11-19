@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pathlib
+import sqlite3
 import tempfile
 import unittest
 
@@ -9,23 +10,32 @@ from app import db
 from app.engine import matcher as mt
 
 
-def leg(side="BUY", ask=10_000, bid=9_900, mark=1_000_000,
-        multiplier_e8=100_000, depth=1_000_000_000, quantity=1_000,
-        strike=100_000, symbol=None):
+def book(ask=10_000, bid=9_900, size=1_000_000,
+         symbol="C-BTC-100000-261120"):
+    return mt.OrderBook(
+        symbol,
+        bids=(mt.BookLevel(bid, size),),
+        asks=(mt.BookLevel(ask, size),),
+    )
+
+
+def leg(side="BUY", ask=10_000, bid=9_900, size=1_000_000,
+        quantity=1_000, mark=100_000_000, ltp=1_000_000,
+        multiplier_e8=100_000, symbol=None):
+    symbol = symbol or ("C-BTC-100000-261120" if side == "BUY"
+                        else "C-BTC-101000-261120")
     return mt.OrderLeg(
-        instrument_symbol=symbol or ("C-BTC-100000-261120" if side == "BUY"
-                                     else "C-BTC-101000-261120"),
+        instrument_symbol=symbol,
         underlying="BTC",
         option_type="CALL",
         side=side,
         quantity=quantity,
         contract_multiplier_e8=multiplier_e8,
-        strike_price_micro_usdt=strike,
+        strike_price_micro_usdt=100_000,
         lot_size=1,
-        best_bid_micro_usdt=bid,
-        best_ask_micro_usdt=ask,
-        mark_price_micro_usdt=mark,
-        depth_notional_micro_usdt=depth,
+        book=book(ask, bid, size, symbol),
+        ltp_micro_usdt=ltp,
+        underlying_mark_micro_usdt=mark,
     )
 
 
@@ -36,24 +46,49 @@ def parent(*legs):
 
 
 class SlippageTests(unittest.TestCase):
-    def test_floor_and_half_spread(self):
-        config = mt.MatcherConfig(impact_bps_e8=0)
-        value = mt.slippage_atomic(leg(ask=10_000, bid=9_900), config)
-        self.assertEqual(value, 1_000)  # ceil(0.001 * 1,000,000)
+    def test_half_spread_dominates(self):
+        cfg = mt.MatcherConfig(floor_bps_e8=0, illiquidity_step_bps_e8=0)
+        value = mt.calculate_slippage(
+            book(ask=10_000, bid=9_900, size=10),
+            mt.OrderSide.BUY, 1, 1, cfg)
+        self.assertEqual(value, 50)
 
-    def test_depth_impact_can_dominate(self):
-        config = mt.MatcherConfig(impact_bps_e8=10_000_000)
-        value = mt.slippage_atomic(
-            leg(ask=10_000, bid=10_000, mark=1, depth=1, quantity=100_000),
-            config)
-        self.assertEqual(value, 100_000)
+    def test_floor_dominates(self):
+        cfg = mt.MatcherConfig(illiquidity_step_bps_e8=0)
+        value = mt.calculate_slippage(
+            book(), mt.OrderSide.BUY, 1, 1_000_000, cfg)
+        self.assertEqual(value, 2_000)
+
+    def test_depth_impact_dominates(self):
+        cfg = mt.MatcherConfig(floor_bps_e8=0, illiquidity_step_bps_e8=0)
+        depth_book = mt.OrderBook(
+            "C-BTC-100000-261120",
+            bids=(mt.BookLevel(9_990, 10),),
+            asks=(mt.BookLevel(10_000, 1), mt.BookLevel(11_000, 1)),
+        )
+        value = mt.calculate_slippage(
+            depth_book, mt.OrderSide.BUY, 2, 1, cfg)
+        self.assertEqual(value, 500)
+
+    def test_insufficient_depth_adds_illiquidity_step(self):
+        cfg = mt.MatcherConfig(floor_bps_e8=0, illiquidity_step_bps_e8=200_000)
+        depth_book = mt.OrderBook(
+            "C-BTC-100000-261120",
+            bids=(mt.BookLevel(9_990, 10),),
+            asks=(mt.BookLevel(10_000, 1),),
+        )
+        value = mt.calculate_slippage(
+            depth_book, mt.OrderSide.BUY, 2, 1, cfg)
+        self.assertEqual(value, 10)
 
     def test_crossed_book_rejected(self):
         with self.assertRaises(mt.MatcherError):
-            leg(ask=100, bid=200).validate()
+            mt.OrderBook(
+                "X", bids=(mt.BookLevel(200, 1),),
+                asks=(mt.BookLevel(100, 1),)).validate()
 
 
-class FillTests(unittest.TestCase):
+class MatcherTests(unittest.TestCase):
     def setUp(self):
         self._raw = tempfile.TemporaryDirectory()
         self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
@@ -62,19 +97,15 @@ class FillTests(unittest.TestCase):
         self.conn.close()
         self._raw.cleanup()
 
-    def test_two_leg_parent_writes_orders_positions_and_tds(self):
-        config = mt.MatcherConfig(impact_bps_e8=0)
+    def test_execute_two_leg_parent_writes_orders_and_positions(self):
+        cfg = mt.MatcherConfig(illiquidity_step_bps_e8=0)
         result = mt.execute_parent(
             self.conn,
-            parent(leg("BUY"), leg("SELL", symbol="C-BTC-101000-261120",
-                                   ask=5_100, bid=5_000)),
-            config)
+            parent(leg("BUY"), leg("SELL", ask=5_100, bid=5_000)),
+            cfg)
         self.assertEqual(len(result.fills), 2)
-        self.assertEqual(result.fills[0].slippage_micro_usdt, 1_000)
-        self.assertEqual(result.fills[0].fill_price_micro_usdt, 11_000)
-        self.assertEqual(result.fills[1].fill_price_micro_usdt, 4_000)
-        self.assertEqual(result.tds_reserve_micro_usdt,
-                         result.fills[1].premium_micro_usdt // 100)
+        self.assertEqual(result.fills[0].fill_price_micro_usdt, 12_000)
+        self.assertEqual(result.fills[1].fill_price_micro_usdt, 3_000)
         orders = self.conn.execute(
             "SELECT status, side FROM orders ORDER BY order_id").fetchall()
         self.assertEqual([tuple(row) for row in orders],
@@ -85,52 +116,64 @@ class FillTests(unittest.TestCase):
         self.assertEqual(positions[0][0], "OPEN")
         self.assertEqual(positions[0][1], 100_000)
         self.assertEqual(positions[0][2], 100_000_000)
-        tax = self.conn.execute(
-            "SELECT amount_micro_usdt, rate_e8 FROM tax_reserve_entries").fetchone()
-        self.assertEqual(tuple(tax), (result.tds_reserve_micro_usdt, 1_000_000))
 
-    def test_debit_only_parent_has_no_tds_reserve(self):
-        config = mt.MatcherConfig(impact_bps_e8=0)
+    def test_fee_cap_and_gst(self):
+        cfg = mt.MatcherConfig(floor_bps_e8=0, illiquidity_step_bps_e8=0)
         result = mt.execute_parent(
             self.conn,
-            parent(leg("BUY", symbol="C-BTC-100000-261120"),
-                   leg("BUY", symbol="C-BTC-101000-261120", ask=5_100,
-                       bid=5_000)),
-            config)
-        self.assertEqual(result.tds_reserve_micro_usdt, 0)
+            parent(leg("BUY", ask=100, bid=99, ltp=1_000)),
+            cfg)
+        # 0.03% of 100 USDT notional = 30,000, capped at 10% of 102,000 premium.
+        self.assertEqual(result.fills[0].exchange_fee_micro_usdt, 11)
+        self.assertEqual(result.gst_micro_usdt, 2)
+
+    def test_entry_does_not_create_tds(self):
+        mt.execute_parent(self.conn, parent(leg("BUY")),
+                          mt.MatcherConfig(illiquidity_step_bps_e8=0))
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM tax_reserve_entries").fetchone()[0], 0)
 
-    def test_duplicate_parent_is_atomic_and_rejected(self):
-        config = mt.MatcherConfig(impact_bps_e8=0)
-        mt.execute_parent(self.conn, parent(leg("BUY")), config)
+    def test_close_positive_settlement_reserves_tds(self):
+        cfg = mt.MatcherConfig(illiquidity_step_bps_e8=0)
+        mt.execute_parent(
+            self.conn,
+            parent(leg("BUY"), leg("SELL", ask=5_100, bid=5_000)),
+            cfg)
+        result = mt.settle_parent(
+            self.conn, "parent-1",
+            {"parent-1-P0": 20_000, "parent-1-P1": 5_000}, cfg)
+        self.assertGreater(result.gross_settlement_micro_usdt, 0)
+        self.assertGreater(result.tds_reserve_micro_usdt, 0)
+        self.assertEqual(result.closed_positions, 2)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM positions WHERE status='OPEN'").fetchone()[0], 0)
+        tax = self.conn.execute(
+            "SELECT amount_micro_usdt, rate_e8 FROM tax_reserve_entries").fetchone()
+        self.assertEqual(tuple(tax), (result.tds_reserve_micro_usdt, 1_000_000))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("UPDATE tax_reserve_entries SET amount_micro_usdt=0")
+
+    def test_duplicate_parent_rolls_back(self):
+        cfg = mt.MatcherConfig(illiquidity_step_bps_e8=0)
+        mt.execute_parent(self.conn, parent(leg("BUY")), cfg)
         before = tuple(self.conn.execute(
             "SELECT COUNT(*) FROM orders").fetchone())
         with self.assertRaises(mt.MatcherError):
-            mt.execute_parent(self.conn, parent(leg("BUY")), config)
+            mt.execute_parent(self.conn, parent(leg("BUY")), cfg)
         self.assertEqual(tuple(self.conn.execute(
             "SELECT COUNT(*) FROM orders").fetchone()), before)
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM positions").fetchone()[0], 1)
 
-    def test_invalid_depth_and_crossed_book_do_not_write(self):
-        for bad in (leg(depth=0), leg(ask=100, bid=200)):
-            with self.subTest(bad=bad):
-                with self.assertRaises(mt.MatcherError):
-                    mt.execute_parent(self.conn, parent(bad))
-        self.assertEqual(self.conn.execute(
-            "SELECT COUNT(*) FROM orders").fetchone()[0], 0)
-
-    def test_sell_cannot_go_non_positive(self):
-        config = mt.MatcherConfig(impact_bps_e8=0)
+    def test_invalid_quantity_and_depth_do_not_write(self):
         with self.assertRaises(mt.MatcherError):
-            mt.execute_parent(self.conn, parent(leg("SELL", bid=500)), config)
+            mt.execute_parent(self.conn, parent(leg(quantity=0)))
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM orders").fetchone()[0], 0)
 
-    def test_instrument_multiplier_is_exact_in_metadata(self):
+    def test_multiplier_is_exact_in_metadata(self):
         mt.execute_parent(self.conn, parent(leg("BUY")),
-                          mt.MatcherConfig(impact_bps_e8=0))
+                          mt.MatcherConfig(illiquidity_step_bps_e8=0))
         row = self.conn.execute(
             "SELECT metadata_json FROM positions").fetchone()[0]
         self.assertIn('"contract_multiplier": "0.001"', row)

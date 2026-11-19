@@ -1,7 +1,7 @@
 # SANDWICH — DECISIONS
 
 **Document ID:** `DOC-SW-DEC-001`  
-**Version:** `5.1.0-LOCKED`  
+**Version:** `5.2.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.3.0-INIT`
 
@@ -322,7 +322,7 @@ buckets.
 
 **Status:** Accepted / locked  
 **Date:** 2026-11-19  
-**Supersedes:** the simple spread/LTP slippage formula
+**Supersedes:** the static spread/LTP slippage formula
 
 ### Context
 
@@ -331,25 +331,28 @@ spread or LTP does not penalize walking into a hollow L2 book.
 
 ### Decision
 
-Use the frozen `ARCHITECTURE.md` §9.2 formula in the matcher and risk model:
+Use the L2 depth-aware formula:
 
 ```text
 slippage_atomic = max(
-    ceil(0.5 × spread_atomic),
-    ceil(impact_bps_e8 × notional_atomic / depth_atomic / 10^8),
-    ceil(0.0010 × mark_price_atomic)
+    ceil((ask_atomic − bid_atomic) / 2),
+    abs(VWAP_atomic(Q) − top_atomic),
+    ceil(0.0020 × ltp_atomic)
 )
 ```
 
-- All inputs and the result are integer settlement atomic units.
-- `impact_bps_e8` is a versioned calibration coefficient, not a hard-coded
-  market constant.
-- The matcher applies the result once, inside the fill price:
-  buy = ask + slippage; sell = bid − slippage.
-- The result is not also added to the friction line.
+- `VWAP_atomic(Q)` walks the resting L2 side up to quantity `Q`.
+- If resting depth is below `Q`, the unfilled quantity is priced at the worst
+  observed level plus one `illiquidity_step_bps_e8` step (20 bps baseline).
+- The floor is 20 bps of LTP.
+- All components are integer `_micro_usdt` with ceiling division.
+- Buy fill = best ask + slippage; sell fill = max(1, best bid − slippage).
+- The result is applied once, inside the fill, never as a friction line.
 
 ### Consequences
 
-- Thin books produce a larger synthetic fill penalty.
-- The simple `0.25 × spread` / `0.0020 × LTP` formula is retired.
-- `RISK_MANAGEMENT.md` and the Phase 4 roadmap must use this formula.
+- Thin books and large multi-leg orders receive realistic impact penalties.
+- The old `0.25 × spread` / `0.0020 × LTP` static formula is retired.
+- The old `0.0010 × mark` floor and `impact_bps_e8` coefficient are retired.
+- `RISK_MANAGEMENT.md`, `ARCHITECTURE.md` and `LEARNING_ENGINE.md` are reconciled
+  to this single formula.

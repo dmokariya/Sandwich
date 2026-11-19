@@ -1,7 +1,7 @@
 # SANDWICH — LEARNING ENGINE
 
 **Document ID:** `DOC-SW-MATH-001`  
-**Version:** `1.3.0-LOCKED`  
+**Version:** `1.4.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layers 1, 2 and 3. Layer 4 is in `RISK_MANAGEMENT.md`.
 
@@ -35,8 +35,9 @@ outcome. Layer 1 mutates one bucket.
 | BTC base quantity | `_satoshi` | 1 BTC = 100,000,000 |
 
 - Money is stored only as integer atomic units.
-- In-memory arithmetic uses fixed-point decimal; each component is rounded
-  `ROUND_HALF_UP` to the settlement unit before summing.
+- In-memory arithmetic uses fixed-point decimal. Fee and reserve components use
+  integer ceiling division; non-fee components use `ROUND_HALF_UP` to the
+  settlement unit before summing.
 - `R_i` is a dimensionless decimal computed deterministically from integer
   atomic P&L; it never feeds a monetary column and is never compared as a binary
   float.
@@ -265,8 +266,8 @@ notional_underlying = underlying_mark × contract_multiplier × quantity
 option_premium      = option_price × contract_multiplier × quantity
 ```
 
-All four quantities are in the settlement atomic unit. Each charge is rounded
-`ROUND_HALF_UP` to the atomic unit before summation.
+All four quantities are in the settlement atomic unit. Taker fee, GST and TDS
+reserve use integer ceiling division (ADR-010); funding uses `ROUND_HALF_UP`.
 
 Exact maker tier, TDS applicability/base and effective dates are versioned
 configuration; they are not hard-coded into strategy code.
@@ -277,13 +278,17 @@ Applied once, to the fill price:
 
 ```text
 slippage_atomic = max(
-    ceil(0.25 × bid_ask_spread_atomic),
+    ceil((ask_atomic − bid_atomic) / 2),
+    abs(VWAP_atomic(Q) − top_atomic),
     ceil(0.0020 × ltp_atomic)
 )
 ```
 
-A fill cannot be improved by adding slippage to both the price and the friction
-sum.
+`VWAP_atomic(Q)` walks the resting L2 side up to quantity `Q`. If resting depth
+is below `Q`, the unfilled quantity is priced at the worst observed level plus
+one `illiquidity_step_bps_e8` step (20 bps baseline). The three components are
+integer atomic units; the maximum is applied once in the fill. A fill cannot be
+improved by adding slippage to both the price and the friction sum.
 
 ### 4.6 R-multiple classification
 
