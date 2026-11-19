@@ -4,6 +4,58 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — POWERSTATION LIFECYCLE WIRING (NO CODE)
+
+### Recorded
+
+- PowerStation is registered as a **process-lifecycle** controller only. Its
+  `com.sandwich.server` LaunchAgent starts `python3 -m app.main` and stops the
+  process with `SIGTERM`/`launchctl`; it does nothing else.
+- PowerStation never calls `/api/power/state`, never sets `POWER_ON`,
+  `POWER_OFF`, `AUTOTRADER_RUNNING` or `TAKE_BREAK`, and never bypasses the
+  State Sentinel or `trg_power_off_guard`. Internal power state remains
+  owner/dashboard authority through `POST /api/state`.
+- ADR-008 (`POST /api/power/state`) remains unimplemented Phase 2 work; this
+  change does not start Phase 2.
+- No application code, endpoint, schema or migration changed. The agent source
+  plist and `apps.json` entry live in the PowerStation repository.
+- Verified round trip: start → `GET /api/health` on 6262 → stop → port closed,
+  with `app_power_state` still `POWER_OFF`.
+
+---
+
+## 2026-11-19 — 0.5.0-PHASE2-STEP1 — CRYPTO LEDGER MIGRATION
+
+### Added
+
+- `db/migrations/002_crypto_ledger.sql`, generated from `DATABASE_SCHEMA.md` §6.
+- `strategy_regime_matrix` seeded with exactly 120 rows (20 strategies × 6
+  regimes), counters and scores at zero.
+- `score_events` with unique `trade_id` and append-only guards.
+- `market_candles` with a seven-day insert guard and a rolling 2,016-bar cap.
+- `orders`, `risk_events`, `market_regime_history`, `fx_conversions` and
+  `tax_reserve_entries`.
+- `fx_conversions` and `tax_reserve_entries` append-only guards.
+- `db.py` now applies 001 + 002, verifies 120 buckets, 20 strategies, 6 regimes
+  and all required triggers, and accepts only integer atomic money columns.
+- Backward-compatibility test: a 001-only database keeps its legacy row when
+  002 is applied, and a second boot does not reset a bucket score.
+
+### Not included
+
+- No Delta adapter and no PowerStation webhook yet; those are Steps 2 and 3.
+- No application strategy or execution code.
+
+### Verification
+
+- `make schema`: both migrations generated.
+- `make verify`: all doctrine gates pass.
+- `make test`: pass, including the live smoke tests unless port 6262 is occupied.
+
+---
+
+---
+
 ## 2026-11-19 — 0.4.0-INIT — OWNER DETERMINATIONS E1–E6
 
 ### Recorded

@@ -195,16 +195,25 @@ def check_schema_sync():
     assert spec.loader is not None
     spec.loader.exec_module(module)
     try:
-        expected = module.extract()
+        expected_001 = module.extract_001()
+        expected_002 = module.extract_002()
     except SystemExit as exc:
         fail("T-DOC-07", str(exc))
         return
-    target = ROOT / "db" / "migrations" / "001_schema.sql"
-    actual = target.read_text(encoding="utf-8") if target.exists() else ""
-    if actual != expected:
-        fail("T-DOC-07", "001_schema.sql is stale; run `make schema`")
+    pairs = (
+        (ROOT / "db" / "migrations" / "001_schema.sql", expected_001),
+        (ROOT / "db" / "migrations" / "002_crypto_ledger.sql", expected_002),
+    )
+    stale = []
+    for target, expected in pairs:
+        actual = target.read_text(encoding="utf-8") if target.exists() else ""
+        if actual != expected:
+            stale.append(target.name)
+    if stale:
+        fail("T-DOC-07", "stale migration(s): {0}; run `make schema`".format(
+            ", ".join(stale)))
     else:
-        pass_("T-DOC-07", "migration in sync with canonical document")
+        pass_("T-DOC-07", "001 and 002 migrations in sync with canonical document")
 
 
 def check_identity():

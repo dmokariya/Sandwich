@@ -62,7 +62,9 @@ def _verify(database: pathlib.Path) -> str:
         names = {
             row[0] for row in check.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        missing = db.REQUIRED_TABLES - names
+        # Old pre-Phase-2 archives contain the base tables only; boot applies
+        # the additive 002 migration after restore. Verification accepts either.
+        missing = db.BASE_TABLES - names
         if missing:
             return "FAIL:missing_tables"
         state = check.execute(

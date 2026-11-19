@@ -13,6 +13,9 @@ ingestion, execution and scoring remain Phase 2 work.
 - **Database:** SQLite, WAL mode, `synchronous = FULL`, paise/micro-USDT/satoshi integers
 - **Backups:** `~/Dashboard/TradingBackups/Sandwich/`
 - **Mode:** `PAPER_ONLY` / documentation freeze `0.3.0-INIT`
+- **Lifecycle on this Mac:** PowerStation (`com.sandwich.server`) may only start
+  and stop the process; it never changes `POWER_ON`/`POWER_OFF` and calls no
+  endpoint inside Sandwich
 
 ---
 

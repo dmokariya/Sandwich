@@ -201,12 +201,13 @@ self-daemonize and never starts a second server.
 |---|---|
 | Governance documents | Crypto baseline, pending ratification |
 | Runtime shell, port, PowerGate, SQLite harness | Implemented scaffold |
-| Crypto schema and integer scales | Implemented in this phase |
+| Crypto schema, integer scales and 002 ledger migration | Implemented in Phase 2 Step 1 |
 | 20 BTC/ETH strategy contracts and 6 regimes | Specified; implementation pending |
 | Delta public ingestion | Pending |
 | Layer 4 Sentinel | Specified; implementation pending |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |
+| 120-bucket ledger, score events, candle horizon | Implemented in Phase 2 Step 1 |
 | Private execution / deposits / withdrawals | Prohibited |
 
 ---

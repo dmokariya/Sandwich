@@ -743,7 +743,7 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 | Layer 4 crypto sentinel | PENDING |
 | Fee/tax/funding engine | PENDING |
 | Multi-leg paper execution | PENDING |
-| Physical ledger migration to full trade/score tables | PENDING |
+| 002 crypto ledger migration (120 buckets, score/candle/risk tables) | IMPLEMENTED |
 | Private execution / deposits / withdrawals | PROHIBITED |
 | Backtesting | PROHIBITED |
 

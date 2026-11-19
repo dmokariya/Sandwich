@@ -17,6 +17,7 @@ from typing import Dict, Set
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "db" / "migrations" / "001_schema.sql"
+MIGRATION_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 SEED = ROOT / "db" / "seeds" / "001_reference_data.sql"
 
 WRITE_PRAGMAS = (
@@ -27,7 +28,7 @@ WRITE_PRAGMAS = (
     "PRAGMA temp_store = MEMORY",
 )
 
-REQUIRED_TABLES = {
+BASE_TABLES = {
     "system_state",
     "instruments",
     "positions",
@@ -36,6 +37,33 @@ REQUIRED_TABLES = {
     "constitutional_audit_log",
     "system_logs",
     "backups",
+}
+
+PHASE2_TABLES = {
+    "strategy_regime_matrix",
+    "score_events",
+    "market_candles",
+    "orders",
+    "risk_events",
+    "market_regime_history",
+    "fx_conversions",
+    "tax_reserve_entries",
+}
+
+REQUIRED_TABLES = BASE_TABLES | PHASE2_TABLES
+
+REQUIRED_TRIGGERS = {
+    "trg_power_off_guard",
+    "trg_candle_horizon",
+    "trg_candle_cap",
+    "trg_score_events_no_update",
+    "trg_score_events_no_delete",
+    "trg_risk_events_no_update",
+    "trg_risk_events_no_delete",
+    "trg_fx_conversions_no_update",
+    "trg_fx_conversions_no_delete",
+    "trg_tax_reserve_no_update",
+    "trg_tax_reserve_no_delete",
 }
 
 ATOMIC_SUFFIXES = ("_paise", "_micro_usdt", "_satoshi")
@@ -63,6 +91,7 @@ def initialise(db_path: pathlib.Path) -> sqlite3.Connection:
     conn = connect(db_path)
     try:
         conn.executescript(MIGRATION.read_text(encoding="utf-8"))
+        conn.executescript(MIGRATION_002.read_text(encoding="utf-8"))
         conn.executescript(SEED.read_text(encoding="utf-8"))
         verify_schema(conn)
     except Exception:
@@ -84,6 +113,26 @@ def verify_schema(conn: sqlite3.Connection) -> None:
         "SELECT COUNT(*) FROM system_state WHERE id = 1").fetchone()
     if row is None or row[0] != 1:
         raise BootError("system_state must contain exactly one row")
+
+    buckets = conn.execute(
+        "SELECT COUNT(*) FROM strategy_regime_matrix").fetchone()[0]
+    strategies = conn.execute(
+        "SELECT COUNT(DISTINCT strategy_id) FROM strategy_regime_matrix"
+    ).fetchone()[0]
+    regimes = conn.execute(
+        "SELECT COUNT(DISTINCT regime_id) FROM strategy_regime_matrix"
+    ).fetchone()[0]
+    if (buckets, strategies, regimes) != (120, 20, 6):
+        raise BootError(
+            "expected 120 buckets (20x6), found {0} ({1}x{2})".format(
+                buckets, strategies, regimes))
+
+    triggers = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    missing_triggers = REQUIRED_TRIGGERS - triggers
+    if missing_triggers:
+        raise BootError("missing triggers: {0}".format(
+            ", ".join(sorted(missing_triggers))))
 
     financial = _financial_columns(conn)
     for table, column, declared in financial:
@@ -117,8 +166,9 @@ def _all_columns(conn: sqlite3.Connection):
 def _financial_columns(conn: sqlite3.Connection):
     for table, column, declared in _all_columns(conn):
         lowered = column.lower()
-        if "rate" in lowered or lowered.endswith("_at"):
-            continue  # funding_rate_e8 is a rate; *_at is a timestamp
+        if ("rate" in lowered or "version" in lowered
+                or lowered.endswith(("_at", "_ms", "_seconds", "_bytes", "_count"))):
+            continue  # rates/versions/timestamps/counters are not money
         if any(word in lowered for word in CURRENCY_WORDS):
             yield table, column, declared
 
@@ -137,6 +187,8 @@ def counts(conn: sqlite3.Connection) -> Dict[str, int]:
             "SELECT COUNT(*) FROM ledger_entries").fetchone()[0],
         "audit_events": conn.execute(
             "SELECT COUNT(*) FROM constitutional_audit_log").fetchone()[0],
+        "buckets": conn.execute(
+            "SELECT COUNT(*) FROM strategy_regime_matrix").fetchone()[0],
     }
 
 

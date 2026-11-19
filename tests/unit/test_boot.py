@@ -82,7 +82,8 @@ class DatabaseBootTests(unittest.TestCase):
         financial = [
             item for item in columns
             if "rate" not in item[1].lower()
-            and not item[1].lower().endswith("_at")
+            and "version" not in item[1].lower()
+            and not item[1].lower().endswith(("_at", "_ms", "_seconds", "_bytes", "_count"))
             and any(word in item[1].lower() for word in db.CURRENCY_WORDS)
         ]
         self.assertTrue(financial)

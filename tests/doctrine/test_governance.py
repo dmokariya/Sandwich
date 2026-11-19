@@ -109,10 +109,16 @@ class SchemaSourceTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
         spec.loader.exec_module(module)
-        expected = module.extract()
-        actual = (ROOT / "db" / "migrations" / "001_schema.sql").read_text(
-            encoding="utf-8")
-        self.assertEqual(expected, actual)
+        expected_001 = module.extract_001()
+        expected_002 = module.extract_002()
+        self.assertEqual(
+            expected_001,
+            (ROOT / "db" / "migrations" / "001_schema.sql").read_text(
+                encoding="utf-8"))
+        self.assertEqual(
+            expected_002,
+            (ROOT / "db" / "migrations" / "002_crypto_ledger.sql").read_text(
+                encoding="utf-8"))
 
     def test_schema_document_owns_the_only_ddl_block(self) -> None:
         matches = [

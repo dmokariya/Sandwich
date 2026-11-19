@@ -54,10 +54,9 @@ These rules apply to every agent working in this repository.
   a root `.md`, run `make docs`.
 - The math is frozen in `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md` and
   `MARKET_REGIMES.md`; do not restate or override it in code.
-- The database DDL lives only in `DATABASE_SCHEMA.md`. During the `0.3.0-INIT`
-  freeze, do not regenerate the migration; the Phase 2 ledger contract is
-  documented but intentionally not physical. Never hand-edit
-  `db/migrations/001_schema.sql`.
+- The database DDL lives only in `DATABASE_SCHEMA.md`. `001_schema.sql` is frozen;
+  the additive `002_crypto_ledger.sql` is generated from §6. Run `make schema`
+  after a reviewed schema change. Never hand-edit a migration.
 - Run `make verify` before claiming work is complete.
 
 ## 5. SECRETS AND DATA

@@ -76,7 +76,7 @@ If another process owns it, stop that process. Do not change the port.
 |---|---|
 | `make verify` | Run every doctrine gate. Release-blocking. |
 | `make test` | Run unit, doctrine and integration tests. |
-| `make schema` | Regenerate the migration. **Do not run during the 0.3.0 freeze**; the Phase 2 ledger is documented but not physical. |
+| `make schema` | Regenerate `001` and the additive `002` migration from the schema document. `001` is frozen. |
 | `make docs` | Copy root specifications into `docs/` byte-identically. |
 | `make pin` | Re-pin frozen documents after an approved amendment. |
 | `make run` | Start the local server. |

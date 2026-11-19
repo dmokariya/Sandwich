@@ -2,11 +2,11 @@
 """Materialise the canonical DDL from docs/DATABASE_SCHEMA.md.
 
 The Markdown document owns the SQL. This tool never edits the document; it only
-writes the generated migration that the application executes.
+writes the generated migrations that the application executes.
 
 Usage:
-    python3 tools/ci/sync_schema.py           # write db/migrations/001_schema.sql
-    python3 tools/ci/sync_schema.py --check   # exit 1 when the migration is stale
+    python3 tools/ci/sync_schema.py           # write 001 and 002
+    python3 tools/ci/sync_schema.py --check   # exit 1 when either is stale
 """
 from __future__ import annotations
 
@@ -16,9 +16,10 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "docs" / "DATABASE_SCHEMA.md"
-TARGET = ROOT / "db" / "migrations" / "001_schema.sql"
+TARGET_001 = ROOT / "db" / "migrations" / "001_schema.sql"
+TARGET_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 
-HEADER = """-- GENERATED FILE - DO NOT EDIT BY HAND.
+HEADER_001 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 -- Source: docs/DATABASE_SCHEMA.md (single canonical DDL, T-DOC-07)
 -- Regenerate: python3 tools/ci/sync_schema.py
 -- Verify:     python3 tools/ci/sync_schema.py --check
@@ -28,41 +29,72 @@ HEADER = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 
 """
 
-EXPECTED_TABLES = 8
+HEADER_002 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
+-- Source: docs/DATABASE_SCHEMA.md §6 (Phase 2 crypto ledger, T-DOC-07)
+-- Regenerate: python3 tools/ci/sync_schema.py
+-- Verify:     python3 tools/ci/sync_schema.py --check
+--
+-- Additive migration. Do not drop or rewrite the 001 base schema.
+-- It seeds exactly 120 strategy/regime buckets.
+
+"""
+
+EXPECTED_TABLES_001 = 8
+EXPECTED_TABLES_002 = 8
 
 
-def extract() -> str:
-    text = SOURCE.read_text(encoding="utf-8")
-    marker = "## 3. FULL DDL"
-    if marker not in text:
-        raise SystemExit("cannot find {0!r} in {1}".format(marker, SOURCE))
-    blocks = re.findall(r"```sql\n(.*?)\n```", text[text.index(marker):], re.S)
+def _section(text: str, start_marker: str, end_marker: str | None) -> str:
+    start = text.index(start_marker)
+    end = text.index(end_marker, start) if end_marker else len(text)
+    return text[start:end]
+
+
+def _extract(section: str, label: str, expected: int) -> str:
+    blocks = re.findall(r"```sql\n(.*?)\n```", section, re.S)
     if len(blocks) != 1:
         raise SystemExit(
-            "expected exactly one sql block after {0!r}, found {1}".format(
-                marker, len(blocks)))
+            "expected exactly one sql block in {0}, found {1}".format(
+                label, len(blocks)))
     ddl = blocks[0].strip("\n")
     tables = ddl.count("CREATE TABLE")
-    if tables != EXPECTED_TABLES:
+    if tables != expected:
         raise SystemExit(
-            "expected {0} CREATE TABLE statements, found {1}".format(
-                EXPECTED_TABLES, tables))
-    return HEADER + ddl + "\n"
+            "expected {0} CREATE TABLE statements in {1}, found {2}".format(
+                expected, label, tables))
+    return ddl
+
+
+def extract_001() -> str:
+    text = SOURCE.read_text(encoding="utf-8")
+    section = _section(text, "## 3. FULL DDL", "## 4. INVARIANTS")
+    return HEADER_001 + _extract(section, "§3 FULL DDL", EXPECTED_TABLES_001) + "\n"
+
+
+def extract_002() -> str:
+    text = SOURCE.read_text(encoding="utf-8")
+    section = _section(text, "## 6. PHASE 2 DDL", None)
+    return HEADER_002 + _extract(section, "§6 PHASE 2 DDL", EXPECTED_TABLES_002) + "\n"
 
 
 def main(argv) -> int:
-    body = extract()
+    bodies = ((TARGET_001, extract_001()), (TARGET_002, extract_002()))
     if "--check" in argv:
-        current = TARGET.read_text(encoding="utf-8") if TARGET.exists() else ""
-        if current != body:
-            print("FAIL migration drift: {0}".format(TARGET.relative_to(ROOT)))
+        failed = False
+        for target, body in bodies:
+            current = target.read_text(encoding="utf-8") if target.exists() else ""
+            if current != body:
+                print("FAIL migration drift: {0}".format(target.relative_to(ROOT)))
+                failed = True
+        if failed:
             return 1
-        print("PASS migration in sync with {0}".format(SOURCE.relative_to(ROOT)))
+        print("PASS migrations in sync with {0}".format(SOURCE.relative_to(ROOT)))
         return 0
-    TARGET.parent.mkdir(parents=True, exist_ok=True)
-    TARGET.write_text(body, encoding="utf-8")
-    print("wrote {0} ({1} lines)".format(
-        TARGET.relative_to(ROOT), len(body.splitlines())))
+
+    for target, body in bodies:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+        print("wrote {0} ({1} lines)".format(
+            target.relative_to(ROOT), len(body.splitlines())))
     return 0
 
 
