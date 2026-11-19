@@ -1,0 +1,92 @@
+"""Boot sequence and process entrypoint for Sandwich.
+
+Order is deliberate and fail-closed:
+
+1. load settings (port must be 6262, host must be loopback);
+2. verify protected document hashes;
+3. initialise SQLite (WAL + FULL) and record the verdict;
+4. bind 127.0.0.1:6262 and serve.
+
+Any failure stops the process. There is no fallback port and no degraded mode.
+"""
+from __future__ import annotations
+
+import signal
+import sys
+
+from app import db, integrity, state, web
+from app.config import ConfigError, Settings, load_settings
+
+
+def create_app(settings: Settings = None) -> web.Context:
+    settings = settings or load_settings()
+
+    report = integrity.check(settings.manifest_path,
+                             settings.manifest_path.parent)
+    conn = db.initialise(settings.db_path)
+    integrity.record(conn, report)
+
+    if not report.ok:
+        conn.close()
+        raise db.BootError(
+            "protected document integrity failed: {0}".format(
+                ", ".join(report.failures)))
+
+    state.reconcile(conn)
+    state.mark_shutdown(conn, clean=False)
+
+    ctx = web.Context(conn, settings, report.as_dict())
+    snap = ctx.snapshot()
+    print("Sandwich boot: db={0}".format(settings.db_path))
+    print("  integrity: PASS ({0} documents)".format(report.checked))
+    print("  state: {0}".format(snap["state"]["app_power_state"]))
+    print("  counts: {0}".format(snap["counts"]))
+    return ctx
+
+
+def serve(ctx: web.Context) -> None:
+    server = web.build_server(ctx.settings, ctx)
+    print("  listening: http://{0}:{1}".format(
+        ctx.settings.host, ctx.settings.port))
+
+    def shutdown(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, shutdown)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nshutting down")
+    finally:
+        server.server_close()
+        state.mark_shutdown(ctx.conn, clean=True)
+        ctx.conn.close()
+
+
+def main() -> int:
+    try:
+        settings = load_settings()
+    except ConfigError as exc:
+        print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
+        return 2
+
+    try:
+        ctx = create_app(settings)
+    except (db.BootError, ConfigError) as exc:
+        print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
+        return 1
+
+    try:
+        serve(ctx)
+    except web.PortInUseError as exc:
+        print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
+        try:
+            state.mark_shutdown(ctx.conn, clean=True)
+        finally:
+            ctx.conn.close()
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

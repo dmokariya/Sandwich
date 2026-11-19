@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sandwich — Local Control</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+         background:#0b0e14; color:#d7dce5; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center;
+           padding:12px 18px; border-bottom:1px solid #1d2330; background:#0f131c; }
+  h1 { font-size:15px; margin:0; letter-spacing:.12em; text-transform:uppercase; }
+  .tag { font-size:10px; letter-spacing:.08em; padding:2px 8px; border-radius:3px;
+         background:#3a2a00; color:#ffcf66; border:1px solid #6b4d00; }
+  .pill { padding:2px 10px; border-radius:999px; border:1px solid #2a3243;
+          background:#141924; font-size:11px; }
+  .on { color:#7ee787; border-color:#2ea043; }
+  .off { color:#ff7b72; border-color:#a03030; }
+  main { padding:18px; max-width:1080px; }
+  h2 { font-size:11px; text-transform:uppercase; letter-spacing:.1em;
+       color:#6e7787; margin:0 0 10px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+          gap:10px; margin-bottom:20px; }
+  .card { border:1px solid #1d2330; background:#0f131c; padding:12px;
+          border-radius:4px; }
+  .k { color:#6e7787; font-size:10px; text-transform:uppercase;
+       letter-spacing:.07em; }
+  .v { font-size:18px; margin-top:4px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+  button { font:inherit; padding:7px 12px; border-radius:3px; cursor:pointer;
+           border:1px solid #2a3243; background:#151b27; color:#d7dce5; }
+  button:hover { border-color:#3d4a63; }
+  button.primary { border-color:#2ea043; color:#7ee787; }
+  button.danger { border-color:#a03030; color:#ff7b72; }
+  #msg { min-height:20px; color:#ffcf66; margin:8px 0 16px; }
+  table { width:100%; border-collapse:collapse; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid #161c28; }
+  th { color:#6e7787; font-size:10px; text-transform:uppercase; font-weight:500; }
+  footer { color:#4d5565; padding:12px 18px; border-top:1px solid #1d2330;
+           font-size:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sandwich</h1>
+  <span class="tag">SCAFFOLD ONLY</span>
+  <span class="pill" id="state-pill">…</span>
+  <span class="pill">127.0.0.1:6262</span>
+</header>
+<main>
+  <h2>PowerGate</h2>
+  <div class="row">
+    <button id="btn-power-on">POWER_ON</button>
+    <button id="btn-auto" class="primary">AUTOTRADER_RUNNING</button>
+    <button id="btn-break">TAKE_BREAK</button>
+    <button id="btn-power-off" class="danger">POWER_OFF</button>
+    <button id="btn-refresh">Refresh</button>
+  </div>
+  <div id="msg"></div>
+
+  <h2>Runtime</h2>
+  <div class="grid">
+    <div class="card"><div class="k">Power state</div><div class="v" id="v-state">—</div></div>
+    <div class="card"><div class="k">Background workers</div><div class="v" id="v-workers">—</div></div>
+    <div class="card"><div class="k">Journal mode</div><div class="v" id="v-journal">—</div></div>
+    <div class="card"><div class="k">Synchronous</div><div class="v" id="v-sync">—</div></div>
+  </div>
+
+  <h2>Integrity &amp; counts</h2>
+  <table>
+    <thead><tr><th>Key</th><th>Value</th></tr></thead>
+    <tbody id="facts"></tbody>
+  </table>
+
+  <h2>Backups</h2>
+  <div class="card">
+    <div class="k">Destination</div>
+    <div class="v" id="v-backups">—</div>
+  </div>
+</main>
+<footer>
+  Sandwich never falls back to another port. No automatic polling: this page
+  fetches only on load and on an explicit action.
+</footer>
+<script>
+(function () {
+  "use strict";
+  var labels = {
+    POWER_OFF: ["POWER_OFF", "off"],
+    POWER_ON: ["POWER_ON", "on"],
+    AUTOTRADER_RUNNING: ["AUTOTRADER_RUNNING", "on"],
+    TAKE_BREAK: ["TAKE_BREAK", "on"]
+  };
+
+  function text(id, value) {
+    var el = document.getElementById(id);
+    if (el) { el.textContent = value; }
+  }
+
+  function render(snap) {
+    var st = snap.state || {};
+    var label = labels[st.app_power_state] || [st.app_power_state, "off"];
+    var pill = document.getElementById("state-pill");
+    pill.textContent = label[0];
+    pill.className = "pill " + label[1];
+    text("v-state", st.app_power_state);
+    text("v-workers", st.workers_allowed ? "allowed" : "none");
+    text("v-journal", (snap.pragmas || {}).journal_mode);
+    text("v-sync", (snap.pragmas || {}).synchronous === "2" ? "FULL" : (snap.pragmas || {}).synchronous);
+    text("v-backups", snap.backup_dir);
+
+    var facts = document.getElementById("facts");
+    facts.textContent = "";
+    var rows = [
+      ["integrity", (snap.integrity || {}).ok ? "PASS" : "FAIL"],
+      ["port", snap.port],
+      ["active positions", (snap.counts || {}).positions_active],
+      ["ledger entries", (snap.counts || {}).ledger_entries],
+      ["generated", snap.generated_at]
+    ];
+    rows.forEach(function (pair) {
+      var tr = document.createElement("tr");
+      var k = document.createElement("td");
+      var v = document.createElement("td");
+      k.textContent = pair[0];
+      v.textContent = pair[1];
+      tr.appendChild(k);
+      tr.appendChild(v);
+      facts.appendChild(tr);
+    });
+  }
+
+  function message(value) {
+    text("msg", value || "");
+  }
+
+  function load() {
+    fetch("/api/snapshot", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(render)
+      .catch(function (err) { message("read failed: " + err); });
+  }
+
+  function setState(target) {
+    message("requesting " + target + "…");
+    fetch("/api/state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: target })
+    }).then(function (r) {
+      return r.json().then(function (body) { return { status: r.status, body: body }; });
+    }).then(function (res) {
+      if (res.status === 200) {
+        render(res.body);
+        message("now " + res.body.state.app_power_state);
+      } else {
+        message((res.body.error || "refused") + ": " + (res.body.detail || ""));
+      }
+    }).catch(function (err) { message("request failed: " + err); });
+  }
+
+  document.getElementById("btn-power-on").addEventListener("click", function () { setState("POWER_ON"); });
+  document.getElementById("btn-auto").addEventListener("click", function () { setState("AUTOTRADER_RUNNING"); });
+  document.getElementById("btn-break").addEventListener("click", function () { setState("TAKE_BREAK"); });
+  document.getElementById("btn-power-off").addEventListener("click", function () { setState("POWER_OFF"); });
+  document.getElementById("btn-refresh").addEventListener("click", load);
+  load();
+}());
+</script>
+</body>
+</html>

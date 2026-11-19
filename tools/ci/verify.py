@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Doctrine and architecture CI gates for Sandwich.
+
+Checks:
+  T-DOC-01  protected manifest hashes
+  T-DOC-02  root/docs mirror parity
+  T-DOC-07  migration is generated from the canonical schema document
+  T-DOC-08  identity scrub (no source-project or legacy-port residue)
+  T-DOC-09  domain purge (no strategy, broker or statutory-cost modules)
+  T-DOC-10  zero background work in POWER_OFF
+  T-DOC-11  port 6262 is pinned across config and environment template
+  T-OPS-09  .env is untracked and its values never appear in tracked files
+
+Exit code 0 only if every check passes. Stdlib only.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+FAILURES = []
+
+TEXT_SUFFIXES = {
+    ".md", ".py", ".js", ".ts", ".html", ".css", ".sql", ".sh",
+    ".json", ".yaml", ".yml", ".toml", ".example", ".gitignore", ".txt",
+}
+SKIP_PARTS = {".git", "data", "__pycache__", ".venv", "node_modules"}
+
+# Tokens are assembled at runtime so this file does not itself contain them.
+LEGACY_IDENTITY = [
+    "run" + "ningman",
+    "dra" + "gon",
+]
+LEGACY_PORT = "50" + "02"
+DOMAIN_TOKENS = [
+    "zero" + "dha",
+    "ki" + "te connect",
+    "ki" + "teconnect",
+    "nif" + "ty",
+    "bank" + "nif" + "ty",
+    "option" + " chain",
+    "strategy" + "_catalogue",
+    "st" + "t charge",
+]
+FORBIDDEN_MODULES = (
+    "app/strategies",
+    "app/kite.py",
+    "app/instruments.py",
+    "app/friction.py",
+    "app/execution.py",
+    "app/marketdata.py",
+)
+BACKGROUND_PATTERNS = (
+    "threading.Thread(",
+    "ThreadPoolExecutor",
+    "Timer(",
+    "while True",
+    "asyncio.create_task",
+    "schedule.every",
+    "setInterval(",
+)
+
+
+def pass_(name, detail=""):
+    print("PASS  {0}{1}".format(name, " - " + detail if detail else ""))
+
+
+def fail(name, detail):
+    FAILURES.append("{0}: {1}".format(name, detail))
+    print("FAIL  {0} - {1}".format(name, detail))
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def iter_text_files():
+    for path in ROOT.rglob("*"):
+        if not path.is_file():
+            continue
+        if SKIP_PARTS & set(path.parts):
+            continue
+        if path.suffix in TEXT_SUFFIXES or path.name in (".gitignore", ".env.example"):
+            yield path
+
+
+def check_protected():
+    manifest_path = ROOT / "protected.manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        protected = manifest["protected"]
+    except (OSError, KeyError, ValueError) as exc:
+        fail("T-DOC-01", "manifest unreadable: {0}".format(exc))
+        return
+    if not protected:
+        fail("T-DOC-01", "no protected documents pinned")
+        return
+    for relative, expected in sorted(protected.items()):
+        target = ROOT / relative
+        if not target.exists():
+            fail("T-DOC-01", "missing protected file {0}".format(relative))
+        elif sha256(target) != expected:
+            fail("T-DOC-01", "{0} hash drift; run `make pin` after review".format(
+                relative))
+        else:
+            pass_("T-DOC-01 {0}".format(relative))
+
+
+def check_mirrors():
+    documents = sorted(ROOT.glob("*.md"))
+    drifted = []
+    for source in documents:
+        mirror = ROOT / "docs" / source.name
+        if not mirror.exists() or source.read_bytes() != mirror.read_bytes():
+            drifted.append(source.name)
+    if drifted:
+        fail("T-DOC-02", "mirror drift: {0}".format(", ".join(drifted)))
+    else:
+        pass_("T-DOC-02", "{0}/{0} mirrors identical".format(len(documents)))
+
+
+def check_schema_sync():
+    spec = importlib.util.spec_from_file_location(
+        "sync_schema", ROOT / "tools" / "ci" / "sync_schema.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    try:
+        expected = module.extract()
+    except SystemExit as exc:
+        fail("T-DOC-07", str(exc))
+        return
+    target = ROOT / "db" / "migrations" / "001_schema.sql"
+    actual = target.read_text(encoding="utf-8") if target.exists() else ""
+    if actual != expected:
+        fail("T-DOC-07", "001_schema.sql is stale; run `make schema`")
+    else:
+        pass_("T-DOC-07", "migration in sync with canonical document")
+
+
+def check_identity():
+    hits = []
+    for path in iter_text_files():
+        relative = str(path.relative_to(ROOT))
+        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        for token in LEGACY_IDENTITY:
+            if token in text:
+                hits.append("{0}:{1}".format(relative, token))
+        if LEGACY_PORT in text:
+            hits.append("{0}:legacy-port".format(relative))
+    if hits:
+        fail("T-DOC-08", "identity residue: {0}".format(", ".join(hits[:5])))
+    else:
+        pass_("T-DOC-08", "no source identity or legacy port residue")
+
+
+def check_domain_purge():
+    present = [name for name in FORBIDDEN_MODULES if (ROOT / name).exists()]
+    hits = []
+    for path in iter_text_files():
+        if path.suffix not in (".py", ".md", ".sql"):
+            continue
+        relative = str(path.relative_to(ROOT))
+        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        for token in DOMAIN_TOKENS:
+            if token in text:
+                hits.append("{0}:{1}".format(relative, token))
+    if present or hits:
+        fail("T-DOC-09", "domain residue: {0}".format(
+            ", ".join(present + hits[:5])))
+    else:
+        pass_("T-DOC-09", "no strategy, broker or statutory-cost code")
+
+
+def check_zero_cpu():
+    hits = []
+    for path in (ROOT / "app").rglob("*"):
+        if path.suffix not in (".py", ".html", ".js"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for pattern in BACKGROUND_PATTERNS:
+            if pattern in text:
+                hits.append("{0}:{1}".format(
+                    path.relative_to(ROOT), pattern))
+    if hits:
+        fail("T-DOC-10", "background work found: {0}".format(", ".join(hits)))
+    else:
+        pass_("T-DOC-10", "no threads, timers, pollers or client polling loops")
+
+
+def check_port_pin():
+    sys.path.insert(0, str(ROOT))
+    from app.config import REQUIRED_PORT  # noqa: E402
+
+    env_example = ROOT / ".env.example"
+    text = env_example.read_text(encoding="utf-8") if env_example.exists() else ""
+    problems = []
+    if REQUIRED_PORT != 6262:
+        problems.append("config.py REQUIRED_PORT={0}".format(REQUIRED_PORT))
+    if "APP_PORT=6262" not in text:
+        problems.append(".env.example does not pin APP_PORT=6262")
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    for target in ("verify", "test", "schema"):
+        if re.search(r"^{0}:".format(target), makefile, re.M) is None:
+            problems.append("Makefile missing target {0}".format(target))
+    if problems:
+        fail("T-DOC-11", "; ".join(problems))
+    else:
+        pass_("T-DOC-11", "APP_PORT=6262 pinned in config, template and Makefile")
+
+
+def git_tracked():
+    try:
+        out = subprocess.run(
+            ["git", "ls-files"], cwd=ROOT, capture_output=True,
+            text=True, check=True).stdout
+    except Exception:
+        return set()
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def check_secrets():
+    env = ROOT / ".env"
+    tracked = git_tracked()
+    if tracked:
+        if ".env" in tracked:
+            fail("T-OPS-09", ".env is committed")
+        else:
+            pass_("T-OPS-09", ".env untracked")
+    if not env.exists():
+        pass_("T-OPS-09 (values)", ".env absent; nothing to scan")
+        return
+
+    values = []
+    for line in env.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if "=" not in line or line.lstrip().startswith("#"):
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip().strip('"').strip("'")
+        secret_key = re.search(
+            r"(?i)(secret|token|passw(?:or)?d|api[_-]?key|private[_-]?key|"
+            r"access[_-]?key|credential|proxy)", key)
+        if secret_key and len(value) >= 12 and key != "NO_PROXY":
+            values.append(value)
+    leaked = []
+    for relative in tracked:
+        path = ROOT / relative
+        if not path.exists() or path.suffix not in TEXT_SUFFIXES:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if any(value in text for value in values):
+            leaked.append(relative)
+    if leaked:
+        fail("T-OPS-09 (values)", "secret value found in {0}".format(
+            ", ".join(leaked)))
+    else:
+        pass_("T-OPS-09 (values)", "no .env value appears in a tracked file")
+
+
+def main():
+    check_protected()
+    check_mirrors()
+    check_schema_sync()
+    check_identity()
+    check_domain_purge()
+    check_zero_cpu()
+    check_port_pin()
+    check_secrets()
+    print()
+    if FAILURES:
+        print("{0} check(s) failed".format(len(FAILURES)))
+        return 1
+    print("all doctrine gates passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
