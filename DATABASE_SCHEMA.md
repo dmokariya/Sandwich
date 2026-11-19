@@ -1,9 +1,9 @@
 # SANDWICH — DATABASE SCHEMA
 
 **Document ID:** `DOC-SW-DB-001`  
-**Version:** `3.2.0-LOCKED`
-**Status:** `PERMANENT — UNIVERSE AND LIQUIDITY GATE`
-**Phase:** `0.4.0-INIT`
+**Version:** `4.0.0-LOCKED`
+**Status:** `PERMANENT — ACTIVE ENGINE AND INSTRUMENT CLASSES`
+**Phase:** `1.0.0-ACTIVE`
 
 This document owns the canonical DDL. `db/migrations/001_schema.sql` is generated
 from the block below by `tools/ci/sync_schema.py`; a hand edit to the migration is
@@ -20,6 +20,9 @@ a defect and `make verify` fails.
 5. The migration file is generated; this document is the single DDL source.
 6. The PowerGate invariant is enforced by `trg_power_off_guard` and application
    logic: `POWER_OFF` is refused while any position has `status <> 'CLOSED'`.
+7. Migration `004` (amendment 2.0.0) adds the idempotency, assessment, funnel,
+   exit, funding, bucket-event and capability tables. It is additive and runs
+   on every boot after `003`.
 
 ---
 
@@ -30,7 +33,7 @@ a defect and `make verify` fails.
 - Underlyings: the Constitution Annex A register. At ratification the option
   chains are `BTC` and `ETH`; perpetual hedges are `BTC`, `ETH`, `SOL` and
   `XRP`.
-- Types: `CALL`, `PUT`, `PERP`.
+- Types: `CALL`, `PUT`, `PERP`, `SPOT`.
 - Settlement: `USDT` or `INR`.
 - Symbols follow the venue format, e.g. `C-BTC-90000-261120`,
   `P-ETH-3200-261120`.
@@ -79,8 +82,9 @@ CREATE TABLE IF NOT EXISTS system_state (
 CREATE TABLE IF NOT EXISTS instruments (
     instrument_symbol TEXT PRIMARY KEY,
     underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP')),
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
     settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
     tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
     strike_price_micro_usdt INTEGER,
     lot_size INTEGER NOT NULL CHECK (lot_size > 0),
@@ -89,7 +93,7 @@ CREATE TABLE IF NOT EXISTS instruments (
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     CHECK (
-        (instrument_type = 'PERP' AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        (instrument_type IN ('PERP', 'SPOT') AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
         OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
     )
 );
@@ -102,7 +106,7 @@ CREATE TABLE IF NOT EXISTS positions (
     trade_id TEXT,
     instrument_symbol TEXT,
     underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP')),
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
     settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
     strike_price_micro_usdt INTEGER,
     contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),
@@ -522,7 +526,10 @@ BEGIN SELECT RAISE(ABORT, 'tax_reserve_entries is append-only'); END;
 ### 6.1 Migration rules
 
 - Additive only by default; no `DROP`, no destructive `ALTER`, no rewrite of
-  `001`.
+  `001`. Migration `004` is purely additive.
+- **Amendment 2.0.0 exception.** Migration `003` also adds the `SPOT`
+  instrument class and the `quote_currency` column. It is still a
+  copy-and-rename rebuild and runs only behind the capability guard.
 - **Amendment 1.3.0 exception.** Widening an existing `CHECK` constraint cannot
   be expressed as an additive statement in SQLite. Migration `003` therefore
   rebuilds `instruments`, `positions`, `market_candles` and `orders` by
@@ -556,8 +563,9 @@ DROP TABLE IF EXISTS instruments_003;
 CREATE TABLE instruments_003 (
     instrument_symbol TEXT PRIMARY KEY,
     underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP')),
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
     settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
     tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
     strike_price_micro_usdt INTEGER,
     lot_size INTEGER NOT NULL CHECK (lot_size > 0),
@@ -566,17 +574,17 @@ CREATE TABLE instruments_003 (
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     CHECK (
-        (instrument_type = 'PERP' AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        (instrument_type IN ('PERP', 'SPOT') AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
         OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
     )
 );
 INSERT INTO instruments_003 (
     instrument_symbol, underlying, instrument_type, settlement_currency,
-    tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
+    quote_currency, tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
     contract_multiplier, expiry_at, is_active, synced_at)
 SELECT
     instrument_symbol, underlying, instrument_type, settlement_currency,
-    tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
+    'USDT', tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
     contract_multiplier, expiry_at, is_active, synced_at
 FROM instruments;
 DROP TABLE instruments;
@@ -591,7 +599,7 @@ CREATE TABLE positions_003 (
     trade_id TEXT,
     instrument_symbol TEXT,
     underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP')),
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
     settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
     strike_price_micro_usdt INTEGER,
     contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),
@@ -731,3 +739,141 @@ CREATE INDEX IF NOT EXISTS idx_orders_trade ON orders (trade_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
 COMMIT;
 ```
+
+### 6.3 Engine expansion (migration 004)
+
+Owner amendment 2.0.0 adds seven observational/execution tables. They are
+purely additive: no `001`/`002`/`003` object is altered. The tables record the
+directional assessment, the signal idempotency key, the rejection funnel, exit
+reasons, funding payments, promotion/demotion events and the venue capability
+matrix. `pipeline_funnel` is an upsert counter; the other six are append-only
+where a historical record matters.
+
+```sql
+CREATE TABLE IF NOT EXISTS signal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    signal_key TEXT NOT NULL UNIQUE,
+    strategy_id TEXT NOT NULL,
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    candle_open_at TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL DEFAULT '',
+    trade_id TEXT NOT NULL,
+    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'SPOT')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_signal_events_trade ON signal_events (trade_id);
+CREATE INDEX IF NOT EXISTS idx_signal_events_created ON signal_events (created_at);
+
+CREATE TABLE IF NOT EXISTS market_assessments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    instrument_symbol TEXT NOT NULL,
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    candle_open_at TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (
+        'BULLISH', 'BEARISH', 'NEUTRAL', 'RANGE', 'HIGH_VOLATILITY',
+        'INSUFFICIENT_DATA')),
+    confidence INTEGER NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+    score INTEGER NOT NULL CHECK (score BETWEEN -100 AND 100),
+    observations_json TEXT NOT NULL DEFAULT '[]',
+    indicators_json TEXT NOT NULL DEFAULT '{}',
+    higher_timeframe_json TEXT NOT NULL DEFAULT '{}',
+    bars INTEGER NOT NULL DEFAULT 0 CHECK (bars >= 0),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (instrument_symbol, candle_open_at)
+);
+CREATE INDEX IF NOT EXISTS idx_assessments_underlying
+    ON market_assessments (underlying, candle_open_at);
+
+CREATE TABLE IF NOT EXISTS pipeline_funnel (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ist_date TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (ist_date, stage, reason)
+);
+CREATE INDEX IF NOT EXISTS idx_funnel_date ON pipeline_funnel (ist_date);
+
+CREATE TABLE IF NOT EXISTS exit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id TEXT NOT NULL,
+    exit_reason TEXT NOT NULL,
+    exit_price_micro_usdt INTEGER CHECK (exit_price_micro_usdt IS NULL OR exit_price_micro_usdt > 0),
+    net_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_exit_events_trade ON exit_events (trade_id);
+CREATE INDEX IF NOT EXISTS idx_exit_events_created ON exit_events (created_at);
+
+CREATE TABLE IF NOT EXISTS funding_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    funding_at TEXT NOT NULL,
+    funding_rate_e8 INTEGER NOT NULL,
+    amount_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (trade_id, funding_at)
+);
+CREATE INDEX IF NOT EXISTS idx_funding_payments_trade ON funding_payments (trade_id);
+
+CREATE TABLE IF NOT EXISTS bucket_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id TEXT NOT NULL,
+    strategy_id TEXT NOT NULL,
+    regime_id TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN ('PROMOTION', 'DEMOTION')),
+    experience_after INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_bucket_events_bucket
+    ON bucket_events (strategy_id, regime_id);
+
+CREATE TABLE IF NOT EXISTS instrument_capabilities (
+    instrument_symbol TEXT PRIMARY KEY,
+    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'SPOT')),
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
+    status TEXT NOT NULL,
+    liquidity_verified INTEGER NOT NULL DEFAULT 0 CHECK (liquidity_verified IN (0, 1)),
+    note TEXT NOT NULL DEFAULT '',
+    captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_signal_events_no_update
+BEFORE UPDATE ON signal_events
+BEGIN SELECT RAISE(ABORT, 'signal_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_signal_events_no_delete
+BEFORE DELETE ON signal_events
+BEGIN SELECT RAISE(ABORT, 'signal_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_assessments_no_update
+BEFORE UPDATE ON market_assessments
+BEGIN SELECT RAISE(ABORT, 'market_assessments is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_assessments_no_delete
+BEFORE DELETE ON market_assessments
+BEGIN SELECT RAISE(ABORT, 'market_assessments is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_exit_events_no_update
+BEFORE UPDATE ON exit_events
+BEGIN SELECT RAISE(ABORT, 'exit_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_exit_events_no_delete
+BEFORE DELETE ON exit_events
+BEGIN SELECT RAISE(ABORT, 'exit_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_funding_payments_no_update
+BEFORE UPDATE ON funding_payments
+BEGIN SELECT RAISE(ABORT, 'funding_payments is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_funding_payments_no_delete
+BEFORE DELETE ON funding_payments
+BEGIN SELECT RAISE(ABORT, 'funding_payments is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_bucket_events_no_update
+BEFORE UPDATE ON bucket_events
+BEGIN SELECT RAISE(ABORT, 'bucket_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_bucket_events_no_delete
+BEFORE DELETE ON bucket_events
+BEGIN SELECT RAISE(ABORT, 'bucket_events is append-only'); END;
+```
+
+Migration `004` is applied unconditionally and idempotently on every boot after
+`003`. `instrument_capabilities` is a snapshot of the public metadata check; it
+does not authorise trading by itself.

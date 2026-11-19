@@ -112,6 +112,8 @@
 
     text("tb-btc", ring.btc_bars == null ? 0 : ring.btc_bars);
     text("tb-eth", ring.eth_bars == null ? 0 : ring.eth_bars);
+    text("tb-sol", ring.sol_bars == null ? 0 : ring.sol_bars);
+    text("tb-xrp", ring.xrp_bars == null ? 0 : ring.xrp_bars);
     setStatus("tb-warmup", ring.warmup || "PENDING",
       ring.warmup === "SATISFIED" ? "ok" : "warn");
 
@@ -131,6 +133,124 @@
 
     flashIo(feed.io);
     startCountdown(payload);
+    renderFunnel(payload.funnel);
+    renderAssessments(scan);
+  }
+
+  var FUNNEL_ROWS = [
+    ["candles_evaluated", "Candles evaluated"],
+    ["bullish_opportunities", "Bullish"],
+    ["bearish_opportunities", "Bearish"],
+    ["strategy_signals", "Strategy signals"],
+    ["candidates_constructed", "Candidates built"],
+    ["rejected_contract_selection", "Contract rejects"],
+    ["rejected_liquidity", "Liquidity rejects"],
+    ["rejected_sentinel", "Sentinel rejects"],
+    ["rejected_duplicate_signal", "Duplicate signals"],
+    ["paper_entries", "Paper entries"],
+    ["positions_closed", "Positions closed"],
+    ["wins", "Wins"],
+    ["losses", "Losses"],
+    ["scratches", "Scratches"],
+    ["promotions", "Promotions"],
+    ["demotions", "Demotions"]
+  ];
+
+  function metricCard(label, value) {
+    var card = document.createElement("div");
+    card.className = "card";
+    var head = document.createElement("div");
+    head.className = "metric-label";
+    head.textContent = label;
+    var body = document.createElement("div");
+    body.className = "metric-value";
+    body.textContent = value == null ? "0" : String(value);
+    card.appendChild(head);
+    card.appendChild(body);
+    return card;
+  }
+
+  function renderFunnel(funnel) {
+    var grid = byId("funnel-grid");
+    if (!grid || !funnel) { return; }
+    while (grid.firstChild) { grid.removeChild(grid.firstChild); }
+    FUNNEL_ROWS.forEach(function (row) {
+      grid.appendChild(metricCard(row[1], funnel[row[0]] || 0));
+    });
+    text("funnel-day", funnel.ist_date || "—");
+    var body = byId("funnel-rejections");
+    var rejections = funnel.rejections || [];
+    text("rejection-count", rejections.length);
+    if (body) {
+      while (body.firstChild) { body.removeChild(body.firstChild); }
+      rejections.slice(0, 40).forEach(function (item) {
+        var tr = document.createElement("tr");
+        [item.stage, item.reason, item.count].forEach(function (value) {
+          var td = document.createElement("td");
+          td.textContent = value == null ? "—" : String(value);
+          tr.appendChild(td);
+        });
+        body.appendChild(tr);
+      });
+    }
+  }
+
+  function renderAssessments(scan) {
+    var grid = byId("assessment-grid");
+    if (!grid || !scan) { return; }
+    while (grid.firstChild) { grid.removeChild(grid.firstChild); }
+    var underlyings = scan.underlyings || {};
+    Object.keys(underlyings).forEach(function (key) {
+      var item = underlyings[key] || {};
+      var assessment = item.assessment || {};
+      var card = document.createElement("div");
+      card.className = "card";
+      card.setAttribute("data-state", assessment.state || "");
+      var head = document.createElement("div");
+      head.className = "card-header";
+      var title = document.createElement("span");
+      title.className = "card-title";
+      title.textContent = key + " · " + (item.regime_id || "—");
+      var pill = document.createElement("span");
+      pill.className = "pill";
+      pill.textContent = (assessment.state || "INSUFFICIENT_DATA") +
+        " " + (assessment.confidence == null ? "" : assessment.confidence);
+      head.appendChild(title);
+      head.appendChild(pill);
+      card.appendChild(head);
+      var list = document.createElement("ul");
+      list.className = "obs-list";
+      (assessment.observations || []).slice(0, 4).forEach(function (obs) {
+        var li = document.createElement("li");
+        li.textContent = (obs.weight > 0 ? "+" : "") + obs.weight +
+          " " + obs.name + " — " + obs.detail;
+        list.appendChild(li);
+      });
+      card.appendChild(list);
+      var meta = document.createElement("div");
+      meta.className = "faint";
+      meta.textContent = "bars " + (item.bars == null ? 0 : item.bars) +
+        " · " + (item.regime_name || "—");
+      card.appendChild(meta);
+      grid.appendChild(card);
+    });
+  }
+
+  function renderCapabilities(capabilities) {
+    var body = byId("capability-body");
+    if (!body || !capabilities) { return; }
+    text("capability-count", capabilities.length);
+    while (body.firstChild) { body.removeChild(body.firstChild); }
+    capabilities.forEach(function (item) {
+      var tr = document.createElement("tr");
+      [item.instrument_class, item.underlying, item.quote_currency,
+        item.status].forEach(function (value) {
+        var td = document.createElement("td");
+        td.textContent = value == null ? "—" : String(value);
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
   }
 
   function showToast(event) {
@@ -685,6 +805,12 @@
     renderLedger(payload.ledger || {});
     renderFinance(payload.finance || {});
     renderTelemetry(payload.telemetry);
+    if (payload.intelligence) {
+      renderCapabilities(payload.intelligence.capabilities || []);
+      if (!payload.telemetry) {
+        renderFunnel(payload.intelligence.funnel);
+      }
+    }
     if (payload.telemetry) {
       drainEvents(payload.telemetry.events);
     }

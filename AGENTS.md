@@ -69,7 +69,16 @@ These rules apply to every agent working in this repository.
   ticks, chains or positions, and it adds no polling loop.
 - The authorized Phase 5.4 surface is `app/engine/bootstrap.py`, the live
   normalization paths in `app/adapters/delta_client.py`, the lifecycle wiring in
-  `app/main.py` and `app/web.py`, and `tests/smoke/`. The paper account seeds
+  `app/main.py` and `app/web.py`, and `tests/smoke/`.
+- The authorized Phase 6.0 surface (owner amendment 2.0.0) is
+  `app/domain/intelligence.py` (directional assessment),
+  `app/domain/venue.py` (discovery and capability matrix),
+  `app/engine/direct.py` (perpetual and spot paper execution),
+  `app/engine/position_manager.py` (automatic exits),
+  `app/engine/funnel.py` (persisted rejection counters), the class-aware paths
+  in `app/engine/pipeline.py` and `app/orchestrator.py`, and
+  `tests/fixtures/venue_capabilities_2026-11-20.json`. Instrument classes are
+  `OPTION`, `PERP` and `SPOT`; XAUT remains outside the register. The paper account seeds
   exactly 10,000 USDT once; oracle inputs come only from the public feed; the
   statutory INR rate is read from `system_config` with the frozen 88.50
   fallback. No external FX call is permitted.

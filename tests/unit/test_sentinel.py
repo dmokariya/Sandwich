@@ -116,10 +116,10 @@ class GateTests(unittest.TestCase):
 
     def test_gate5_exact_portfolio_and_strategy_limits_veto(self):
         count = st.evaluate(
-            candidate(), portfolio(open_positions_count=8), oracle())
+            candidate(), portfolio(open_positions_count=20), oracle())
         self.assertEqual(count.gate_id, "GATE-5")
         strategy = st.evaluate(
-            candidate(), portfolio(open_positions_by_strategy={"STRAT-01": 2}),
+            candidate(), portfolio(open_positions_by_strategy={"STRAT-01": 4}),
             oracle())
         self.assertEqual(strategy.gate_id, "GATE-5")
 

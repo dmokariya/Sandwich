@@ -198,6 +198,7 @@ def check_schema_sync():
         expected_001 = module.extract_001()
         expected_002 = module.extract_002()
         expected_003 = module.extract_003()
+        expected_004 = module.extract_004()
     except SystemExit as exc:
         fail("T-DOC-07", str(exc))
         return
@@ -215,7 +216,7 @@ def check_schema_sync():
         fail("T-DOC-07", "stale migration(s): {0}; run `make schema`".format(
             ", ".join(stale)))
     else:
-        pass_("T-DOC-07", "001, 002 and 003 migrations in sync with canonical document")
+        pass_("T-DOC-07", "001, 002, 003 and 004 migrations in sync with canonical document")
 
 
 def check_identity():

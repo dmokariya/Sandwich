@@ -3,19 +3,21 @@
 -- Regenerate: python3 tools/ci/sync_schema.py
 -- Verify:     python3 tools/ci/sync_schema.py --check
 --
--- Owner amendment 1.3.0. Widens the four "underlying" CHECK constraints to
--- the Annex A register (BTC, ETH, SOL, XRP) by copy-and-rename. Every row is
--- preserved; indexes and triggers are recreated verbatim. app/db.py applies
--- this migration only when any of the four stored constraints is still the
--- narrow one, and the whole script runs in one transaction.
+-- Owner amendment 2.0.0. Widens the four "underlying" CHECK constraints to
+-- the Annex A register (BTC, ETH, SOL, XRP) and adds the SPOT instrument class
+-- plus the venue quote currency by copy-and-rename. Every row is preserved;
+-- indexes and triggers are recreated verbatim. app/db.py applies this migration
+-- only when any register table still lacks the amendment tokens, and the whole
+-- script runs in one transaction.
 
 BEGIN IMMEDIATE;
 DROP TABLE IF EXISTS instruments_003;
 CREATE TABLE instruments_003 (
     instrument_symbol TEXT PRIMARY KEY,
     underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP')),
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
     settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
     tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
     strike_price_micro_usdt INTEGER,
     lot_size INTEGER NOT NULL CHECK (lot_size > 0),
@@ -24,17 +26,17 @@ CREATE TABLE instruments_003 (
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     CHECK (
-        (instrument_type = 'PERP' AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        (instrument_type IN ('PERP', 'SPOT') AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
         OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
     )
 );
 INSERT INTO instruments_003 (
     instrument_symbol, underlying, instrument_type, settlement_currency,
-    tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
+    quote_currency, tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
     contract_multiplier, expiry_at, is_active, synced_at)
 SELECT
     instrument_symbol, underlying, instrument_type, settlement_currency,
-    tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
+    'USDT', tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
     contract_multiplier, expiry_at, is_active, synced_at
 FROM instruments;
 DROP TABLE instruments;
@@ -49,7 +51,7 @@ CREATE TABLE positions_003 (
     trade_id TEXT,
     instrument_symbol TEXT,
     underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP')),
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
     settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
     strike_price_micro_usdt INTEGER,
     contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),

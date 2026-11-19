@@ -32,6 +32,8 @@ PROTECTED = (
     "docs/AGENTS.md",
     "docs/STRATEGY_SPECIFICATION.md",
     "docs/EXECUTION_SPECIFICATION.md",
+    "docs/INSTRUMENT_UNIVERSE.md",
+    "docs/DATA_INTEGRITY.md",
     "app/static/favicon.svg",
     "app/static/logo.svg",
     "app/static/style.css",
@@ -51,7 +53,7 @@ def main() -> int:
     manifest = {
         "note": ("Pinned SHA-256 hashes for frozen governance documents. "
                  "Update only with an owner amendment and `make pin`."),
-        "version": "4.8.0",
+        "version": "5.0.0",
         "protected": protected,
     }
     MANIFEST.write_text(

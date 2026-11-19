@@ -8,6 +8,7 @@ books or variant direction fail closed by skipping the proposal.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import math
 import sqlite3
@@ -16,21 +17,24 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from app.domain import regimes, sentinel, strategies, triggers
+from app.domain import intelligence, regimes, sentinel, strategies, triggers
 from app.domain import signals
 from app.domain import universe
-from app.engine import matcher
+from app.engine import direct, matcher
+from app.engine import funnel
 
 UTC = dt.timezone.utc
 DAILY_CEILING = 50
 MAX_PROPOSALS_PER_CYCLE = 200
-# Number of adjacent strikes examined on each side of ATM when deriving the
-# tradable strike-width unit. Venue ladders widen in the wings and may insert
-# half-step strikes, so the width must come from the money, not the tail.
+MAX_REJECTIONS = 200
 ATM_WIDTH_WINDOW = 5
-# Constitution Article IV §4.6. The buffer matches Article IX §9.4.
 SETTLEMENT_BUFFER = dt.timedelta(minutes=15)
 MICRO = 1_000_000
+DIRECT_STOP_FLOOR = Decimal("0.003")
+DIRECT_STOP_CEILING = Decimal("0.020")
+TARGET_R_MULTIPLE = Decimal("2.0")
+PERP_INITIAL_MARGIN_E8 = 50_000_000  # 50% of notional, venue initial margin
+SPOT_MARGIN_E8 = 100_000_000  # spot consumes its full cash notional
 
 
 class PipelineError(ValueError):
@@ -169,6 +173,43 @@ class LiquidityGate:
                 {"oi_micro_usdt": int(oi), "floor_micro_usdt": int(floor)})
         return _approved()
 
+    def spot(self, symbol: str, ticker: Any,
+             book: Optional[Any]) -> LiquidityVerdict:
+        """L-8: spot-eligible public quote and turnover.
+
+        Spot has no open interest and no expiry. It is rejected when the venue
+        publishes no two-sided quote, when the spread is too wide, when the top
+        level cannot cover the paper lot, or when 24h turnover is below the
+        perpetual floor (the venue has no separate spot floor).
+        """
+        cfg = self.config
+        bid = ticker.best_bid_micro_usdt
+        ask = ticker.best_ask_micro_usdt
+        index = ticker.index_price_micro_usdt
+        if not bid or not ask or ask <= bid:
+            return LiquidityVerdict(False, "L-8", "SPOT_QUOTE_UNAVAILABLE")
+        if index <= 0:
+            return LiquidityVerdict(False, "L-8", "SPOT_INDEX_UNAVAILABLE")
+        if (ask - bid) * 10_000 > index * cfg.max_spread_bps:
+            return LiquidityVerdict(False, "L-8", "SPOT_SPREAD_TOO_WIDE")
+        turnover = ticker.turnover_24h_micro_usdt
+        if turnover is None:
+            return LiquidityVerdict(False, "L-8", "SPOT_TURNOVER_UNAVAILABLE")
+        if turnover < cfg.min_perp_turnover_micro_usdt:
+            return LiquidityVerdict(False, "L-8", "SPOT_TURNOVER_BELOW_MINIMUM")
+        resting = 0
+        if book is not None:
+            try:
+                book.validate()
+                if book.asks:
+                    resting = book.asks[0].size_contracts
+            except Exception:
+                resting = 0
+        quoted = ticker.ask_size_contracts or 0
+        if max(resting, quoted) < 1:
+            return LiquidityVerdict(False, "L-8", "SPOT_TOP_OF_BOOK_MISSING")
+        return _approved()
+
     def perpetual(self, symbol: str, ticker: Any,
                   funding_e8: Optional[int]) -> LiquidityVerdict:
         """L-7: perpetual liquidity and funding bounds for a hedge leg."""
@@ -190,6 +231,8 @@ class LiquidityGate:
             return LiquidityVerdict(False, "L-7", "PERP_SPREAD_TOO_WIDE")
         if funding_e8 is not None and abs(funding_e8) > cfg.max_funding_e8:
             return LiquidityVerdict(False, "L-7", "PERP_FUNDING_OUT_OF_BOUNDS")
+        if not (ticker.ask_size_contracts or ticker.bid_size_contracts):
+            return LiquidityVerdict(False, "L-7", "PERP_TOP_OF_BOOK_MISSING")
         return _approved()
 
 
@@ -199,21 +242,62 @@ class CandidateProposal:
     """One structurally eligible candidate.
 
     Experience score, win rate, sample size, variance and LCB are deliberately
-    absent: they are observational diagnostics, never dispatch inputs.
+    absent: they are observational diagnostics, never dispatch inputs. Exactly
+    one of ``parent_order`` (options) or ``direct_parent`` (perp/spot) is set.
     """
     strategy_id: str
     regime_id: str
     snapshot: sentinel.CandidateSnapshot
-    parent_order: matcher.ParentOrder
+    parent_order: Optional[matcher.ParentOrder] = None
     trigger_names: Tuple[str, ...] = ()
+    direct_parent: Optional[direct.DirectParent] = None
+    signal_key: str = ""
+    entry_path: str = "TRIGGER"
 
     def validate(self) -> None:
         if self.snapshot.strategy_id != self.strategy_id:
             raise PipelineError("snapshot strategy mismatch")
-        if self.parent_order.strategy_id != self.strategy_id:
-            raise PipelineError("parent strategy mismatch")
-        if self.snapshot.candidate_id != self.parent_order.parent_trade_id:
-            raise PipelineError("candidate/parent ids differ")
+        if (self.parent_order is None) == (self.direct_parent is None):
+            raise PipelineError("exactly one parent expression is required")
+        if self.parent_order is not None:
+            if self.parent_order.strategy_id != self.strategy_id:
+                raise PipelineError("parent strategy mismatch")
+            if self.snapshot.candidate_id != self.parent_order.parent_trade_id:
+                raise PipelineError("candidate/parent ids differ")
+            if self.snapshot.instrument_class != "OPTION":
+                raise PipelineError("option parent needs option class")
+        else:
+            if self.direct_parent.strategy_id != self.strategy_id:
+                raise PipelineError("direct strategy mismatch")
+            if self.snapshot.candidate_id != self.direct_parent.parent_trade_id:
+                raise PipelineError("candidate/parent ids differ")
+            if self.snapshot.instrument_class != self.direct_parent.leg.instrument_class:
+                raise PipelineError("direct class mismatch")
+
+
+def signal_key_for(strategy_id: str, underlying: str,
+                   candle_open_at: str, direction: str) -> str:
+    """Stable idempotency key for one original signal event.
+
+    Two evaluations of the same closed bar and the same strategy/direction
+    share this key and therefore cannot open a second trade. The next closed
+    bar is a genuinely new event and yields a new key.
+    """
+    return "{0}:{1}:{2}:{3}".format(
+        strategy_id, underlying, candle_open_at,
+        (direction or "SAME").upper())
+
+
+def trade_id_for(signal_key: str) -> str:
+    """Unique, deterministic paper trade id for a signal event."""
+    digest = hashlib.sha256(signal_key.encode("utf-8")).hexdigest()[:10]
+    parts = signal_key.split(":")
+    strategy = parts[0] if parts else "STRAT"
+    underlying = parts[1] if len(parts) > 1 else "UNK"
+    stamp = parts[2] if len(parts) > 2 else ""
+    compact = stamp.replace("-", "").replace(":", "").replace(".000Z", "")
+    compact = compact.replace("Z", "")[:13] or "unknown"
+    return "{0}-{1}-{2}-{3}".format(strategy, underlying, compact, digest)
 
 
 @dataclass(frozen=True)
@@ -229,6 +313,12 @@ class PipelineRunResult:
     # fields never participate in eligibility, ordering or dispatch.
     triggered_candidates: List[Dict[str, Any]] = field(default_factory=list)
     executed_trades: List[Dict[str, Any]] = field(default_factory=list)
+    rejected_contract: int = 0
+    rejected_liquidity: int = 0
+    rejected_sentinel: int = 0
+    rejected_duplicate: int = 0
+    funnel: Mapping[str, int] = field(default_factory=dict)
+    assessment_states: Mapping[str, str] = field(default_factory=dict)
 
 
 def _utc(value: dt.datetime, field: str) -> dt.datetime:
@@ -245,9 +335,13 @@ def _iso(value: dt.datetime) -> str:
 
 def daily_trade_count(conn: sqlite3.Connection,
                       current_time_utc: dt.datetime) -> int:
+    """Distinct paper parents entered during the current IST calendar day.
+
+    Amendment 2.0.0 moved the operational target to 50 entries per
+    Asia/Kolkata day. The day boundary is exact (+05:30, no DST).
+    """
     current = _utc(current_time_utc, "current_time_utc")
-    start = current.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + dt.timedelta(days=1)
+    start, end = funnel.day_bounds_utc(current)
     row = conn.execute(
         "SELECT COUNT(DISTINCT trade_id) FROM orders"
         " WHERE created_at >= ? AND created_at < ?",
@@ -301,9 +395,11 @@ def atm_strike_width(strikes: Sequence[int], atm_index: int) -> int:
 class ForwardProposalResolver:
     """Structural, forward-only proposal resolver.
 
-    It matches regime eligibility and real instrument/book availability. It has
-    no RSI/MACD signal-entry logic. Greeks come from public ticker fields or
-    BSM using the ticker IV; missing required data means the proposal is skipped.
+    It evaluates every authorised underlying against its *own* regime, its own
+    market view and its own directional assessment. It never applies the BTC
+    regime to ETH, SOL or XRP. It selects the execution class in a documented
+    order (option first where the thesis is optional, then perpetual, then
+    spot) and records why each candidate was rejected.
     """
 
     def __init__(self, conn: sqlite3.Connection,
@@ -319,23 +415,34 @@ class ForwardProposalResolver:
         self.gate = LiquidityGate(liquidity_config)
         self.rejections: List[Dict[str, Any]] = []
 
-    def _instruments(self, now: dt.datetime):
+    # -- discovery ---------------------------------------------------------
+    def _instruments(self, now: dt.datetime) -> Dict[str, Dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT instrument_symbol, underlying, instrument_type,"
-            " strike_price_micro_usdt, lot_size, contract_multiplier, expiry_at"
-            " FROM instruments WHERE is_active=1 AND expiry_at IS NOT NULL"
-            " AND expiry_at > ? ORDER BY underlying, expiry_at,"
-            " strike_price_micro_usdt",
-            (_iso(now),)).fetchall()
-        grouped: Dict[str, List[sqlite3.Row]] = {}
+            " strike_price_micro_usdt, lot_size, contract_multiplier,"
+            " expiry_at, settlement_currency, quote_currency"
+            " FROM instruments WHERE is_active=1"
+            " AND (instrument_type IN ('PERP','SPOT')"
+            "      OR (expiry_at IS NOT NULL AND expiry_at > ?))"
+            " ORDER BY underlying, instrument_type, expiry_at,"
+            " strike_price_micro_usdt", (_iso(now),)).fetchall()
+        grouped: Dict[str, Dict[str, Any]] = {}
         for row in rows:
-            grouped.setdefault(row[1], []).append(row)
+            underlying = str(row[1])
+            if universe.normalize_underlying(underlying) is None:
+                continue
+            bucket = grouped.setdefault(underlying, {
+                "options": [], "PERP": None, "SPOT": None})
+            if row[2] in universe.OPTION_TYPES:
+                bucket["options"].append(row)
+            elif row[2] in ("PERP", "SPOT") and bucket[row[2]] is None:
+                bucket[row[2]] = row
         return grouped
 
     def _expiry(self, rows: Sequence[sqlite3.Row], current: dt.datetime,
                 kind: str) -> Optional[str]:
         usable = []
-        for text in sorted({row[6] for row in rows}):
+        for text in sorted({row[6] for row in rows if row[6]}):
             try:
                 at = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
             except (TypeError, ValueError):
@@ -352,11 +459,6 @@ class ForwardProposalResolver:
 
     def _expiry_liquidity(self, underlying: str, expiry: str,
                           rows: Sequence[sqlite3.Row]) -> Tuple[int, int]:
-        """Sum venue 24h turnover and OI across the instruments of one expiry.
-
-        Only measured tickers contribute. An expiry with no measured liquidity
-        sums to zero and fails L-5 closed.
-        """
         turnover = 0
         open_interest = 0
         for row in rows:
@@ -369,19 +471,32 @@ class ForwardProposalResolver:
             open_interest += int(ticker.open_interest_micro_usdt or 0)
         return turnover, open_interest
 
-    def _reject(self, symbol: str, underlying: str,
-                verdict: LiquidityVerdict) -> None:
-        if len(self.rejections) >= 50:
+    def _reject(self, symbol: str, underlying: str, verdict: LiquidityVerdict,
+                reason: str = "") -> None:
+        if len(self.rejections) >= MAX_REJECTIONS:
             return
         entry = verdict.as_veto(symbol)
         entry["underlying"] = underlying
+        if reason:
+            entry["reason"] = reason
+        entry["kind"] = "LIQUIDITY" if entry["gate_id"].startswith("L-") \
+            else "CONTRACT"
         self.rejections.append(entry)
+
+    def _reject_contract(self, symbol: str, underlying: str,
+                         reason: str) -> None:
+        if len(self.rejections) >= MAX_REJECTIONS:
+            return
+        self.rejections.append({
+            "candidate_id": symbol, "gate_id": "C-0", "reason": reason,
+            "underlying": underlying, "kind": "CONTRACT"})
 
     def drain_rejections(self) -> List[Dict[str, Any]]:
         drained = self.rejections
         self.rejections = []
         return drained
 
+    # -- option greeks -----------------------------------------------------
     def _bsm(self, ticker: Any, spot: int, strike: int,
              expiry: dt.datetime, now: dt.datetime, option_type: str,
              multiplier_e8: int) -> Tuple[Optional[Decimal], Optional[int]]:
@@ -404,8 +519,9 @@ class ForwardProposalResolver:
             normal = statistics.NormalDist()
             delta = (normal.cdf(d1) if option_type == "CALL"
                      else normal.cdf(d1) - 1.0)
-            vega_usdt = (s * math.sqrt(t) * normal.pdf(d1) * 0.01
-                         * (multiplier_e8 / 100_000_000.0))
+            # Per base-unit vega. The caller applies quantity × contract
+            # multiplier exactly once, matching the delta normalization.
+            vega_usdt = s * math.sqrt(t) * normal.pdf(d1) * 0.01
             return Decimal(str(delta)), int(round(vega_usdt * 1_000_000))
         except (ValueError, ZeroDivisionError):
             return None, None
@@ -413,6 +529,50 @@ class ForwardProposalResolver:
     def _premium(self, price: int, quantity: int, multiplier_e8: int) -> int:
         return (price * quantity * multiplier_e8 + 99_999_999) // 100_000_000
 
+    def _quote_book(self, ticker: Any) -> Optional[matcher.OrderBook]:
+        bid = ticker.best_bid_micro_usdt
+        ask = ticker.best_ask_micro_usdt
+        if not bid or not ask or ask <= bid:
+            return None
+        return matcher.OrderBook(
+            ticker.symbol,
+            bids=(matcher.BookLevel(bid, max(1, ticker.bid_size_contracts or 1)),),
+            asks=(matcher.BookLevel(ask, max(1, ticker.ask_size_contracts or 1)),))
+
+    # -- entry gates -------------------------------------------------------
+    def _state_ok(self, spec: strategies.StrategySpec,
+                  assessment: Optional[intelligence.DirectionalAssessment],
+                  direction: Optional[str]) -> bool:
+        if assessment is None:
+            return True
+        if assessment.state == intelligence.INSUFFICIENT:
+            return False
+        if spec.assessment_states and assessment.state not in spec.assessment_states:
+            return False
+        if direction and assessment.direction and direction != assessment.direction:
+            return False
+        return True
+
+    def _assessment_entry(self, spec: strategies.StrategySpec,
+                          assessment: Optional[intelligence.DirectionalAssessment],
+                          direction: Optional[str]) -> bool:
+        if assessment is None or not spec.assessment_observations:
+            return False
+        if assessment.confidence < spec.assessment_min_confidence:
+            return False
+        if spec.assessment_states and assessment.state not in spec.assessment_states:
+            return False
+        weights = {item.name: item.weight for item in assessment.observations}
+        signed = direction != "PUT"
+        for name in spec.assessment_observations:
+            weight = weights.get(name, 0)
+            if weight == 0:
+                return False
+            if (weight > 0) != signed:
+                return False
+        return True
+
+    # -- candidate construction -------------------------------------------
     def resolve_candidate_proposals(
             self,
             current_regime: regimes.RegimeEvaluation,
@@ -420,78 +580,148 @@ class ForwardProposalResolver:
             oracle_state: sentinel.OracleState,
             eligible_ids: List[str],
             market_views: Optional[Mapping[str, signals.MarketView]] = None,
+            assessments: Optional[Mapping[str, intelligence.DirectionalAssessment]] = None,
+            regime_by_underlying: Optional[Mapping[str, regimes.RegimeEvaluation]] = None,
+            underlying_filter: Optional[str] = None,
     ) -> List[CandidateProposal]:
-        if current_regime is None or current_regime.regime_id is None:
-            return []
         if not market_views:
             return []
-        now = self.current_time_utc or dt.datetime.now(UTC)
-        now = _utc(now, "current_time_utc")
+        now = _utc(self.current_time_utc or dt.datetime.now(UTC),
+                   "current_time_utc")
         self.rejections = []
         grouped = self._instruments(now)
         proposals: List[CandidateProposal] = []
-        for strategy_id in eligible_ids:
-            try:
-                spec = strategies.get_strategy(strategy_id)
-            except strategies.StrategyError:
+        live_ids = ([spec.strategy_id for spec in strategies.STRATEGIES]
+                    if regime_by_underlying is not None else list(eligible_ids))
+        for underlying in sorted(grouped):
+            if underlying_filter and underlying != underlying_filter:
                 continue
-            if current_regime.regime_id not in spec.eligible_regimes:
+            bucket = grouped[underlying]
+            regime = ((regime_by_underlying or {}).get(underlying)
+                      if regime_by_underlying is not None else current_regime)
+            if regime is None or regime.regime_id is None:
+                self._reject_contract(underlying, underlying, "NO_REGIME")
                 continue
-            trigger = triggers.trigger_for(strategy_id)
-            if trigger is None:
+            view = (market_views.get(underlying)
+                    or market_views.get(underlying + "USD"))
+            if view is None:
+                self._reject_contract(underlying, underlying, "NO_MARKET_VIEW")
                 continue
-            direction_override = self.directions.get(strategy_id)
-            for underlying, rows in grouped.items():
-                market_view = market_views.get(underlying)
-                if market_view is None or not trigger.triggered(market_view):
+            assessment = None
+            if assessments is not None:
+                assessment = assessments.get(underlying)
+                if assessment is None:
+                    self._reject_contract(
+                        underlying, underlying, "NO_ASSESSMENT")
                     continue
-                direction = direction_override
-                if spec.variants and not direction:
-                    direction = (trigger.direction_for(market_view)
-                                 if trigger.direction_for is not None else None)
-                if spec.variants and not direction:
-                    continue
+            for strategy_id in live_ids:
                 try:
-                    resolved = spec.resolve(direction)
+                    spec = strategies.get_strategy(strategy_id)
                 except strategies.StrategyError:
                     continue
-                proposal = self._resolve_one(
-                    spec, resolved, underlying, rows, order_books,
-                    oracle_state, current_regime, now, trigger.names)
-                if proposal is not None:
-                    proposals.append(proposal)
+                if regime.regime_id not in spec.eligible_regimes:
+                    continue
+                trigger = triggers.trigger_for(strategy_id)
+                if trigger is None:
+                    continue
+                try:
+                    triggered = trigger.triggered(view)
+                except Exception:
+                    triggered = False
+                direction = self.directions.get(strategy_id)
+                if not direction and triggered and trigger.direction_for is not None:
+                    try:
+                        direction = trigger.direction_for(view)
+                    except Exception:
+                        direction = None
+                if not direction and assessment is not None:
+                    direction = assessment.direction
+                if not direction and spec.variants:
+                    self._reject_contract(
+                        strategy_id, underlying, "DIRECTION_UNAVAILABLE")
+                    continue
+                if not direction:
+                    direction = spec.legs[0].option_type
+                if spec.requires_direction and assessment is not None:
+                    if assessment.state in (intelligence.BULLISH,
+                                            intelligence.BEARISH) and \
+                            direction != assessment.direction:
+                        self._reject_contract(
+                            strategy_id, underlying, "ASSESSMENT_DIRECTION")
+                        continue
+                entry_path = "TRIGGER" if triggered else ""
+                if not entry_path and self._assessment_entry(
+                        spec, assessment, direction):
+                    entry_path = "ASSESSMENT"
+                if not entry_path:
+                    continue
+                if assessment is not None and not self._state_ok(
+                        spec, assessment, direction):
+                    self._reject_contract(
+                        strategy_id, underlying, "ASSESSMENT_STATE")
+                    continue
+                bar_stamp = _bar_stamp(view, regime)
+                key = signal_key_for(strategy_id, underlying, bar_stamp, direction)
+                if self.conn.execute(
+                        "SELECT 1 FROM signal_events WHERE signal_key = ?"
+                        " LIMIT 1", (key,)).fetchone() is not None:
+                    self._reject_contract(
+                        strategy_id, underlying, "DUPLICATE_SIGNAL")
+                    continue
+                funnel.record(self.conn, funnel.SIGNAL, strategy_id, moment=now)
+                proposal = None
+                if "OPTION" in spec.execution_classes and bucket["options"]:
+                    proposal = self._resolve_option(
+                        spec, underlying, bucket["options"], order_books,
+                        oracle_state, regime, now, direction, key,
+                        bar_stamp, entry_path, trigger.names)
+                if proposal is None and (
+                        "PERP" in spec.execution_classes and bucket["PERP"]):
+                    proposal = self._resolve_direct(
+                        spec, underlying, bucket["PERP"], order_books,
+                        regime, now, direction, key, bar_stamp, entry_path,
+                        trigger.names, assessment)
+                if proposal is None and (
+                        "SPOT" in spec.execution_classes and bucket["SPOT"]
+                        and direction != "PUT"):
+                    proposal = self._resolve_direct(
+                        spec, underlying, bucket["SPOT"], order_books,
+                        regime, now, direction, key, bar_stamp, entry_path,
+                        trigger.names, assessment)
+                if proposal is None:
+                    self._reject_contract(
+                        strategy_id, underlying, "NO_EXECUTABLE_CONTRACT")
+                    continue
+                proposals.append(proposal)
         return proposals
 
-    def _quote_book(self, ticker: Any) -> Optional[matcher.OrderBook]:
-        """One-level fallback from public ticker quotes when L2 is absent.
-
-        Depth matching always prefers the WebSocket ``l2_updates`` book. This
-        fallback is deliberately thin: the matcher applies the illiquidity step
-        to any quantity beyond the single quoted level.
-        """
-        bid = ticker.best_bid_micro_usdt
-        ask = ticker.best_ask_micro_usdt
-        if not bid or not ask or ask <= bid:
+    def _resolve_option(self, spec, underlying, option_rows, order_books,
+                        oracle_state, regime, now, direction, signal_key,
+                        bar_stamp, entry_path, trigger_names):
+        try:
+            resolved = spec.resolve(direction)
+        except strategies.StrategyError:
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "VARIANT_UNRESOLVED")
             return None
-        return matcher.OrderBook(
-            ticker.symbol,
-            bids=(matcher.BookLevel(bid, 1),),
-            asks=(matcher.BookLevel(ask, 1),))
-
-    def _resolve_one(self, spec, resolved, underlying, rows, order_books,
-                     oracle_state, current_regime, now, trigger_names=()):
         expiries = {}
         for leg in resolved.legs:
-            expiry = self._expiry(rows, now, leg.expiry)
+            expiry = self._expiry(option_rows, now, leg.expiry)
             if expiry is None:
+                self._reject_contract(spec.strategy_id, underlying,
+                                      "EXPIRY_UNAVAILABLE")
                 return None
             expiries[leg.expiry] = expiry
         chosen = next(iter(expiries.values()))
-        base_rows = [row for row in rows if row[6] == chosen]
+        base_rows = [row for row in option_rows if row[6] == chosen]
         if not base_rows:
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "NO_STRIKE_LADDER")
             return None
         strikes = sorted({row[3] for row in base_rows})
         if len(strikes) < 2:
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "STRIKE_LADDER_TOO_SHORT")
             return None
         spot = oracle_state.index_price_micro_usdt
         for row in base_rows:
@@ -504,32 +734,43 @@ class ForwardProposalResolver:
         atm = strikes[atm_index]
         width = atm_strike_width(strikes, atm_index)
         if width <= 0:
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "ATM_WIDTH_UNAVAILABLE")
             return None
-        by_key = {(row[6], row[2], row[3]): row for row in rows}
-        expiry_turnover, expiry_oi = self._expiry_liquidity(
-            underlying, chosen, rows)
+        by_key = {(row[6], row[2], row[3]): row for row in option_rows}
+        liquidity: Dict[str, Tuple[int, int]] = {}
+        for expiry in set(expiries.values()):
+            liquidity[expiry] = self._expiry_liquidity(
+                underlying, expiry, option_rows)
         legs = []
         leg_meta = []
         for leg in resolved.legs:
             expiry = expiries[leg.expiry]
+            expiry_turnover, expiry_oi = liquidity[expiry]
             strike = atm + leg.strike_offset_w * width
             row = by_key.get((expiry, leg.option_type, strike))
             if row is None:
+                self._reject_contract(spec.strategy_id, underlying,
+                                      "STRIKE_NOT_LISTED")
                 return None
             symbol = row[0]
             ticker = self.tickers.get(symbol)
             if ticker is None:
+                self._reject_contract(symbol, underlying, "NO_TICKER")
                 return None
             book = order_books.get(symbol)
             if book is None:
                 book = self._quote_book(ticker)
             if book is None:
+                self._reject_contract(symbol, underlying, "NO_TWO_SIDED_BOOK")
                 return None
             try:
                 book.validate()
                 multiplier_e8 = int(row[5])
                 lot_size = int(row[4])
                 if multiplier_e8 <= 0 or lot_size <= 0:
+                    self._reject_contract(symbol, underlying,
+                                          "INVALID_METADATA")
                     return None
                 verdict = self.gate.option_leg(
                     symbol, ticker, order_books.get(symbol), leg.ratio,
@@ -552,9 +793,9 @@ class ForwardProposalResolver:
                 leg_meta.append((order_leg, dt.datetime.fromisoformat(
                     expiry.replace("Z", "+00:00"))))
             except (matcher.MatcherError, TypeError, ValueError):
+                self._reject_contract(symbol, underlying, "BOOK_OR_METADATA")
                 return None
-        parent_id = "{0}:{1}:{2}:{3}".format(
-            spec.strategy_id, underlying, resolved.direction or "SAME", chosen)
+        trade_id = trade_id_for(signal_key)
         buy = sum(self._premium(
             min(level.price_micro_usdt for level in leg.book.asks),
             leg.quantity, leg.contract_multiplier_e8)
@@ -580,30 +821,24 @@ class ForwardProposalResolver:
                 if not verdict.approved:
                     self._reject(leg.instrument_symbol, underlying, verdict)
                     return None
-            stop = self.planned_stop_micro_usdt or lmax
+            stop_amount, target_amount = strategies.exit_amounts(spec, lmax)
+            stop = self.planned_stop_micro_usdt or stop_amount
             if stop <= 0 or stop > lmax:
+                self._reject_contract(spec.strategy_id, underlying,
+                                      "STOP_BOUNDS")
                 return None
             bounds = strategies.risk_bounds(spec, strategies.RiskInputs(
                 premium_atomic=buy, net_debit_atomic=net_debit,
                 net_credit_atomic=net_credit, width_atomic=width_atomic,
                 friction_atomic=0, planned_stop_atomic=stop, lots=1))
         except strategies.StrategyError:
-            return None
-
-        parent = matcher.ParentOrder(
-            parent_trade_id=parent_id, strategy_id=spec.strategy_id,
-            regime_id=current_regime.regime_id, settlement_currency="USDT",
-            legs=tuple(legs),
-            margin_required_micro_usdt=bounds.r_contract_atomic,
-            r_contract_micro_usdt=bounds.r_contract_atomic,
-            r_plan_micro_usdt=stop)
-        try:
-            parent.validate()
-        except matcher.MatcherError:
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "RISK_BOUND_INVALID")
             return None
 
         delta = Decimal(0)
         vega = 0
+        notional = 0
         for leg, expiry in leg_meta:
             ticker = self.tickers[leg.instrument_symbol]
             leg_delta, leg_vega = self._bsm(
@@ -611,22 +846,220 @@ class ForwardProposalResolver:
                 leg.strike_price_micro_usdt, expiry, now,
                 leg.option_type, leg.contract_multiplier_e8)
             if leg_delta is None or leg_vega is None:
+                self._reject_contract(leg.instrument_symbol, underlying,
+                                      "GREEKS_UNAVAILABLE")
                 return None
             sign = 1 if leg.side == "BUY" else -1
-            delta += sign * sentinel.normalize_delta(
+            normalized = sentinel.normalize_delta(
                 leg_delta, leg.quantity, leg.contract_multiplier_e8)
-            vega += sign * leg_vega
+            delta += sign * normalized
+            vega += sign * int(
+                Decimal(leg_vega) * Decimal(leg.quantity)
+                * Decimal(leg.contract_multiplier_e8)
+                / Decimal(100_000_000))
+            notional += int(abs(normalized) * Decimal(spot))
+
+        parent = matcher.ParentOrder(
+            parent_trade_id=trade_id, strategy_id=spec.strategy_id,
+            regime_id=regime.regime_id, settlement_currency="USDT",
+            legs=tuple(legs),
+            margin_required_micro_usdt=bounds.r_contract_atomic,
+            r_contract_micro_usdt=bounds.r_contract_atomic,
+            r_plan_micro_usdt=stop,
+            signal_key=signal_key,
+            signal_metadata={
+                "underlying": underlying, "candle_open_at": bar_stamp,
+                "direction": direction or "SAME"})
+        try:
+            parent.validate()
+        except matcher.MatcherError:
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "PARENT_INVALID")
+            return None
         snapshot = sentinel.CandidateSnapshot(
-            candidate_id=parent_id, strategy_id=spec.strategy_id,
+            candidate_id=trade_id, strategy_id=spec.strategy_id,
             underlying=underlying,
             margin_required_atomic=bounds.r_contract_atomic,
             delta_candidate=delta,
             vega_candidate_micro_usdt=vega,
-            r_contract_atomic=bounds.r_contract_atomic)
+            r_contract_atomic=bounds.r_contract_atomic,
+            instrument_class="OPTION",
+            underlying_notional_atomic=notional,
+            signal_key=signal_key)
         return CandidateProposal(
-            strategy_id=spec.strategy_id, regime_id=current_regime.regime_id,
+            strategy_id=spec.strategy_id, regime_id=regime.regime_id,
             snapshot=snapshot, parent_order=parent,
-            trigger_names=tuple(trigger_names))
+            trigger_names=tuple(trigger_names), signal_key=signal_key,
+            entry_path=entry_path)
+
+    def _resolve_direct(self, spec, underlying, row, order_books, regime, now,
+                        direction, signal_key, bar_stamp, entry_path,
+                        trigger_names, assessment):
+        symbol = row[0]
+        instrument_class = "PERP" if row[2] == "PERP" else "SPOT"
+        ticker = self.tickers.get(symbol)
+        if ticker is None:
+            self._reject_contract(symbol, underlying, "NO_TICKER")
+            return None
+        book = order_books.get(symbol)
+        if book is None:
+            book = self._quote_book(ticker)
+        if book is None:
+            self._reject_contract(symbol, underlying, "NO_TWO_SIDED_BOOK")
+            return None
+        try:
+            book.validate()
+        except matcher.MatcherError:
+            self._reject_contract(symbol, underlying, "INVALID_BOOK")
+            return None
+        if instrument_class == "PERP":
+            verdict = self.gate.perpetual(
+                symbol, ticker, ticker.funding_rate_e8)
+        else:
+            verdict = self.gate.spot(symbol, ticker, book)
+        if not verdict.approved:
+            self._reject(symbol, underlying, verdict)
+            return None
+        side = "BUY" if direction != "PUT" else "SELL"
+        if instrument_class == "SPOT":
+            # The venue lists crypto/INR spot only. Paper spot accounting is
+            # implemented and tested in USDT-equivalent terms, but a live INR
+            # book must be converted at the statutory reference rate before it
+            # can be routed. Without that conversion the price scale is INR,
+            # not USDT, so the candidate fails closed instead of mispricing.
+            if _quote_currency(row) != "USDT":
+                self._reject_contract(
+                    symbol, underlying, "SPOT_QUOTE_CONVERSION_UNAVAILABLE")
+                return None
+            if side == "SELL":
+                self._reject_contract(symbol, underlying,
+                                      "SPOT_SHORT_UNSUPPORTED")
+                return None
+        mark = int(ticker.mark_price_micro_usdt)
+        if mark <= 0:
+            self._reject_contract(symbol, underlying, "NO_MARK_PRICE")
+            return None
+        if instrument_class == "SPOT":
+            multiplier_e8 = universe.spot_multiplier_e8(underlying) or 0
+            quantity = universe.spot_quantity(underlying) or 0
+            margin_rate = SPOT_MARGIN_E8
+        else:
+            multiplier_e8 = int(row[5])
+            quantity = 1
+            margin_rate = PERP_INITIAL_MARGIN_E8
+        lot_size = int(row[4])
+        if multiplier_e8 <= 0 or quantity <= 0 or lot_size <= 0:
+            self._reject_contract(symbol, underlying, "INVALID_METADATA")
+            return None
+        notional = direct.notional_micro_usdt(mark, quantity, multiplier_e8)
+        fraction = (intelligence.atr_stop_fraction(
+            assessment, DIRECT_STOP_FLOOR, DIRECT_STOP_CEILING)
+            if assessment is not None else DIRECT_STOP_FLOOR)
+        ratio = (spec.exit_policy.target_fraction / spec.exit_policy.stop_fraction
+                 if spec.exit_policy.stop_fraction > 0
+                 else TARGET_R_MULTIPLE)
+        ratio = max(Decimal("1.0"), ratio)
+        stop_amount = max(1, int((Decimal(notional) * fraction)
+                                 .to_integral_value(rounding="ROUND_HALF_UP")))
+        target_amount = max(1, int((Decimal(stop_amount) * ratio)
+                                   .to_integral_value(rounding="ROUND_HALF_UP")))
+        units = quantity * multiplier_e8
+        if side == "BUY":
+            stop_price = max(1, mark - int(
+                Decimal(stop_amount) * Decimal(MICRO) / Decimal(units)))
+            target_price = mark + int(
+                Decimal(target_amount) * Decimal(MICRO) / Decimal(units))
+        else:
+            stop_price = mark + int(
+                Decimal(stop_amount) * Decimal(MICRO) / Decimal(units))
+            target_price = max(1, mark - int(
+                Decimal(target_amount) * Decimal(MICRO) / Decimal(units)))
+        r_contract = max(notional, stop_amount)
+        margin = (notional * margin_rate + 99_999_999) // 100_000_000
+        trade_id = trade_id_for(signal_key)
+        # Liquidation-distance metadata. This is a conservative paper estimate
+        # from the initial/maintenance margin, not an exchange liquidation
+        # engine. It is stored so the risk is visible rather than ignored.
+        maintenance = (notional * 25 + 99) // 100
+        margin_room = max(0, margin - maintenance)
+        if instrument_class == "PERP" and units > 0:
+            distance = int(Decimal(margin_room) * Decimal(MICRO)
+                           / Decimal(units))
+            liquidation = (max(1, mark - distance) if side == "BUY"
+                           else mark + distance)
+        else:
+            liquidation = 0
+        try:
+            parent = direct.DirectParent(
+                parent_trade_id=trade_id, strategy_id=spec.strategy_id,
+                regime_id=regime.regime_id,
+                leg=direct.DirectLeg(
+                    instrument_symbol=symbol, underlying=underlying,
+                    instrument_class=instrument_class, side=side,
+                    quantity=quantity,
+                    contract_multiplier_e8=multiplier_e8,
+                    lot_size=lot_size, book=book, mark_micro_usdt=mark,
+                    quote_currency=_quote_currency(row),
+                    funding_rate_e8=ticker.funding_rate_e8),
+                margin_required_micro_usdt=margin,
+                r_contract_micro_usdt=r_contract,
+                r_plan_micro_usdt=stop_amount,
+                stop_price_micro_usdt=stop_price,
+                target_price_micro_usdt=target_price,
+                signal_key=signal_key,
+                exit_metadata={
+                    "underlying": underlying, "candle_open_at": bar_stamp,
+                    "direction": direction or "SAME",
+                    "atr_stop_fraction": str(fraction),
+                    "target_r_multiple": str(ratio),
+                    "initial_margin_micro_usdt": margin,
+                    "maintenance_margin_micro_usdt": maintenance,
+                    "liquidation_price_micro_usdt": liquidation,
+                })
+            parent.validate()
+        except direct.DirectError:
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "DIRECT_PARENT_INVALID")
+            return None
+        unit_delta = (Decimal(quantity) * Decimal(multiplier_e8)
+                      / Decimal(100_000_000))
+        delta = unit_delta if side == "BUY" else -unit_delta
+        snapshot = sentinel.CandidateSnapshot(
+            candidate_id=trade_id, strategy_id=spec.strategy_id,
+            underlying=underlying,
+            margin_required_atomic=margin,
+            delta_candidate=delta, vega_candidate_micro_usdt=0,
+            r_contract_atomic=r_contract,
+            instrument_class=instrument_class,
+            underlying_notional_atomic=notional,
+            signal_key=signal_key)
+        return CandidateProposal(
+            strategy_id=spec.strategy_id, regime_id=regime.regime_id,
+            snapshot=snapshot, direct_parent=parent,
+            trigger_names=tuple(trigger_names), signal_key=signal_key,
+            entry_path=entry_path)
+
+
+def _quote_currency(row: sqlite3.Row) -> str:
+    try:
+        value = row[8]
+    except (IndexError, TypeError):
+        value = None
+    return str(value or "USDT")
+
+
+def _bar_stamp(view: Any, regime: regimes.RegimeEvaluation) -> str:
+    """The closed bar that produced this candidate."""
+    for attribute in ("last_bar", "candle_open_at"):
+        value = getattr(view, attribute, None)
+        if isinstance(value, str) and value:
+            return value
+    indicators = getattr(view, "indicators", None)
+    if isinstance(indicators, Mapping):
+        value = indicators.get("last_bar")
+        if isinstance(value, str) and value:
+            return value
+    return "bars:{0}".format(getattr(regime, "bar_count", 0))
 
 
 class ForwardExecutionPipeline:
@@ -637,11 +1070,17 @@ class ForwardExecutionPipeline:
                  tickers: Optional[Mapping[str, Any]] = None,
                  directions: Optional[Mapping[str, str]] = None,
                  planned_stop_micro_usdt: Optional[int] = None,
-                 liquidity_config: Optional[LiquidityConfig] = None) -> None:
+                 liquidity_config: Optional[LiquidityConfig] = None,
+                 portfolio_provider: Optional[Callable[[], Optional[sentinel.PortfolioState]]] = None,
+                 oracle_provider: Optional[Callable[[str], Optional[sentinel.OracleState]]] = None,
+                 direct_config: Optional[direct.DirectConfig] = None) -> None:
         self.conn = db_conn
         self.sentinel_config = sentinel_config
         self.matcher_config = matcher_config
+        self.direct_config = direct_config or direct.DirectConfig()
         self._provider = proposal_provider
+        self._portfolio_provider = portfolio_provider
+        self._oracle_provider = oracle_provider
         self._resolver = ForwardProposalResolver(
             db_conn, tickers, directions, planned_stop_micro_usdt,
             liquidity_config)
@@ -650,27 +1089,76 @@ class ForwardExecutionPipeline:
         """Structural eligibility only; diagnostics never reorder trades."""
         return eligible_strategy_ids(regime_id)
 
+    def _refresh_portfolio(self) -> Optional[sentinel.PortfolioState]:
+        if self._portfolio_provider is None:
+            return None
+        try:
+            return self._portfolio_provider()
+        except Exception:
+            return None
+
+    def _refresh_oracle(self, underlying: str,
+                        fallback: sentinel.OracleState
+                        ) -> Optional[sentinel.OracleState]:
+        if self._oracle_provider is None:
+            return fallback
+        try:
+            return self._oracle_provider(underlying)
+        except Exception:
+            return None
+
     def _proposals(self, current_time, current_regime, order_books,
-                   oracle_state, portfolio_state, eligible, market_views):
+                   oracle_state, portfolio_state, eligible, market_views,
+                   assessments, regime_by_underlying, underlying_filter):
         if self._provider is not None:
             return list(self._provider(
                 current_time, current_regime, order_books, oracle_state,
-                portfolio_state, eligible))
+                portfolio_state, eligible, market_views))
         self._resolver.current_time_utc = current_time
         return self._resolver.resolve_candidate_proposals(
-            current_regime, order_books, oracle_state, eligible, market_views)
+            current_regime, order_books, oracle_state, eligible, market_views,
+            assessments=assessments,
+            regime_by_underlying=regime_by_underlying,
+            underlying_filter=underlying_filter)
+
+    def _execute(self, proposal: CandidateProposal):
+        if proposal.parent_order is not None:
+            result = matcher.execute_parent(
+                self.conn, proposal.parent_order, self.matcher_config)
+            return [
+                {"instrument_symbol": fill.leg.instrument_symbol,
+                 "quantity": fill.leg.quantity,
+                 "fill_price_micro_usdt": fill.fill_price_micro_usdt}
+                for fill in result.fills]
+        result = direct.execute_direct(
+            self.conn, proposal.direct_parent, self.direct_config)
+        fill = result.fill
+        return [{
+            "instrument_symbol": fill.leg.instrument_symbol,
+            "quantity": fill.leg.quantity,
+            "fill_price_micro_usdt": fill.fill_price_micro_usdt}]
 
     def run_cycle(self, current_time_utc: dt.datetime,
                   current_regime: regimes.RegimeEvaluation,
                   order_books: Dict[str, matcher.OrderBook],
                   oracle_state: sentinel.OracleState,
                   portfolio_state: sentinel.PortfolioState,
-                  market_views: Optional[Mapping[str, signals.MarketView]] = None
+                  market_views: Optional[Mapping[str, signals.MarketView]] = None,
+                  assessments: Optional[Mapping[str, intelligence.DirectionalAssessment]] = None,
+                  regime_by_underlying: Optional[Mapping[str, regimes.RegimeEvaluation]] = None,
+                  underlying_filter: Optional[str] = None,
                   ) -> PipelineRunResult:
         current = _utc(current_time_utc, "current_time_utc")
         count = daily_trade_count(self.conn, current)
+        regimes_map = dict(regime_by_underlying or {})
+        if current_regime is not None and not regimes_map:
+            regimes_map = {}
         regime_id = current_regime.regime_id if current_regime else None
-        if regime_id is None:
+        if regime_id is None and current_regime is not None:
+            return PipelineRunResult(0, 0, count, count >= DAILY_CEILING,
+                                     None, [], [])
+        if regime_id is None and not any(
+                item.regime_id for item in regimes_map.values()):
             return PipelineRunResult(0, 0, count, count >= DAILY_CEILING,
                                      None, [], [])
         if count >= DAILY_CEILING:
@@ -679,18 +1167,18 @@ class ForwardExecutionPipeline:
             return PipelineRunResult(0, 0, count, False, regime_id, [], [{
                 "candidate_id": "", "gate_id": "SYS",
                 "reason": "MARKET_VIEW_UNAVAILABLE"}])
-        eligible = self.eligible_strategy_ids(regime_id)
+        eligible = self.eligible_strategy_ids(regime_id or "REG-03")
         try:
             proposals = self._proposals(
                 current, current_regime, order_books, oracle_state,
-                portfolio_state, eligible, market_views)
+                portfolio_state, eligible, market_views, assessments,
+                regimes_map or None, underlying_filter)
         except Exception as exc:  # fail closed
             return PipelineRunResult(0, 0, count, False, regime_id, [], [{
                 "candidate_id": "", "gate_id": "SYS",
                 "reason": "PROPOSAL_RESOLUTION_FAILED: {0}".format(
                     type(exc).__name__)}])
         proposals = [p for p in proposals if isinstance(p, CandidateProposal)]
-        # Deterministic structural order: strategy id, then underlying.
         proposals.sort(key=lambda p: (p.strategy_id, p.snapshot.underlying))
         executed = 0
         evaluated = 0
@@ -698,8 +1186,29 @@ class ForwardExecutionPipeline:
         vetoed: List[Dict[str, Any]] = []
         triggered: List[Dict[str, Any]] = []
         executed_trades: List[Dict[str, Any]] = []
+        rejected_contract = 0
+        rejected_liquidity = 0
+        rejected_sentinel = 0
+        rejected_duplicate = 0
         if self._provider is None:
-            vetoed.extend(self._resolver.drain_rejections())
+            for rejection in self._resolver.drain_rejections():
+                vetoed.append(rejection)
+                if rejection.get("kind") == "LIQUIDITY":
+                    rejected_liquidity += 1
+                    funnel.record(self.conn, funnel.REJECT_LIQUIDITY,
+                                  str(rejection.get("reason") or
+                                      rejection.get("gate_id")), moment=current)
+                else:
+                    rejected_contract += 1
+                    funnel.record(self.conn, funnel.REJECT_CONTRACT,
+                                  str(rejection.get("reason") or "CONTRACT"),
+                                  moment=current)
+                if rejection.get("reason") == "DUPLICATE_SIGNAL":
+                    rejected_duplicate += 1
+                    funnel.record(self.conn, funnel.REJECT_DUPLICATE,
+                                  "DUPLICATE_SIGNAL", moment=current)
+        funnel.record(self.conn, funnel.CANDIDATE,
+                      str(len(proposals)), moment=current)
         for proposal in proposals[:MAX_PROPOSALS_PER_CYCLE]:
             try:
                 proposal.validate()
@@ -709,7 +1218,9 @@ class ForwardExecutionPipeline:
                     "strategy_id": proposal.strategy_id,
                     "reason": str(exc), "gate_id": "SYS"})
                 continue
-            if proposal.regime_id != regime_id:
+            expected = regimes_map.get(proposal.snapshot.underlying)
+            expected_id = expected.regime_id if expected is not None else regime_id
+            if proposal.regime_id != expected_id:
                 vetoed.append({
                     "candidate_id": proposal.snapshot.candidate_id,
                     "strategy_id": proposal.strategy_id,
@@ -720,22 +1231,52 @@ class ForwardExecutionPipeline:
                 "strategy_id": proposal.strategy_id,
                 "underlying": proposal.snapshot.underlying,
                 "trigger_names": list(proposal.trigger_names),
+                "entry_path": proposal.entry_path,
+                "instrument_class": proposal.snapshot.instrument_class,
             })
+            # Revalidate against a portfolio built after every prior fill. A
+            # stale snapshot can never approve a later candidate in the batch.
+            current_portfolio = portfolio_state
+            if self._portfolio_provider is not None:
+                refreshed = self._refresh_portfolio()
+                if refreshed is None:
+                    funnel.record(self.conn, funnel.REJECT_STALE,
+                                  "PORTFOLIO_UNAVAILABLE", moment=current)
+                    vetoed.append({
+                        "candidate_id": proposal.snapshot.candidate_id,
+                        "strategy_id": proposal.strategy_id,
+                        "gate_id": "SYS",
+                        "reason": "STALE_PORTFOLIO_SNAPSHOT"})
+                    break
+                current_portfolio = refreshed
+            current_oracle = self._refresh_oracle(
+                proposal.snapshot.underlying, oracle_state)
+            if current_oracle is None:
+                funnel.record(self.conn, funnel.REJECT_STALE,
+                              "ORACLE_UNAVAILABLE", moment=current)
+                vetoed.append({
+                    "candidate_id": proposal.snapshot.candidate_id,
+                    "strategy_id": proposal.strategy_id,
+                    "gate_id": "SYS", "reason": "STALE_ORACLE"})
+                continue
             evaluated += 1
             decision = sentinel.evaluate_and_record(
-                self.conn, proposal.snapshot, portfolio_state, oracle_state,
-                self.sentinel_config)
+                self.conn, proposal.snapshot, current_portfolio, current_oracle,
+                self.sentinel_config,
+                self.matcher_config.cost_model_version)
             if not decision.authorized:
+                rejected_sentinel += 1
                 vetoed.append({
                     "candidate_id": proposal.snapshot.candidate_id,
                     "strategy_id": proposal.strategy_id,
                     "gate_id": decision.gate_id, "reason": decision.reason})
+                funnel.record(self.conn, funnel.REJECT_SENTINEL,
+                              str(decision.reason), moment=current)
                 continue
             try:
-                filled = matcher.execute_parent(
-                    self.conn, proposal.parent_order, self.matcher_config)
-            except Exception as exc:  # matcher rolls its own transaction back
-                reason = "MATCHER_FAILED: {0}".format(type(exc).__name__)
+                fills = self._execute(proposal)
+            except Exception as exc:  # atomic execution rolls itself back
+                reason = "EXECUTION_FAILED: {0}".format(type(exc).__name__)
                 vetoed.append({
                     "candidate_id": proposal.snapshot.candidate_id,
                     "strategy_id": proposal.strategy_id,
@@ -751,17 +1292,20 @@ class ForwardExecutionPipeline:
                 except Exception:
                     pass
                 continue
-            for fill in filled.fills:
+            for fill in fills:
                 executed_trades.append({
                     "candidate_id": proposal.snapshot.candidate_id,
                     "strategy_id": proposal.strategy_id,
-                    "instrument_symbol": fill.leg.instrument_symbol,
-                    "quantity": fill.leg.quantity,
-                    "fill_price_micro_usdt": fill.fill_price_micro_usdt,
+                    "instrument_symbol": fill["instrument_symbol"],
+                    "quantity": fill["quantity"],
+                    "fill_price_micro_usdt": fill["fill_price_micro_usdt"],
+                    "instrument_class": proposal.snapshot.instrument_class,
                 })
             executed += 1
             count += 1
             dispatched.append(proposal.snapshot.candidate_id)
+            funnel.record(self.conn, funnel.ENTRY,
+                          proposal.snapshot.instrument_class, moment=current)
             if count >= DAILY_CEILING:
                 break
         return PipelineRunResult(
@@ -769,13 +1313,20 @@ class ForwardExecutionPipeline:
             daily_trade_count=count, ceiling_reached=count >= DAILY_CEILING,
             regime_id=regime_id, dispatched_candidates=dispatched,
             vetoed_candidates=vetoed,
-            triggered_candidates=triggered, executed_trades=executed_trades)
+            triggered_candidates=triggered, executed_trades=executed_trades,
+            rejected_contract=rejected_contract,
+            rejected_liquidity=rejected_liquidity,
+            rejected_sentinel=rejected_sentinel,
+            rejected_duplicate=rejected_duplicate,
+            funnel=funnel.snapshot(self.conn, current),
+            assessment_states={
+                key: value.state for key, value in (assessments or {}).items()})
 
 
 __all__ = [
     "UTC", "DAILY_CEILING", "MAX_PROPOSALS_PER_CYCLE", "PipelineError",
     "SETTLEMENT_BUFFER", "LiquidityConfig", "LiquidityGate",
     "LiquidityVerdict", "CandidateProposal", "PipelineRunResult",
-    "daily_trade_count", "eligible_strategy_ids", "ForwardProposalResolver",
-    "ForwardExecutionPipeline",
+    "daily_trade_count", "eligible_strategy_ids", "signal_key_for",
+    "trade_id_for", "ForwardProposalResolver", "ForwardExecutionPipeline",
 ]

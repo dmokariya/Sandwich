@@ -481,8 +481,47 @@ def no_match_diagnostic(features: RegimeFeatures) -> RegimeDiagnostic:
         "taken on a partial trend.")
 
 
+def continuity_regime(features: RegimeFeatures) -> Optional[str]:
+    """Map a G7 bar to the nearest frozen regime.
+
+    Owner amendment 2.0.0 replaced the hard G7 trading freeze with a declared
+    continuity ladder. The frozen G1–G6 waterfall is untouched: this function
+    is only consulted when no frozen rule matched. The ladder is deterministic
+    and uses the same indicators:
+
+    * ADX >= 20 with +DI > -DI and close above EMA20 -> REG-01;
+    * ADX >= 20 with -DI > +DI and close below EMA20 -> REG-02;
+    * ADX < 20 and ATR percentile > 65 -> REG-04;
+    * otherwise -> REG-03.
+
+    The classification is marked ``CONTINUITY`` in the diagnostic so the UI
+    never pretends it was a frozen gate.
+    """
+    if features.adx >= Decimal(20):
+        if (features.plus_di > features.minus_di
+                and features.close >= features.ema_20):
+            return "REG-01"
+        if (features.minus_di > features.plus_di
+                and features.close <= features.ema_20):
+            return "REG-02"
+        return "REG-01" if features.plus_di >= features.minus_di else "REG-02"
+    if features.atr_percentile > Decimal(65):
+        return "REG-04"
+    return "REG-03"
+
+
+def _continuity_diagnostic(regime_id: str) -> RegimeDiagnostic:
+    return RegimeDiagnostic(
+        "CONTINUITY", (),
+        "No frozen G1–G6 rule matched; continuity ladder selected {0}.".
+        format(regime_id),
+        "The assessment and the strategy triggers still decide whether any "
+        "trade exists. This is classification continuity, not a signal.")
+
+
 def evaluate_regime(bars: Iterable[Bar],
-                    feed_latency_ms: Optional[float] = 0.0) -> RegimeEvaluation:
+                    feed_latency_ms: Optional[float] = 0.0,
+                    continuity: bool = False) -> RegimeEvaluation:
     """Evaluate the latest closed bar. Invalid/incomplete data returns G0."""
     try:
         ordered = sorted(list(bars), key=lambda bar: bar.candle_open_at)
@@ -542,6 +581,24 @@ def evaluate_regime(bars: Iterable[Bar],
             "The ring is too short or a price series is flat at zero. Wait for "
             "more closed bars; the next sweep retries."))
     regime_id, gate = classify_features(features)
+    if regime_id is None and continuity:
+        regime_id = continuity_regime(features)
+        return RegimeEvaluation(
+            regime_id=regime_id,
+            regime_name=REGIME_NAMES[regime_id],
+            gate_matched=gate,
+            bar_count=len(rolling),
+            adx=features.adx,
+            plus_di=features.plus_di,
+            minus_di=features.minus_di,
+            ema_20=features.ema_20,
+            ema_slope=features.ema_slope,
+            atr_14=features.atr_14,
+            atr_percentile=features.atr_percentile,
+            bbw_percentile=features.bbw_percentile,
+            in_squeeze=features.in_squeeze,
+            diagnostic=_continuity_diagnostic(regime_id),
+        )
     if regime_id is None:
         return RegimeEvaluation(
             regime_id=None,
@@ -582,5 +639,5 @@ __all__ = [
     "FEED_LATENCY_LIMIT_MS", "REGIME_NAMES", "INSUFFICIENT", "CLASSIFIED",
     "Bar", "RegimeDiagnostic", "RegimeFeatures", "RegimeEvaluation",
     "compute_features", "compute_features_with_missing", "classify_features",
-    "no_match_diagnostic", "evaluate_regime",
+    "no_match_diagnostic", "continuity_regime", "evaluate_regime",
 ]

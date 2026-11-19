@@ -533,3 +533,72 @@ Exchange India products (`DOC-SW-AUDIT-001`) established three facts:
 - The Constitution is re-pinned at `1.3.0-LOCKED`, `RISK_MANAGEMENT.md` at
   `1.8.0-LOCKED`, `MARKET_REGIMES.md` at `1.1.0-LOCKED` and
   `DATABASE_SCHEMA.md` at `3.2.0-LOCKED`.
+
+---
+
+## ADR-013 — Directional intelligence is a shared layer, not a signal
+
+**Status:** Accepted (2026-11-20, owner amendment 2.0.0).
+
+The twenty triggers were evaluated in isolation and the engine could not explain
+why it was idle. A shared layer now computes the full indicator set once per
+closed bar and emits a six-state assessment, a signed score and the contributing
+observations. It does not order. A strategy may use a documented subset of those
+observations as an alternative entry, but the structural contract, Liquidity
+Gate and all Sentinel gates remain mandatory. Rejected: a BUY-on-green /
+SELL-on-red rule; it would manufacture trades and collapse the risk model.
+
+## ADR-014 — Per-underlying dispatch replaces one global regime
+
+**Status:** Accepted (2026-11-20).
+
+The live audit found that only the primary symbol dispatched and that one regime
+was applied to every underlying. BTC, ETH, SOL and XRP now have independent
+rings, regimes, views and assessments. `regime_by_underlying` is passed to the
+resolver; a bar for one underlying dispatches only that underlying's candidate
+set. Rejected: keeping a global regime for determinism; it is deterministic but
+wrong for every non-BTC asset.
+
+## ADR-015 — Instrument classes are separate accounting systems
+
+**Status:** Accepted (2026-11-20).
+
+Options, perpetuals and spot do not share payoff assumptions. Options retain the
+bounded multi-leg matcher; perpetuals use notional, margin, funding and
+liquidation-distance metadata; spot uses cash plus inventory. A single "generic
+instrument" abstraction was rejected because it silently applies option math to
+linear positions. The venue capability matrix drives selection and reports
+`NOT_AVAILABLE` / `NOT_AUTHORISED` honestly.
+
+## ADR-016 — Signal identity is separate from trade identity
+
+**Status:** Accepted (2026-11-20).
+
+The old parent id was `strategy:underlying:direction:expiry`, so the second
+opportunity in the same expiry was rejected as a duplicate forever. The fix is
+two identities: `signal_key` for the original event (unique), and `trade_id`
+derived from it. A repeated evaluation of the same closed bar is rejected; the
+next bar is a legitimate new event. Rejected: a random UUID per attempt; it
+would allow duplicate entries for the same event.
+
+## ADR-017 — Capacity is a risk-bounded configurable, not a removed limit
+
+**Status:** Accepted (2026-11-20).
+
+The eight-position cap was a hard-coded bottleneck. Capacity is now 20 parents
+(4 per strategy, 8 per underlying), but the increase is admissible only with
+Gates 8–11: per-underlying concurrency, directional concentration, single-
+underlying exposure and available cash. The portfolio snapshot is rebuilt before
+each candidate and after each fill. Rejected: raising the cap alone; it would
+allow a single underlying to consume the book.
+
+## ADR-018 — Automatic exits are owned by the position manager
+
+**Status:** Accepted (2026-11-20).
+
+The entry scanner previously owned the only exit path (a time stop inside the
+sweep), and only for positions with metadata expiry. Stop, target, trailing,
+expiry settlement and risk-off now live in `app/engine/position_manager.py`,
+which runs every sweep for every open parent. A position cannot remain open
+because scanning stopped or the regime changed. Rejected: putting exits in the
+strategy trigger; a regime change would strand the position.

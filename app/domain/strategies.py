@@ -91,6 +91,43 @@ class ResolvedStrategy:
 
 
 @dataclass(frozen=True)
+class ExitPolicy:
+    """Executable exit parameters for one strategy.
+
+    All fractions are of ``R_contract`` (the bounded maximum loss). The stop
+    and target are therefore exact integer amounts at entry time and are
+    enforced by ``app.engine.position_manager``. The same policy applies to an
+    option premium, a perpetual notional or a spot notional; the unit differs,
+    the arithmetic does not.
+    """
+
+    stop_fraction: Decimal
+    target_fraction: Decimal
+    trail_arm_fraction: Decimal = Decimal(0)
+    trail_distance_fraction: Decimal = Decimal(0)
+    trail_enabled: bool = False
+
+    def validate(self) -> None:
+        if not (Decimal(0) < self.stop_fraction <= Decimal(1)):
+            raise StrategyError("stop fraction must be in (0, 1]")
+        if not (Decimal(0) < self.target_fraction):
+            raise StrategyError("target fraction must be positive")
+        if self.trail_arm_fraction < 0 or self.trail_distance_fraction < 0:
+            raise StrategyError("trail parameters must be non-negative")
+        if self.trail_enabled and self.trail_distance_fraction <= 0:
+            raise StrategyError("enabled trail needs a distance")
+
+    def as_dict(self) -> Dict[str, str]:
+        return {
+            "stop_fraction": str(self.stop_fraction),
+            "target_fraction": str(self.target_fraction),
+            "trail_arm_fraction": str(self.trail_arm_fraction),
+            "trail_distance_fraction": str(self.trail_distance_fraction),
+            "trail_enabled": "1" if self.trail_enabled else "0",
+        }
+
+
+@dataclass(frozen=True)
 class StrategySpec:
     strategy_id: str
     name: str
@@ -103,6 +140,15 @@ class StrategySpec:
     entry: Tuple[str, ...]
     exit: Tuple[str, ...]
     variants: Mapping[str, Tuple[LegTemplate, ...]] = field(default_factory=dict)
+    execution_classes: Tuple[str, ...] = ("OPTION",)
+    exit_policy: ExitPolicy = field(
+        default_factory=lambda: ExitPolicy(Decimal("0.25"), Decimal("0.50")))
+    # Assessment-derived entry. Empty tuples mean "trigger only".
+    assessment_states: Tuple[str, ...] = ()
+    assessment_observations: Tuple[str, ...] = ()
+    assessment_min_confidence: int = 0
+    requires_direction: bool = False
+    purpose: str = ""
 
     def all_leg_sets(self) -> Tuple[Tuple[LegTemplate, ...], ...]:
         if self.variants:
@@ -135,6 +181,15 @@ class StrategySpec:
             raise StrategyError("payoff equation is required")
         if not self.entry or not self.exit:
             raise StrategyError("entry and exit rules are required")
+        if not self.execution_classes:
+            raise StrategyError("at least one execution class is required")
+        if not set(self.execution_classes) <= {"OPTION", "PERP", "SPOT"}:
+            raise StrategyError("unknown execution class")
+        self.exit_policy.validate()
+        if self.assessment_min_confidence < 0 or self.assessment_min_confidence > 100:
+            raise StrategyError("assessment confidence must be in 0..100")
+        if self.variants and not self.requires_direction:
+            raise StrategyError("variant strategies require a direction")
         for legs in self.all_leg_sets():
             if not legs:
                 raise StrategyError("strategy needs at least one leg")
@@ -220,6 +275,24 @@ def risk_bounds(spec: StrategySpec, inputs: RiskInputs) -> RiskBounds:
     return bounds
 
 
+def exit_amounts(spec: StrategySpec,
+                 r_contract_atomic: int) -> Tuple[int, int]:
+    """Return ``(stop_loss_atomic, take_profit_atomic)`` for one parent.
+
+    Both are positive integer settlement amounts. They are derived from the
+    documented exit fractions and the bounded maximum loss, so the exit engine
+    never has to guess a price or a percentage at runtime.
+    """
+    if not isinstance(r_contract_atomic, int) or r_contract_atomic <= 0:
+        raise StrategyError("r_contract_atomic must be a positive integer")
+    policy = spec.exit_policy
+    stop = int((Decimal(r_contract_atomic) * policy.stop_fraction).to_integral_value(
+        rounding="ROUND_HALF_UP"))
+    target = int((Decimal(r_contract_atomic) * policy.target_fraction).to_integral_value(
+        rounding="ROUND_HALF_UP"))
+    return max(1, stop), max(1, target)
+
+
 def _leg(side: str, option_type: str, offset: int,
          ratio: int = 1, expiry: str = "SAME") -> LegTemplate:
     return LegTemplate(side, option_type, offset, ratio, expiry)
@@ -229,6 +302,7 @@ def _spec(strategy_id: str, name: str, family: str, regimes: Tuple[str, ...],
           legs: Tuple[LegTemplate, ...], l_max_kind: str,
           payoff_equation: str, entry: Tuple[str, ...], exit_rules: Tuple[str, ...],
           variants: Optional[Mapping[str, Tuple[LegTemplate, ...]]] = None) -> StrategySpec:
+    profile = _profile(strategy_id)
     return StrategySpec(
         strategy_id=strategy_id,
         name=name,
@@ -241,11 +315,93 @@ def _spec(strategy_id: str, name: str, family: str, regimes: Tuple[str, ...],
         entry=entry,
         exit=exit_rules,
         variants=variants or {},
+        execution_classes=tuple(profile.get("classes", ("OPTION",))),
+        exit_policy=ExitPolicy(
+            stop_fraction=Decimal(str(profile.get("stop", "0.25"))),
+            target_fraction=Decimal(str(profile.get("target", "0.50"))),
+            trail_arm_fraction=Decimal(str(profile.get("arm", "0"))),
+            trail_distance_fraction=Decimal(str(profile.get("trail", "0"))),
+            trail_enabled=bool(profile.get("trail_on", False))),
+        assessment_states=tuple(profile.get("states", ())),
+        assessment_observations=tuple(profile.get("obs", ())),
+        assessment_min_confidence=int(profile.get("confidence", 0)),
+        requires_direction=bool(profile.get("direction", False)),
+        purpose=str(profile.get("purpose", "")),
     )
 
 
 _EQ = "Σ side_i × ratio_i × intrinsic_i(S_T) + net_premium"
 _CAL = "near intrinsic(S_T) + far mark at near expiry + net_premium"
+
+# Execution and exit profiles. ``OPTION`` is always the preferred expression;
+# ``PERP``/``SPOT`` are fallbacks for strategies whose documented thesis is a
+# directional long premium. Credit, condor, fly and calendar theses remain
+# option-only because their payoff cannot be reproduced by a linear instrument.
+_PROFILES: Dict[str, Dict[str, object]] = {
+    "STRAT-01": dict(classes=("OPTION", "PERP", "SPOT"), stop="0.20",
+                     target="0.35", arm="0.20", trail="0.10", trail_on=True,
+                     states=("BULLISH",), obs=("ema_stack", "mtf"),
+                     confidence=60, direction=True),
+    "STRAT-02": dict(classes=("OPTION", "PERP", "SPOT"), stop="0.20",
+                     target="0.40", arm="0.25", trail="0.12", trail_on=True,
+                     states=("BEARISH",), obs=("ema_stack", "mtf"),
+                     confidence=60, direction=True),
+    "STRAT-03": dict(classes=("OPTION",), stop="0.40", target="0.50",
+                     states=("BULLISH",), obs=("ema_short", "macd"),
+                     confidence=55, direction=True),
+    "STRAT-04": dict(classes=("OPTION",), stop="0.40", target="0.50",
+                     states=("BEARISH",), obs=("ema_short", "macd"),
+                     confidence=55, direction=True),
+    "STRAT-05": dict(classes=("OPTION",), stop="0.833", target="0.233",
+                     states=("RANGE", "NEUTRAL"), obs=(), confidence=0),
+    "STRAT-06": dict(classes=("OPTION",), stop="0.833", target="0.233",
+                     states=("RANGE", "NEUTRAL"), obs=(), confidence=0),
+    "STRAT-07": dict(classes=("OPTION",), stop="0.176", target="0.106",
+                     states=("RANGE",), obs=(), confidence=0),
+    "STRAT-08": dict(classes=("OPTION",), stop="0.60", target="0.60",
+                     states=("RANGE",), obs=(), confidence=0),
+    "STRAT-09": dict(classes=("OPTION",), stop="0.18", target="0.30",
+                     states=("HIGH_VOLATILITY",), obs=(), confidence=0),
+    "STRAT-10": dict(classes=("OPTION",), stop="0.25", target="0.40",
+                     states=("HIGH_VOLATILITY",), obs=(), confidence=0),
+    "STRAT-11": dict(classes=("OPTION",), stop="1.00", target="0.50",
+                     states=("RANGE",), obs=(), confidence=0),
+    "STRAT-12": dict(classes=("OPTION", "PERP", "SPOT"), stop="0.20",
+                     target="0.35", arm="0.20", trail="0.10", trail_on=True,
+                     states=("BULLISH",), obs=("vwap", "ema_short"),
+                     confidence=50, direction=True),
+    "STRAT-13": dict(classes=("OPTION", "PERP", "SPOT"), stop="0.20",
+                     target="0.35", arm="0.20", trail="0.10", trail_on=True,
+                     states=("BEARISH",), obs=("vwap", "ema_short"),
+                     confidence=50, direction=True),
+    "STRAT-14": dict(classes=("OPTION",), stop="0.20", target="0.25",
+                     states=("RANGE",), obs=(), confidence=0),
+    "STRAT-15": dict(classes=("OPTION", "PERP"), stop="0.25", target="0.50",
+                     states=("BULLISH", "BEARISH"),
+                     obs=("breakout",), confidence=55, direction=True,
+                     purpose="0DTE directional scalp"),
+    "STRAT-16": dict(classes=("OPTION",), stop="0.35", target="0.45",
+                     states=("HIGH_VOLATILITY",), obs=(), confidence=0,
+                     direction=True),
+    "STRAT-17": dict(classes=("OPTION",), stop="0.50", target="0.60",
+                     states=("BEARISH",), obs=("breakdown", "volume_expansion"),
+                     confidence=55),
+    "STRAT-18": dict(classes=("OPTION",), stop="0.50", target="0.60",
+                     states=("BULLISH",), obs=("breakout", "volume_expansion"),
+                     confidence=55),
+    "STRAT-19": dict(classes=("OPTION",), stop="0.30", target="0.35",
+                     states=("RANGE", "HIGH_VOLATILITY"), obs=(),
+                     confidence=0, direction=True),
+    "STRAT-20": dict(classes=("OPTION", "PERP"), stop="0.12", target="0.15",
+                     states=("BULLISH", "BEARISH"), obs=("volume_expansion",),
+                     confidence=50, direction=True,
+                     purpose="epoch-open directional scalp"),
+}
+
+
+def _profile(strategy_id: str) -> Dict[str, object]:
+    return _PROFILES[strategy_id]
+
 
 STRATEGIES: Tuple[StrategySpec, ...] = (
     _spec("STRAT-01", "Bull Momentum Long Call", "MOMENTUM", ("REG-01", "REG-05"),
@@ -429,7 +585,8 @@ validate_registry()
 
 __all__ = [
     "MAX_LOTS", "ALLOWED_REGIMES", "FAMILY_HOLD_MINUTES", "LMAX_KINDS",
-    "StrategyError", "LegTemplate", "ResolvedStrategy", "StrategySpec",
-    "RiskInputs", "RiskBounds", "l_max_atomic", "risk_bounds",
-    "STRATEGIES", "REGISTRY", "get_strategy", "validate_registry",
+    "StrategyError", "LegTemplate", "ResolvedStrategy", "ExitPolicy",
+    "StrategySpec", "RiskInputs", "RiskBounds", "l_max_atomic", "risk_bounds",
+    "exit_amounts", "STRATEGIES", "REGISTRY", "get_strategy",
+    "validate_registry",
 ]

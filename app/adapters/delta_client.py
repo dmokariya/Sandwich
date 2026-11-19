@@ -44,6 +44,7 @@ PUBLIC_PATHS = frozenset({
     "/v2/chart/history",
 })
 ORDERBOOK_PATH = re.compile(r"^/v2/orderbook/[A-Za-z0-9_-]{1,64}$")
+TICKER_PATH = re.compile(r"^/v2/tickers/[A-Za-z0-9_-]{1,64}$")
 PUBLIC_WS_CHANNELS = frozenset({"v2/ticker", "l2_updates", "candlestick_5m"})
 SYMBOL_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 UNDERLYINGS = universe.UNDERLYINGS
@@ -106,6 +107,7 @@ class InstrumentSpec:
     lot_size: int
     contract_multiplier: Decimal
     expiry_at: Optional[str]
+    quote_currency: str = "USDT"
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,9 @@ class Ticker:
     open_interest_micro_usdt: Optional[int] = None
     bid_size_contracts: Optional[int] = None
     ask_size_contracts: Optional[int] = None
+    # Perpetual funding: the venue publishes a percentage per 8-hour cycle.
+    # Stored as a fraction in 1e-8 units (0.01% -> 1_000). Spot/options carry 0.
+    funding_rate_e8: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -160,7 +165,8 @@ def assert_public_path(path: str) -> str:
     if parsed.scheme or parsed.netloc:
         raise ReadOnlyViolation("absolute URLs are not accepted")
     clean = parsed.path
-    if clean in PUBLIC_PATHS or ORDERBOOK_PATH.fullmatch(clean):
+    if (clean in PUBLIC_PATHS or ORDERBOOK_PATH.fullmatch(clean)
+            or TICKER_PATH.fullmatch(clean)):
         return clean
     raise ReadOnlyViolation("route is not in the public read-only allowlist")
 
@@ -239,6 +245,8 @@ def _instrument_type(value: Any) -> str:
         return "CALL"
     if "put" in text:
         return "PUT"
+    if "spot" in text:
+        return "SPOT"
     if "perpetual" in text or "future" in text or "perp" in text:
         return "PERP"
     raise NormalizationError(
@@ -314,8 +322,13 @@ def normalize_instrument(raw: Mapping[str, Any]) -> InstrumentSpec:
         raw, "underlying_asset_symbol", "underlying_asset", "underlying", "base_asset"))
     instrument_type = _instrument_type(_pick(
         raw, "contract_type", "instrument_type", "type"))
+    quoted = _pick(raw, "quoting_asset", "quote_asset", "settling_asset",
+                   "settlement_currency")
     settlement = _settlement_currency(_pick(
-        raw, "settlement_currency", "settling_asset", "settlement_asset", "quote_asset"))
+        raw, "settlement_currency", "settling_asset", "settlement_asset",
+        "quote_asset", "quoting_asset"))
+    quote_currency = (_settlement_currency(quoted)
+                      if quoted is not None else settlement)
     tick = _atomic(_pick(raw, "tick_size", "tick_size_usdt"), MICRO_USDT, "tick_size")
     strike_raw = _pick(raw, "strike_price", "strike")
     strike = _atomic(strike_raw, MICRO_USDT, "strike_price") if strike_raw is not None else None
@@ -327,9 +340,10 @@ def normalize_instrument(raw: Mapping[str, Any]) -> InstrumentSpec:
             "NORMALIZATION_ERROR", "instrument sizes/multipliers must be positive")
     expiry_raw = _pick(raw, "expiry", "expiry_at", "settlement_time", "expiration")
     expiry = _iso_timestamp(expiry_raw) if expiry_raw is not None else None
-    if instrument_type == "PERP" and (strike is not None or expiry is not None):
+    if instrument_type in ("PERP", "SPOT") and (strike is not None or expiry is not None):
         raise NormalizationError(
-            "NORMALIZATION_ERROR", "perpetual must not carry strike or expiry")
+            "NORMALIZATION_ERROR",
+            "perpetual/spot must not carry strike or expiry")
     if instrument_type in ("CALL", "PUT") and (strike is None or expiry is None):
         raise NormalizationError(
             "NORMALIZATION_ERROR", "option requires strike and expiry")
@@ -343,13 +357,15 @@ def normalize_instrument(raw: Mapping[str, Any]) -> InstrumentSpec:
         lot_size=lot,
         contract_multiplier=multiplier,
         expiry_at=expiry,
+        quote_currency=quote_currency,
     )
 
 
 def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
     symbol = str(_pick(raw, "symbol", "instrument_symbol") or "")
     assert_symbol(symbol)
-    mark = _atomic(_pick(raw, "mark_price", "mark"), MICRO_USDT, "mark_price")
+    mark = _atomic(_pick(raw, "mark_price", "mark", "close", "ltp"),
+                   MICRO_USDT, "mark_price")
     index_raw = _pick(raw, "index_price", "spot_price", "index")
     index = _atomic(index_raw, MICRO_USDT, "index_price") if index_raw is not None else mark
     quotes = raw.get("quotes") if isinstance(raw.get("quotes"), Mapping) else {}
@@ -367,6 +383,7 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
     oi_raw = _pick(raw, "oi_value_usd", "open_interest_usd")
     bid_size_raw = quotes.get("bid_size")
     ask_size_raw = quotes.get("ask_size")
+    funding_raw = _pick(raw, "funding_rate", "funding")
     return Ticker(
         symbol=symbol,
         mark_price_micro_usdt=mark,
@@ -391,6 +408,9 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
         ask_size_contracts=(
             _integer(ask_size_raw, "ask_size")
             if ask_size_raw is not None else None),
+        funding_rate_e8=(
+            _atomic(funding_raw, 1_000_000, "funding_rate")
+            if funding_raw is not None else None),
     )
 
 
@@ -557,6 +577,16 @@ class DeltaPublicClient:
         return normalize_orderbook(
             _result(self.get_json("/v2/orderbook/{0}".format(symbol))))
 
+    def fetch_ticker(self, symbol: str) -> Ticker:
+        """One public ticker. Narrow, fast and read-only."""
+        assert_symbol(symbol)
+        payload = _result(self.get_json("/v2/tickers/{0}".format(symbol)))
+        if isinstance(payload, (list, tuple)):
+            if not payload:
+                raise ResponseError("RESPONSE_ERROR", "empty ticker result")
+            payload = payload[0]
+        return normalize_ticker(payload)
+
     def fetch_candles(self, symbol: str, start: Any, end: Any,
                       resolution: str = "5m") -> Tuple[Candle, ...]:
         assert_symbol(symbol)
@@ -577,10 +607,14 @@ class DeltaPublicClient:
                     "close": (payload.get("c") or [None])[index],
                     "volume": (payload.get("v") or [0])[index],
                 })
-            return tuple(normalize_candle(row) for row in rows)
-        return tuple(
-            normalize_candle(item) for item in _sequence(payload, "candles")
-            if isinstance(item, Mapping))
+            candles = [normalize_candle(row) for row in rows]
+        else:
+            candles = [
+                normalize_candle(item) for item in _sequence(payload, "candles")
+                if isinstance(item, Mapping)]
+        # Never expose a forming bar to the evaluator. REST history includes
+        # the current bucket; only a bar whose close time has passed is closed.
+        return tuple(candle for candle in candles if _is_closed(candle))
 
 
 def build_subscription(channels: Iterable[str],

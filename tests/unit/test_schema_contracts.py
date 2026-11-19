@@ -13,6 +13,7 @@ from app import db
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "db" / "migrations" / "001_schema.sql"
 SCHEMA_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
+SCHEMA_004 = ROOT / "db" / "migrations" / "004_engine_expansion.sql"
 SEED = ROOT / "db" / "seeds" / "001_reference_data.sql"
 
 
@@ -21,6 +22,7 @@ def fresh_db() -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
     conn.executescript(SCHEMA_002.read_text(encoding="utf-8"))
+    conn.executescript(SCHEMA_004.read_text(encoding="utf-8"))
     conn.executescript(SEED.read_text(encoding="utf-8"))
     return conn
 

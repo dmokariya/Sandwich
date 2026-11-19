@@ -408,3 +408,111 @@ strategy eligibility → regime → L_max/R_plan/R_contract
 
 Any failure before the terminal execution step produces a veto, not a partial
 order.
+
+---
+
+## 2C. CAPACITY AND PORTFOLIO RISK (AMENDMENT 2.0.0)
+
+The previous eight-parent ceiling was a hard-coded bottleneck, not a risk
+calculation. It is replaced by a declared capacity of **20 open parents**, with
+**4** per strategy and **8** per underlying. The increase is admissible only
+because the following portfolio gates bind at the same time.
+
+### Capacity arithmetic at 10,000 USDT paper equity
+
+| Control | Frozen limit | Worst case at 20 parents |
+|---|---|---|
+| Tail risk (`R_contract`) | 35% of wallet per underlying | ≤ 20% if each parent's bounded loss is ≤1% of equity |
+| Margin utilisation | 80% projected | Gate 3 evaluates each entry against the committed margin |
+| Net vega | 5,000,000 micro-USDT | Gate 7 |
+| Net delta | 2.50 per underlying | Gate 4 |
+| Directional concentration | 60% of wallet | Gate 9 |
+| Single-underlying exposure | 45% of wallet | Gate 10 |
+| Available cash | 10% floor | Gate 11 |
+
+For a linear parent the denominator is the **full notional**, not the stop
+distance: the stop is an operational bound, not a contractual cap. A perpetual
+can gap through its stop; the conservative `R_contract` therefore makes the
+tail-risk gate stricter for linear instruments than for a defined-risk option
+spread.
+
+### Gate 9 — Directional concentration
+
+```text
+(long_notional  + candidate_notional) / wallet <= 60%   for a non-negative delta
+(short_notional + candidate_notional) / wallet <= 60%   for a negative delta
+```
+
+Long and short books are measured separately. A hedge that reduces one side
+does not create room on the other.
+
+### Gate 10 — Single-underlying exposure
+
+```text
+(gross_exposure_underlying + candidate_notional) / wallet <= 45%
+```
+
+Option notional is `|delta| × index × quantity × multiplier`; linear notional is
+`mark × quantity × multiplier`. Missing index or mark fails closed.
+
+### Gate 11 — Available cash
+
+```text
+available_cash - candidate_margin >= 10% of wallet
+```
+
+`available_cash` is wallet cash less committed margin. Spot entries debit their
+full notional from cash at fill; a spot parent that would take cash below the
+floor is vetoed before execution.
+
+### Snapshot freshness
+
+`ForwardExecutionPipeline` rebuilds the `PortfolioState` before every candidate
+and again after every successful fill. If the provider returns `None`, the
+batch stops and the remaining candidates are recorded as
+`STALE_PORTFOLIO_SNAPSHOT`. `app/engine/pipeline.py` never reuses a pre-fill
+snapshot to approve a later entry.
+
+### Position recycling
+
+Capacity is a concurrent bound, not a daily quota. Once a parent closes, its
+slot is free on the next sweep. The exit engine runs independently of the entry
+scanner, so a stopped-out or expired parent cannot hold a slot indefinitely.
+
+### Fifty entries per IST day
+
+The counter is `COUNT(DISTINCT trade_id)` over the Asia/Kolkata calendar day
+(+05:30, no DST). The ceiling remains 50. If the engine produces fewer, the
+funnel reports the exact rejection counts; no gate is relaxed to close the gap.
+
+---
+
+## 2D. AUTOMATIC EXIT RISK (AMENDMENT 2.0.0)
+
+Every open parent carries an explicit exit policy derived from its strategy:
+`stop_fraction` and `target_fraction` of `R_contract`, an optional trailing
+arm/distance, and the family holding cap. The position manager enforces, in
+order:
+
+1. expiry settlement (an expired contract cannot remain open);
+2. forced risk-off (daily-loss or drawdown floor breached);
+3. stop-loss;
+4. profit target;
+5. trailing stop (single-leg parents only);
+6. holding cap / expiry proximity.
+
+A failed exit (missing quote, failed transaction) leaves the position `OPEN`
+and retries on the next sweep. It is never silently marked closed.
+
+### Candidate evaluation order (supersedes §7.2)
+
+```text
+strategy eligibility → assessment/trigger → regime
+→ L_max / R_plan / R_contract → L-1…L-8 → Gate 1…Gate 11
+→ fresh portfolio rebuild → execution → fresh portfolio rebuild
+```
+
+The Liquidity Gate now includes **L-8** for spot: a two-sided quote, a spread at
+or below 5 bps of the venue index, measurable 24h turnover above 5M USDT, and a
+present top-of-book size. Spot has no open interest and no expiry, so L-5/L-6
+do not apply to it.

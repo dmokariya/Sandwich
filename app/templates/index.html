@@ -72,6 +72,21 @@
       </div>
       <p class="regime-hint" id="regime-hint" hidden></p>
 
+      <h2 class="section-title">Directional Intelligence</h2>
+      <div class="grid" id="assessment-grid"></div>
+
+      <h2 class="section-title">IST trading funnel — <span id="funnel-day">—</span></h2>
+      <div class="grid funnel-grid" id="funnel-grid"></div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Rejected candidates by reason</span><span class="pill" id="rejection-count">0</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Stage</th><th>Reason</th><th>Count</th></tr></thead>
+            <tbody id="funnel-rejections"></tbody>
+          </table>
+        </div>
+      </div>
+
       <h2 class="section-title">Capital</h2>
       <div class="grid two">
         <div class="card">
@@ -99,6 +114,15 @@
     </section>
 
     <section class="tab" id="tab-chain">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Instrument Capability Matrix</span><span class="pill" id="capability-count">—</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>CLASS</th><th>UNDERLYING</th><th>QUOTE</th><th>STATUS</th></tr></thead>
+            <tbody id="capability-body"></tbody>
+          </table>
+        </div>
+      </div>
       <div class="card">
         <div class="card-header"><span class="card-title">Live Option Chain</span><span class="pill" id="chain-status">NO LIVE FEED</span></div>
         <div class="alert" id="chain-empty">No genuine Delta tick is available in this session. The chain will populate only from live public feed events.</div>
@@ -230,6 +254,10 @@
     <span class="tb-v">BTC (<span id="tb-btc">0</span>/2016)</span>
     <span class="tb-sep">•</span>
     <span class="tb-v">ETH (<span id="tb-eth">0</span>/2016)</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-v">SOL (<span id="tb-sol">0</span>/2016)</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-v">XRP (<span id="tb-xrp">0</span>/2016)</span>
     <span class="tb-sep">•</span>
     <span class="tb-k">WARM-UP</span><span class="tb-v" id="tb-warmup">PENDING</span>
   </div>

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Mapping, Optional, Sequence, Tuple
@@ -164,6 +164,8 @@ class ParentOrder:
     margin_required_micro_usdt: int = 0
     r_contract_micro_usdt: int = 0
     r_plan_micro_usdt: int = 0
+    signal_key: str = ""
+    signal_metadata: Mapping[str, str] = field(default_factory=dict)
 
     def validate(self) -> None:
         if not self.parent_trade_id or not self.strategy_id or not self.regime_id:
@@ -183,6 +185,8 @@ class ParentOrder:
         _integer(self.r_plan_micro_usdt, "r_plan_micro_usdt", minimum=1)
         for leg in self.legs:
             leg.validate()
+        if self.signal_key and not isinstance(self.signal_key, str):
+            raise MatcherError("signal_key must be text")
 
 
 @dataclass(frozen=True)
@@ -403,6 +407,16 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
             " r_contract_micro_usdt, created_at) VALUES (?,?,?,?)",
             (request.parent_trade_id, request.margin_required_micro_usdt,
              request.r_contract_micro_usdt, _now_iso()))
+        if request.signal_key:
+            meta = dict(request.signal_metadata)
+            conn.execute(
+                "INSERT INTO signal_events (signal_key, strategy_id,"
+                " underlying, candle_open_at, direction, trade_id,"
+                " instrument_class, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                (request.signal_key, request.strategy_id,
+                 meta.get("underlying", ""), meta.get("candle_open_at", ""),
+                 meta.get("direction", ""), request.parent_trade_id,
+                 "OPTION", _now_iso()))
         friction = exchange_fee + gst
         if friction > 0:
             conn.execute(
@@ -440,7 +454,8 @@ def settle_parent(conn: sqlite3.Connection,
                   parent_trade_id: str,
                   exit_prices_micro_usdt: Mapping[str, int],
                   config: Optional[MatcherConfig] = None,
-                  underlying_marks_micro_usdt: Optional[Mapping[str, int]] = None
+                  underlying_marks_micro_usdt: Optional[Mapping[str, int]] = None,
+                  exit_reason: str = "MANUAL"
                   ) -> CloseResult:
     """Close every open position and update the entry bucket atomically.
 
@@ -566,6 +581,19 @@ def settle_parent(conn: sqlite3.Connection,
         outcome = scorecard.apply_trade_locked(
             conn, parent_trade_id, strategy_id, regime_id,
             net_realized, r_plan)
+        conn.execute(
+            "INSERT INTO exit_events (trade_id, exit_reason,"
+            " exit_price_micro_usdt, net_pnl_micro_usdt, metadata_json,"
+            " created_at) VALUES (?,?,?,?,?,?)",
+            (parent_trade_id, exit_reason,
+             max(int(value) for value in exit_prices_micro_usdt.values()),
+             net_realized,
+             json.dumps({"instrument_class": "OPTION",
+                         "legs": len(rows),
+                         "exit_prices": dict(exit_prices_micro_usdt),
+                         "entry_friction_micro_usdt": entry_friction,
+                         "exit_friction_micro_usdt": exit_friction},
+                        sort_keys=True), _now_iso()))
         conn.execute("COMMIT")
     except MatcherError:
         if conn.in_transaction:

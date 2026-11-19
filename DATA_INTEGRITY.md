@@ -1,0 +1,118 @@
+# SANDWICH — DATA INTEGRITY AND RECOVERY
+
+**Document ID:** `DOC-SW-DATA-001`
+**Version:** `2.0.0`
+**Status:** `ENFORCED — ACTIVE ENGINE`
+
+This document states the integrity properties the active engine relies on and
+where each is enforced.
+
+---
+
+## 1. SQLite
+
+- WAL journal, `synchronous = FULL`, foreign keys on, 30s busy timeout.
+- One shared connection guarded by a re-entrant lock. Every multi-row write
+  uses `BEGIN IMMEDIATE` and rolls back on any error.
+- Money and base assets are integers (`*_paise`, `*_micro_usdt`, `*_satoshi`).
+  No `REAL` column is permitted; `db.verify_schema` fails boot on one.
+- Append-only: `risk_events`, `score_events`, `exit_events`,
+  `funding_payments`, `bucket_events`, `signal_events`, `market_assessments`,
+  `constitutional_audit_log`, `ledger_entries`, `fx_conversions`,
+  `tax_reserve_entries`. Update/delete triggers abort.
+- `pipeline_funnel` is the only upsert counter; it is observational and cannot
+  approve a trade.
+
+## 2. Identity and idempotency
+
+| Object | Identity | Duplicate behaviour |
+|---|---|---|
+| Original signal event | `signal_key = strategy:underlying:closed_bar:direction`, UNIQUE | reject, record `rejected_duplicate_signal` |
+| Parent trade | `trade_id` derived from the signal key | matcher/direct duplicate check |
+| Closed trade score | `score_events.trade_id` UNIQUE | second score raises and rolls back |
+| Funding cycle | `funding_payments (trade_id, funding_at)` UNIQUE | `INSERT OR IGNORE`, position accrual guarded |
+| Assessment | `market_assessments (instrument_symbol, candle_open_at)` UNIQUE | `INSERT OR IGNORE` |
+
+A repeat of the same closed bar cannot open a second trade. The next closed bar
+is a new event with a new `trade_id`.
+
+## 3. Parent/child consistency
+
+- An option parent is all legs or none. A missing quote for any leg raises
+  before commit; no partial parent can exist.
+- An expired parent is settled at intrinsic; it cannot remain open because the
+  entry scanner stopped.
+- A parent is reported closed only after every leg's `positions` row is
+  `CLOSED` in the same transaction.
+- `POWER_OFF` is refused while any position is not `CLOSED` (application rule
+  and SQLite trigger).
+
+## 4. Clock, timezone and boundaries
+
+- Persisted timestamps are ISO-8601 UTC.
+- The synthetic accounting epoch remains 00:00 UTC for equity snapshots.
+- The 50-entry operational counter uses the Asia/Kolkata calendar day (+05:30,
+  no DST). `funnel.day_bounds_utc` converts the IST day to UTC bounds exactly.
+- Option settlement uses the instrument's own `expiry_at`, never a fixed clock.
+- Funding uses 00:00/08:00/16:00 UTC.
+
+## 5. Candles
+
+- Only closed five-minute bars are accepted. The REST adapter filters a forming
+  bar; the WebSocket adapter holds it until the next bar starts.
+- Out-of-order or duplicate bars are rejected by `CandleRing.add`.
+- The ring and `market_candles` are capped at 2,016 bars per symbol.
+- A gap is recovered by one closed-bar catch-up fetch; each accepted bar is
+  evaluated once. Hydration retries below 160 bars.
+- Invalid OHLC, duplicate open times and non-finite prices fail the regime and
+  assessment closed.
+
+## 6. Feed, tickers and books
+
+- A ticker older than 5 seconds is a Sentinel oracle veto.
+- The sweep refreshes public tickers when stale; this repairs freshness, it does
+  not relax the age gate.
+- A dead socket is restarted by the lifecycle sweep; teardown still happens in
+  `POWER_OFF`.
+- A crossed or locked book is rejected before matching.
+- Missing depth falls back to the ticker quote with a one-level size and the
+  20-bps illiquidity step; it is never treated as deeper than it is.
+
+## 7. Restart recovery
+
+On boot:
+
+1. migrations 001–004 apply idempotently (003 only if the register tables
+   predate amendment 2.0.0);
+2. the paper account is seeded once;
+3. rings rehydrate from persisted candles;
+4. open positions remain open and are picked up by the position manager on the
+   first sweep;
+5. buckets, score events, exits, funding and promotions are read back, not
+   replayed.
+
+A restart cannot duplicate an entry, exit, fee, score or promotion because every
+write is keyed or append-only.
+
+## 8. Reconciliation checks
+
+- `db.verify_schema` requires all tables and append-only triggers.
+- The 120-bucket seed is checked at boot.
+- `positions` cannot transition illegally (`trg_position_transition`).
+- A parent with legs that disagree on strategy or regime fails settlement.
+- A missing `R_plan` fails classification; a zero/negative denominator fails
+  closed.
+- An exit failure leaves the position open and is retried, never silently
+  closed.
+
+## 9. Known limitations (visible, not hidden)
+
+- Paper fills are all-or-nothing; there is no partial-fill state. This makes an
+  inconsistent partial parent structurally impossible but does not simulate a
+  real partial fill.
+- Greeks may come from the public ticker or a BSM fallback; the fallback is
+  identified in the code and is not presented as an exchange measurement.
+- Live INR spot routing waits for the statutory conversion wiring; until then
+  it fails closed.
+- Funding uses the public ticker rate; a missing rate skips the cycle and is
+  visible in the absence of a `funding_payments` row.

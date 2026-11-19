@@ -435,3 +435,75 @@ r_contract_atomic, cost_model_version
 `status = 'CLOSED'` requires `exit_at`; entry risk fields are immutable.
 `contract_multiplier` comes from instrument metadata; the BTC/ETH test fallbacks
 are defined in `RISK_MANAGEMENT.md` and never override a live specification.
+
+---
+
+## AMENDMENT 2.0.0 — PROMOTION / DEMOTION LIFECYCLE AND IDEMPOTENCY
+
+The R-multiple classifier, the +10/−5 arithmetic and the 120-bucket isolation
+are unchanged. This amendment makes the lifecycle observable and adds the
+properties required by an active engine.
+
+### 1. Exact accounting
+
+`net_realized_pnl_micro_usdt` for a closed parent includes, exactly once:
+
+- exchange taker fees on entry and exit;
+- GST on those fees;
+- slippage embedded in the fill price (not a separate subtraction);
+- perpetual funding accrued per cycle and settled at close;
+- the TDS reserve on a positive gross result;
+- spot cash/inventory proceeds for a spot parent.
+
+Options and linear instruments share the classifier but not the accounting:
+options use premium P&L, perpetuals use mark-to-market P&L, and spot uses
+cash-plus-inventory. Funding is never charged at accrual and again at close.
+
+### 2. Denominator consistency
+
+`R_plan` is the planned **stop loss** in atomic settlement units:
+
+```text
+stop_amount   = stop_fraction   × R_contract
+target_amount = target_fraction × R_contract
+R_plan        = stop_amount
+R_i           = net_realized / R_plan
+```
+
+`R_contract` is the bounded worst case for options and the full notional for
+linear instruments. A stop-out is therefore approximately −1R, and a target hit
+is `target_fraction / stop_fraction` R. A zero, negative or missing denominator
+fails closed in `scorecard.classify_outcome`. For credit strategies whose
+documented target is a fraction of the credit, a target hit can legitimately
+classify as SCRATCH under the frozen +0.35R band; that is the strategy's
+economics, not a bug.
+
+### 3. Promotion and demotion events
+
+Every tenth WIN (`+10`) writes `bucket_events.event_type = 'PROMOTION'`; every
+tenth LOSS (`−5`) writes `'DEMOTION'`. The event carries the trade id, bucket and
+post-update experience. `strategy_regime_matrix.total_promotions` and
+`total_demotions` remain the counters. SCRATCH writes no event.
+
+### 4. Idempotency
+
+- `score_events.trade_id` is unique. A second attempt to score the same parent
+  raises and rolls back.
+- Settlement selects only positions whose status is not `CLOSED`.
+- `exit_events` is append-only.
+- `bucket_events` is append-only.
+- A restart reconstructs every bucket from the same rows; no replay is needed
+  and no entry, exit, fee or promotion is duplicated.
+
+### 5. No culling, no sizing change, no Sentinel override
+
+A negative score, a negative LCB, a low win rate or a small sample never
+removes a strategy, changes `MAX_LOTS = 1`, changes risk limits or overrides a
+Layer 4 veto. Promotions are bookkeeping; the Sentinel remains the only veto.
+
+### 6. Rejection accounting
+
+Every closed parent contributes exactly one classification to the funnel:
+WIN, LOSS or SCRATCH. Every rejected candidate contributes to a stage/reason
+counter. A day with 12 entries and 38 vetoes is reported as 12 entries with the
+38 reasons, not as a silent shortfall.

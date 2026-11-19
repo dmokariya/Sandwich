@@ -988,3 +988,21 @@ tbody tr:hover {
   .tb-seg { padding: 0 6px; gap: 4px; }
   .toast-stack { top: 10px; right: 8px; width: calc(100vw - 16px); }
 }
+
+/* Amendment 2.0.0 — directional intelligence and the IST funnel */
+.funnel-grid {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+.obs-list {
+  margin: 6px 0 4px;
+  padding-left: 16px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted, #8b949e);
+}
+.obs-list li { margin: 0; }
+.card[data-state="BULLISH"] { border-left: 3px solid #3fb950; }
+.card[data-state="BEARISH"] { border-left: 3px solid #f85149; }
+.card[data-state="RANGE"] { border-left: 3px solid #58a6ff; }
+.card[data-state="HIGH_VOLATILITY"] { border-left: 3px solid #d29922; }
+.card[data-state="NEUTRAL"] { border-left: 3px solid #6e7681; }

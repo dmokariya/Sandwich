@@ -30,7 +30,7 @@ used to fit or optimise a strategy.
 | WebSocket | `wss://socket.india.delta.exchange` |
 | Access | Public market data only; no private execution or transfer API |
 | Underlyings | BTC, ETH |
-| Instruments | European cash-settled Calls/Puts; perpetual futures for reference/hedge |
+| Instruments | European Calls/Puts; USDT perpetuals (directional or hedge); crypto/INR spot (paper USDT-equivalent) |
 | Settlement | USDT or INR per contract metadata |
 | Symbol format | `C-BTC-90000-261120`, `P-ETH-3200-261120` |
 | Trading calendar | 24/7/365 |
@@ -49,15 +49,18 @@ used to fit or optimise a strategy.
 
 ## 3. INSTRUMENTS AND CONTRACT METADATA
 
-Sandwich supports only:
+Sandwich authorises, by owner amendment 2.0.0:
 
-- **BTC options** — European cash-settled calls and puts;
-- **ETH options** — European cash-settled calls and puts;
-- **BTC/ETH perpetual futures** — reference pricing or synthetic delta hedge,
-  never a standalone directional strategy.
+- **BTC and ETH options** — European cash-settled calls and puts;
+- **BTC, ETH, SOL and XRP perpetuals** — reference pricing, hedge legs, or a
+  standalone directional parent with an explicit stop, target and holding cap;
+- **BTC/ETH/SOL/XRP spot against INR** — paper USDT-equivalent cash/inventory
+  accounting. Live INR routing is fail-closed until the statutory conversion is
+  wired; see `INSTRUMENT_UNIVERSE.md`.
 
-Contract strike width, tick size, lot size, multiplier, settlement currency and
-expiry are read from Delta instrument metadata. The strategy layer uses a width
+Contract strike width, tick size, lot size, multiplier, settlement currency,
+quote currency and expiry are read from Delta instrument metadata. No BTCETH or
+USDTINR pair is listed; the capability matrix reports that honestly. The strategy layer uses a width
 unit `W` derived from that metadata; no legacy fiat constant is hard-coded.
 
 Contract symbols follow the venue format. The engine must never synthesize a

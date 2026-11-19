@@ -343,7 +343,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(payload["ring"]["btc_bars"], 160)
         self.assertEqual(payload["ring"]["warmup"], "SATISFIED")
         self.assertEqual(payload["caps"]["open_positions"], 0)
-        self.assertEqual(payload["caps"]["open_positions_limit"], 8)
+        self.assertEqual(payload["caps"]["open_positions_limit"], 20)
         self.assertEqual(payload["caps"]["daily_limit"], 50)
         self.assertEqual(payload["caps"]["vega_cap_text"], "5.0")
 
@@ -446,3 +446,56 @@ class LifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MultiUnderlyingTests(unittest.TestCase):
+    """BTC, ETH, SOL and XRP are evaluated independently and exactly once."""
+
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        bootstrap.ensure_account(self.conn)
+        self.feed = FakeFeed()
+        self.pipe = FakePipeline()
+        self.orchestrator = Orchestrator(
+            self.conn, ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD"],
+            sentinel.SentinelConfig(),
+            matcher.MatcherConfig(illiquidity_step_bps_e8=0),
+            feed_factory=lambda on_event: self.feed,
+            proposal_pipeline=self.pipe,
+            oracle_provider=oracle, portfolio_provider=portfolio,
+            clock=now)
+        self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
+        for symbol in self.orchestrator.symbols:
+            ring = self.orchestrator.rings.setdefault(
+                symbol, CandleRing(self.conn, symbol))
+            for index in range(1, 161):
+                ring.add(candle(index, symbol))
+            self.orchestrator._on_bar(symbol)
+        self.pipe.calls.clear()
+
+    def tearDown(self):
+        self.orchestrator.sync_state(state.Power.POWER_OFF)
+        self.conn.close()
+        self._raw.cleanup()
+
+    def test_each_closed_bar_is_evaluated_once_per_underlying(self):
+        btc = candle(161, "BTCUSD")
+        eth = candle(161, "ETHUSD")
+        self.orchestrator.handle_event(btc)
+        self.orchestrator.handle_event(btc)
+        self.orchestrator.handle_event(eth)
+        self.assertEqual(len(self.pipe.calls), 2)
+        filters = [call[8] for call in self.pipe.calls]
+        self.assertEqual(filters, ["BTC", "ETH"])
+
+    def test_recovery_catch_up_evaluates_a_missed_bar_only_once(self):
+        client = FakeClient(five_minute_candles(10))
+        self.orchestrator._client = client
+        # Force the ring to look stale by clearing one symbol's live bars.
+        self.orchestrator.rings["BTCUSD"]._bars.clear()
+        self.orchestrator.rings["BTCUSD"].hydrate()
+        first = self.orchestrator._catch_up_closed_bars()
+        second = self.orchestrator._catch_up_closed_bars()
+        self.assertGreaterEqual(first, 1)
+        self.assertEqual(second, 0)

@@ -19,13 +19,16 @@ from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional
 
 from app import state, web
 from app.adapters import delta_client
-from app.domain import regimes, sentinel, strategies, signals, universe
-from app.engine import bootstrap, horology, matcher, pipeline
+from app.domain import intelligence, regimes, sentinel, strategies, signals, universe, venue
+from app.engine import bootstrap, direct, funnel, horology, matcher, pipeline, position_manager
 
 # Reverse map for ring symbols (BTCUSD -> BTC). Exact keys only: a prefix rule
 # mis-files ETHFIUSD as ETH.
 _PERP_UNDERLYING_BY_SYMBOL = {
     symbol: asset for asset, symbol in universe.PERPETUAL_SYMBOLS.items()
+}
+_SPOT_UNDERLYING_BY_SYMBOL = {
+    symbol: asset for asset, symbol in universe.SPOT_SYMBOLS.items()
 }
 
 UTC = dt.timezone.utc
@@ -33,6 +36,7 @@ MAX_BARS = 2016
 SWEEP_SECONDS = 30
 CHANNELS = ("v2/ticker", "l2_updates", "candlestick_5m")
 EVENT_LIMIT = 40
+IST_LABEL = "Asia/Kolkata"
 
 
 def _utc(value: dt.datetime, field: str) -> dt.datetime:
@@ -140,7 +144,9 @@ class CandleRing:
             if len(parts) > 1:
                 underlying = parts[1]
         else:
-            underlying = _PERP_UNDERLYING_BY_SYMBOL.get(candle.instrument_symbol)
+            underlying = (_PERP_UNDERLYING_BY_SYMBOL.get(candle.instrument_symbol)
+                          or _SPOT_UNDERLYING_BY_SYMBOL.get(
+                              candle.instrument_symbol))
         if universe.normalize_underlying(underlying) is None:
             return False
         try:
@@ -209,14 +215,17 @@ class Orchestrator:
         self.order_books: Dict[str, matcher.OrderBook] = {}
         self.current_regime: Optional[regimes.RegimeEvaluation] = None
         self.market_views: Dict[str, Optional[signals.MarketView]] = {}
+        self.assessments: Dict[str, intelligence.DirectionalAssessment] = {}
+        self.regimes_by_underlying: Dict[str, regimes.RegimeEvaluation] = {}
         self.last_pipeline_result: Optional[pipeline.PipelineRunResult] = None
+        self.instrument_matrix: Dict[str, object] = {}
         self.resources = web.ResourceRegistry()
         self._feed_factory = feed_factory or self._default_feed
         self._client = client
         self._feed_symbols: List[str] = list(self.symbols)
         self._option_symbols: List[str] = []
         self._pipeline = proposal_pipeline
-        self._oracle_provider = oracle_provider or self._default_oracle
+        self._oracle_provider = oracle_provider
         self._portfolio_provider = portfolio_provider or self._default_portfolio
         self._directions = dict(directions or {})
         self._on_update = on_update
@@ -226,7 +235,9 @@ class Orchestrator:
         if self._pipeline is None:
             self._pipeline = pipeline.ForwardExecutionPipeline(
                 conn, sentinel_config, matcher_config,
-                tickers=self.tickers, directions=self._directions)
+                tickers=self.tickers, directions=self._directions,
+                portfolio_provider=self._portfolio_provider,
+                oracle_provider=self._oracle_for_underlying)
         self._clock = clock or (lambda: dt.datetime.now(UTC))
         self._power = state.Power.POWER_OFF
         self._running = False
@@ -254,6 +265,20 @@ class Orchestrator:
     def _default_oracle(self) -> Optional[sentinel.OracleState]:
         return bootstrap.build_oracle(
             self.tickers, self._primary_underlying, self._clock())
+
+    def _oracle_for_underlying(self, underlying: str
+                               ) -> Optional[sentinel.OracleState]:
+        if self._oracle_provider is not None:
+            try:
+                return self._oracle_provider(underlying)
+            except TypeError:
+                try:
+                    return self._oracle_provider()
+                except Exception:
+                    return None
+            except Exception:
+                return None
+        return bootstrap.build_oracle(self.tickers, underlying, self._clock())
 
     def _default_portfolio(self) -> Optional[sentinel.PortfolioState]:
         return bootstrap.build_portfolio(self.conn, self.tickers, self._clock())
@@ -350,9 +375,27 @@ class Orchestrator:
                           if regime is not None and regime.diagnostic else None)
             regime_code = (regime.diagnostic.code
                            if regime is not None and regime.diagnostic else None)
-            underlyings = {
-                symbol: (value.as_dict() if value else None)
-                for symbol, value in self._last_diagnostics.items()}
+            underlyings = {}
+            for symbol in self.symbols:
+                underlying = symbol[:-3] if symbol.endswith("USD") else symbol
+                evaluation = self.regimes_by_underlying.get(underlying)
+                assessment = self.assessments.get(underlying)
+                underlyings[underlying] = {
+                    "instrument_symbol": symbol,
+                    "bars": ring_counts.get(symbol, 0),
+                    "regime_id": (evaluation.regime_id
+                                  if evaluation is not None else None),
+                    "regime_name": (evaluation.regime_name
+                                    if evaluation is not None else None),
+                    "gate": (evaluation.gate_matched
+                             if evaluation is not None else None),
+                    "diagnostic": (evaluation.diagnostic.as_dict()
+                                   if evaluation is not None
+                                   and evaluation.diagnostic else None),
+                    "assessment": (assessment.as_dict()
+                                   if assessment is not None else None),
+                }
+            funnel_counts = funnel.snapshot(self.conn, now)
         evaluating = bool(
             scanning or (scan_at is not None
                          and (now - scan_at).total_seconds() < 2))
@@ -375,6 +418,8 @@ class Orchestrator:
             "ring": {
                 "btc_bars": ring_counts.get("BTCUSD", 0),
                 "eth_bars": ring_counts.get("ETHUSD", 0),
+                "sol_bars": ring_counts.get("SOLUSD", 0),
+                "xrp_bars": ring_counts.get("XRPUSD", 0),
                 "capacity": regimes.MAX_BARS,
                 "warmup": "SATISFIED" if warmup else "PENDING",
             },
@@ -394,22 +439,28 @@ class Orchestrator:
                 "open_positions_limit": self.sentinel_config.max_positions,
                 "daily_trades": daily_trades,
                 "daily_limit": pipeline.DAILY_CEILING,
+                "daily_day": funnel.ist_day(now),
+                "daily_timezone": IST_LABEL,
                 "net_vega_micro_usdt": net_vega,
                 "net_vega_text": web.format_micro_usdt(net_vega),
                 "vega_cap_text": _cap_text(
                     self.sentinel_config.vega_cap_micro_usdt),
             },
+            "funnel": funnel_counts,
+            "capabilities": self.instrument_matrix,
             "events": events,
         }
 
     def _net_vega_locked(self) -> Optional[int]:
         """Signed vega across open parents, or ``None`` when vega is absent."""
         rows = self.conn.execute(
-            "SELECT instrument_symbol, quantity, metadata_json"
-            " FROM positions WHERE status <> 'CLOSED'").fetchall()
+            "SELECT instrument_symbol, quantity, metadata_json, instrument_type,"
+            " contract_multiplier FROM positions WHERE status <> 'CLOSED'").fetchall()
         tickers = dict(self.tickers)
         total = 0
         for row in rows:
+            if str(row[3] or "") not in ("CALL", "PUT"):
+                continue
             try:
                 metadata = json.loads(row[2] or "{}")
             except (TypeError, ValueError):
@@ -421,7 +472,12 @@ class Orchestrator:
             if ticker is None or ticker.vega_micro_usdt is None:
                 return None
             sign = 1 if side == "BUY" else -1
-            total += sign * int(ticker.vega_micro_usdt) * int(row[1])
+            multiplier = int(row[4] or 0)
+            if multiplier <= 0:
+                return None
+            total += int(
+                sign * int(ticker.vega_micro_usdt) * int(row[1])
+                * multiplier / 100_000_000)
         return total
 
     def _start_workers(self) -> None:
@@ -445,8 +501,19 @@ class Orchestrator:
             ring = self.rings.get(symbol)
             if ring is None or not ring.bars():
                 continue
-            evaluation = regimes.evaluate_regime(ring.bars())
+            evaluation = regimes.evaluate_regime(
+                ring.bars(), continuity=True)
             self._record_regime(symbol, ring, evaluation)
+            underlying = symbol[:-3] if symbol.endswith("USD") else symbol
+            self.regimes_by_underlying[underlying] = evaluation
+            try:
+                assessment = intelligence.assess(
+                    ring.bars(), symbol, underlying)
+                self.assessments[underlying] = assessment
+                if self._persist_assessment(assessment):
+                    self._count_assessment(assessment)
+            except Exception:
+                pass
             if symbol == self.primary_symbol:
                 self.current_regime = evaluation
         self._notify()
@@ -543,6 +610,7 @@ class Orchestrator:
             return
         now = _utc(self._clock(), "clock")
         self.tickers.update({ticker.symbol: ticker for ticker in tickers})
+        self.instrument_matrix = venue.capability_matrix(products, now)
         spot = {}
         perpetuals = set(universe.PERPETUAL_SYMBOLS.values())
         for ticker in tickers:
@@ -553,6 +621,9 @@ class Orchestrator:
         options = []
         for spec in products:
             if spec.instrument_type not in ("CALL", "PUT"):
+                continue
+            if universe.normalize_underlying(spec.underlying) not in \
+                    universe.OPTION_UNDERLYING_SET:
                 continue
             if not spec.expiry_at or not spec.strike_price_micro_usdt:
                 continue
@@ -590,14 +661,15 @@ class Orchestrator:
                 for spec in products:
                     self.conn.execute(
                         "INSERT INTO instruments (instrument_symbol, underlying,"
-                        " instrument_type, settlement_currency,"
+                        " instrument_type, settlement_currency, quote_currency,"
                         " tick_size_micro_usdt, strike_price_micro_usdt,"
                         " lot_size, contract_multiplier, expiry_at, is_active,"
-                        " synced_at) VALUES (?,?,?,?,?,?,?,?,?,1,?)"
+                        " synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?)"
                         " ON CONFLICT(instrument_symbol) DO UPDATE SET"
                         " underlying=excluded.underlying,"
                         " instrument_type=excluded.instrument_type,"
                         " settlement_currency=excluded.settlement_currency,"
+                        " quote_currency=excluded.quote_currency,"
                         " tick_size_micro_usdt=excluded.tick_size_micro_usdt,"
                         " strike_price_micro_usdt=excluded.strike_price_micro_usdt,"
                         " lot_size=excluded.lot_size,"
@@ -605,10 +677,33 @@ class Orchestrator:
                         " expiry_at=excluded.expiry_at, is_active=1,"
                         " synced_at=excluded.synced_at",
                         (spec.symbol, spec.underlying, spec.instrument_type,
-                         spec.settlement_currency, spec.tick_size_micro_usdt,
+                         spec.settlement_currency, spec.quote_currency,
+                         spec.tick_size_micro_usdt,
                          spec.strike_price_micro_usdt, spec.lot_size,
                          int(spec.contract_multiplier * 100_000_000),
                          spec.expiry_at, _iso(now)))
+                for row in self.instrument_matrix.get("rows", []):
+                    if not isinstance(row, dict) or not row.get("symbols"):
+                        continue
+                    for symbol in row.get("symbols") or ():
+                        self.conn.execute(
+                            "INSERT INTO instrument_capabilities"
+                            " (instrument_symbol, instrument_class, underlying,"
+                            " quote_currency, status, liquidity_verified, note,"
+                            " captured_at) VALUES (?,?,?,?,?,?,?,?)"
+                            " ON CONFLICT(instrument_symbol) DO UPDATE SET"
+                            " instrument_class=excluded.instrument_class,"
+                            " underlying=excluded.underlying,"
+                            " quote_currency=excluded.quote_currency,"
+                            " status=excluded.status,"
+                            " liquidity_verified=excluded.liquidity_verified,"
+                            " note=excluded.note, captured_at=excluded.captured_at",
+                            (symbol, row.get("instrument_class"),
+                             row.get("underlying"),
+                             "INR" if row.get("instrument_class") == "SPOT"
+                             else "USDT",
+                             str(row.get("status")),
+                             0, str(row.get("note") or ""), _iso(now)))
                 self.conn.execute("COMMIT")
         except sqlite3.Error:
             if self.conn.in_transaction:
@@ -658,6 +753,9 @@ class Orchestrator:
         self.tickers.clear()
         self.order_books.clear()
         self.market_views.clear()
+        self.assessments.clear()
+        self.regimes_by_underlying.clear()
+        self.instrument_matrix = {}
         self.current_regime = None
         self._last_diagnostics.clear()
         with self._telemetry_lock:
@@ -693,11 +791,67 @@ class Orchestrator:
                 self._ensure_hydration()
             except Exception:
                 pass
+            try:
+                self._ensure_fresh_tickers()
+            except Exception:
+                pass
+            try:
+                self._ensure_feed()
+            except Exception:
+                pass
+            try:
+                self._catch_up_closed_bars()
+            except Exception:
+                pass
             self._notify()
             try:
                 self.run_horology_sweep()
             except Exception:
                 continue
+
+    def _catch_up_closed_bars(self) -> int:
+        """Recover missed closed bars after a feed gap, once per new bar.
+
+        This is a reconnection recovery path, not a trading poll: it runs only
+        when the ring's latest bar is older than one bar interval, fetches the
+        public closed-bar history for that window and lets ``CandleRing.add``
+        reject duplicates. Each accepted bar is evaluated exactly once.
+        """
+        if self._client is None or not self._running:
+            return 0
+        now = _utc(self._clock(), "clock")
+        recovered = 0
+        for symbol in self.symbols:
+            ring = self.rings.get(symbol)
+            if ring is None:
+                continue
+            bars = ring.bars()
+            if bars:
+                try:
+                    last = _utc(dt.datetime.fromisoformat(
+                        bars[-1].candle_open_at.replace("Z", "+00:00")),
+                        "candle_open_at")
+                except (TypeError, ValueError):
+                    last = None
+                if last is not None and (
+                        now - last).total_seconds() < regimes.BAR_SECONDS:
+                    continue
+            try:
+                self._inc_io()
+                candles = self._client.fetch_candles(
+                    symbol,
+                    int((now - dt.timedelta(hours=2)).timestamp()),
+                    int(now.timestamp()))
+            except Exception:
+                continue
+            added = False
+            for candle in sorted(candles, key=lambda item: item.candle_open_at):
+                if ring.add(candle):
+                    added = True
+            if added:
+                recovered += 1
+                self._on_bar(symbol)
+        return recovered
 
     def _ensure_hydration(self) -> None:
         """Retry the public 7-day warm-up while the ring is below 160 bars."""
@@ -708,6 +862,84 @@ class Orchestrator:
             if ring is not None and len(ring.bars()) < regimes.WARMUP_BARS:
                 self._backfill_candles()
                 return
+
+    def _ensure_fresh_tickers(self) -> int:
+        """Refresh public tickers when the feed snapshot is stale.
+
+        The Sentinel rejects an oracle older than five seconds. A live socket
+        normally satisfies that; after a disconnect the REST recovery here
+        restores fresh public marks instead of silently stalling entries. It is
+        a data-freshness repair, not a relaxation of the age gate.
+        """
+        if self._client is None or not self._running:
+            return 0
+        now = _utc(self._clock(), "clock")
+        stale = False
+        for symbol in universe.PERPETUAL_SYMBOLS.values():
+            ticker = self.tickers.get(symbol)
+            if ticker is None:
+                stale = True
+                break
+            try:
+                stamped = _utc(dt.datetime.fromisoformat(
+                    ticker.timestamp.replace("Z", "+00:00")), "timestamp")
+            except (TypeError, ValueError):
+                stale = True
+                break
+            if (now - stamped).total_seconds() > 4:
+                stale = True
+                break
+        if not stale:
+            return 0
+        refreshed = 0
+        for symbol in universe.PERPETUAL_SYMBOLS.values():
+            try:
+                self._inc_io()
+                ticker = self._client.fetch_ticker(symbol)
+            except Exception:
+                continue
+            self.tickers[ticker.symbol] = ticker
+            refreshed += 1
+        return refreshed
+
+    def _refresh_open_quotes(self) -> int:
+        """Refresh the public quote for every open position before exit review."""
+        if self._client is None or not self._running:
+            return 0
+        try:
+            with self._db_lock:
+                symbols = [row[0] for row in self.conn.execute(
+                    "SELECT DISTINCT instrument_symbol FROM positions"
+                    " WHERE status <> 'CLOSED'")]
+        except sqlite3.Error:
+            return 0
+        refreshed = 0
+        for symbol in symbols:
+            try:
+                self._inc_io()
+                ticker = self._client.fetch_ticker(symbol)
+            except Exception:
+                continue
+            self.tickers[ticker.symbol] = ticker
+            refreshed += 1
+        return refreshed
+
+    def _ensure_feed(self) -> None:
+        """Restart a dead public feed from the lifecycle sweep.
+
+        The socket adapter intentionally does not retry internally, so the
+        reconnection decision stays here, behind the same POWER_OFF teardown.
+        """
+        if not self._running or not self.symbols:
+            return
+        if self._feed_thread is not None and self._feed_thread.is_alive():
+            return
+        self._feed = self._feed_factory(self.handle_event)
+        self._feed_thread = threading.Thread(
+            target=self._feed_loop, daemon=True, name="sandwich-feed")
+        self.resources.register("feed", self._stop_feed)
+        self._set_feed_status("RECONNECTING")
+        self._feed_thread.start()
 
     def _nearest_expiry_hours(self, underlying: Optional[str] = None) -> Optional[int]:
         """Hours to the nearest future expiry of the requested underlying."""
@@ -766,34 +998,52 @@ class Orchestrator:
             return
         self._mark_scan(True)
         try:
-            evaluation = regimes.evaluate_regime(ring.bars())
+            evaluation = regimes.evaluate_regime(
+                ring.bars(), continuity=True)
             self._record_regime(symbol, ring, evaluation)
+            underlying = symbol[:-3] if symbol.endswith("USD") else symbol
+            self.regimes_by_underlying[underlying] = evaluation
             if symbol == self.primary_symbol:
                 self.current_regime = evaluation
-            underlying = symbol[:-3] if symbol.endswith("USD") else symbol
             try:
-                self.market_views[symbol] = signals.build_view(
+                view = signals.build_view(
                     ring.bars(), evaluation.regime_id,
                     self._nearest_expiry_hours(underlying))
             except Exception:
-                self.market_views[symbol] = None
+                view = None
+            self.market_views[underlying] = view
+            try:
+                assessment = intelligence.assess(
+                    ring.bars(), symbol, underlying)
+            except Exception:
+                assessment = None
+            if assessment is not None:
+                self.assessments[underlying] = assessment
+                if self._persist_assessment(assessment):
+                    self._count_assessment(assessment)
             self._notify()
-            if (symbol != self.primary_symbol
-                    or not self._dispatch_enabled
+            if (not self._dispatch_enabled
                     or self._power is not state.Power.AUTOTRADER_RUNNING
                     or evaluation.regime_id is None
-                    or self._pipeline is None):
+                    or self._pipeline is None
+                    or assessment is None):
                 return
+            self._ensure_fresh_tickers()
             try:
                 with self._db_lock:
-                    oracle = self._oracle_provider()
+                    oracle = self._oracle_for_underlying(underlying)
                     portfolio = self._portfolio_provider()
                     if oracle is None or portfolio is None:
+                        funnel.record(
+                            self.conn, funnel.REJECT_STALE,
+                            "ORACLE_OR_PORTFOLIO_UNAVAILABLE")
                         self.last_pipeline_result = None
                         return
                     result = self._pipeline.run_cycle(
                         self._clock(), evaluation, self.order_books,
-                        oracle, portfolio, self.market_views)
+                        oracle, portfolio, self.market_views,
+                        {underlying: assessment},
+                        {underlying: evaluation}, underlying)
                     self.last_pipeline_result = result
                     self._emit_pipeline_events(result)
             except Exception:
@@ -801,6 +1051,51 @@ class Orchestrator:
             self._notify()
         finally:
             self._mark_scan(False)
+
+    def _persist_assessment(
+            self, assessment: intelligence.DirectionalAssessment) -> bool:
+        try:
+            with self._db_lock:
+                cursor = self.conn.execute(
+                    "INSERT OR IGNORE INTO market_assessments"
+                    " (instrument_symbol, underlying, candle_open_at, state,"
+                    " confidence, score, observations_json, indicators_json,"
+                    " higher_timeframe_json, bars, created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (assessment.instrument_symbol, assessment.underlying,
+                     assessment.candle_open_at, assessment.state,
+                     assessment.confidence, assessment.score,
+                     json.dumps([item.as_dict()
+                                 for item in assessment.observations],
+                                sort_keys=True),
+                     json.dumps(dict(assessment.indicators), sort_keys=True),
+                     json.dumps(dict(assessment.higher_timeframe),
+                                sort_keys=True),
+                     assessment.bars, _iso(self._clock())))
+                return cursor.rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    def _count_assessment(
+            self, assessment: intelligence.DirectionalAssessment) -> None:
+        try:
+            with self._db_lock:
+                now = self._clock()
+                funnel.record(self.conn, funnel.CANDLE,
+                              assessment.underlying, moment=now)
+                stage = {
+                    intelligence.BULLISH: funnel.BULLISH,
+                    intelligence.BEARISH: funnel.BEARISH,
+                    intelligence.NEUTRAL: funnel.NEUTRAL,
+                    intelligence.RANGE: funnel.RANGE,
+                    intelligence.HIGH_VOLATILITY: funnel.HIGH_VOL,
+                    intelligence.INSUFFICIENT: funnel.INSUFFICIENT,
+                }.get(assessment.state)
+                if stage:
+                    funnel.record(self.conn, stage, assessment.underlying,
+                                  moment=now)
+        except sqlite3.Error:
+            return
 
     def _mark_scan(self, active: bool) -> None:
         with self._telemetry_lock:
@@ -826,7 +1121,8 @@ class Orchestrator:
                            or "UNKNOWN")
             reason = veto.get("reason") or "VETO"
             layer = ("Liquidity Gate" if gate.startswith("L-")
-                     else "Layer 4")
+                     else ("Contract Selection" if gate.startswith("C-")
+                           else "Layer 4"))
             self._emit_event(
                 "veto", "amber",
                 "Gate Veto: {0} blocked by {1} ({2}: {3})".format(
@@ -1032,71 +1328,94 @@ class Orchestrator:
 
     def run_horology_sweep(self,
                            current_time_utc: Optional[dt.datetime] = None) -> int:
+        if current_time_utc is None:
+            try:
+                self._refresh_open_quotes()
+            except Exception:
+                pass
         with self._db_lock:
             return self._run_horology_sweep_locked(current_time_utc)
 
     def _run_horology_sweep_locked(
             self, current_time_utc: Optional[dt.datetime] = None) -> int:
         now = _utc(current_time_utc or self._clock(), "current_time_utc")
-        rows = self.conn.execute(
-            "SELECT id, reference, trade_id, instrument_symbol, opened_at,"
-            " metadata_json FROM positions WHERE status <> 'CLOSED'"
-            " ORDER BY trade_id, id").fetchall()
-        grouped: Dict[str, List[sqlite3.Row]] = {}
-        for row in rows:
-            grouped.setdefault(row[2], []).append(row)
-        closed = 0
-        for trade_id, trade_rows in grouped.items():
+        try:
+            direct.accrue_funding(self.conn, self.tickers, now)
+        except Exception:
+            pass
+        risk_off = self._risk_off()
+        closed = position_manager.manage_open_positions(
+            self.conn, self.tickers, self.order_books,
+            self.matcher_config, direct.DirectConfig(), now,
+            self._underlying_marks(), risk_off=risk_off)
+        for item in closed:
             try:
-                metadata = json.loads(trade_rows[0][5] or "{}")
-                strategy_id = metadata.get("strategy_id")
-                regime_id = metadata.get("regime_id")
-                expiry_raw = metadata.get("expiry_at")
-                if not strategy_id or not expiry_raw:
-                    continue
-                opened = min(_utc(dt.datetime.fromisoformat(
-                    row[4].replace("Z", "+00:00")), "opened_at")
-                    for row in trade_rows)
-                expiry = _utc(dt.datetime.fromisoformat(
-                    expiry_raw.replace("Z", "+00:00")), "contract_expiry")
-                check = horology.evaluate_position_horology(
-                    strategy_id, opened, expiry, now)
-                if not check.should_close:
-                    continue
-                prices = {}
-                for row in trade_rows:
-                    book = self.order_books.get(row[3])
-                    pos_meta = json.loads(row[5] or "{}")
-                    side = pos_meta.get("side")
-                    if book is None or side not in ("BUY", "SELL"):
-                        raise ValueError("missing exit book")
-                    best_bid = max(level.price_micro_usdt for level in book.bids)
-                    best_ask = min(level.price_micro_usdt for level in book.asks)
-                    prices[row[1]] = best_bid if side == "BUY" else best_ask
-                close = matcher.settle_parent(
-                    self.conn, trade_id, prices, self.matcher_config,
-                    underlying_marks_micro_usdt=self._underlying_marks())
-                closed += 1
-                pnl = web.format_micro_usdt(
-                    getattr(close, "net_realized_pnl_micro_usdt", None))
+                funnel.record(self.conn, funnel.CLOSED, item.reason, moment=now)
+                outcome_stage = {
+                    "WIN": funnel.WIN, "LOSS": funnel.LOSS,
+                    "SCRATCH": funnel.SCRATCH}.get(item.outcome)
+                if outcome_stage:
+                    funnel.record(self.conn, outcome_stage, item.reason, moment=now)
+                pnl = web.format_micro_usdt(item.net_pnl_micro_usdt)
                 self._emit_event(
                     "settlement", "gold",
-                    "Settled: {0} | P&L: {1} USDT ({2}R) → {3}".format(
-                        strategy_id, "—" if pnl is None else pnl,
-                        _r_text(getattr(close, "r_multiple", None)),
-                        getattr(close, "outcome", "SCRATCH")))
-                score_delta = getattr(close, "score_delta", 0) or 0
-                if score_delta:
+                    "Settled: {0} | P&L: {1} USDT ({2}R) → {3} [{4}]".format(
+                        item.strategy_id, "—" if pnl is None else pnl,
+                        _r_text(item.r_multiple), item.outcome, item.reason))
+                if item.score_delta:
+                    stage = (funnel.PROMOTION if item.score_delta > 0
+                             else funnel.DEMOTION)
+                    funnel.record(self.conn, stage, item.trade_id, moment=now)
                     self._emit_event(
                         "score",
-                        "emerald" if score_delta > 0 else "crimson",
-                        "Experience Update: {0} in {1} updated ({2:+d} pts)".format(
-                            strategy_id, regime_id or "—", score_delta))
-            except Exception:
+                        "emerald" if item.score_delta > 0 else "crimson",
+                        "Experience Update: {0} ({1:+d} pts)".format(
+                            item.trade_id, item.score_delta))
+                    self._record_bucket_event(item.trade_id, item.score_delta)
+            except sqlite3.Error:
                 continue
         if closed:
             self._notify()
-        return closed
+        return len(closed)
+
+    def _risk_off(self) -> bool:
+        """True when the Sentinel's daily-loss or drawdown floor is breached."""
+        try:
+            portfolio = self._portfolio_provider()
+        except Exception:
+            return False
+        if portfolio is None:
+            return False
+        try:
+            daily = (portfolio.realized_pnl_atomic
+                     + portfolio.unrealized_pnl_atomic)
+            limit = -(self.sentinel_config.max_daily_loss_pct
+                      * Decimal(portfolio.equity_start_of_day_atomic))
+            drawdown = ((Decimal(portfolio.peak_equity_atomic)
+                         - Decimal(portfolio.current_equity_atomic))
+                        / Decimal(portfolio.peak_equity_atomic))
+            return (Decimal(daily) <= limit
+                    or drawdown >= self.sentinel_config.max_drawdown_pct)
+        except Exception:
+            return False
+
+    def _record_bucket_event(self, trade_id: str, score_delta: int) -> None:
+        row = self.conn.execute(
+            "SELECT strategy_id, regime_id FROM score_events"
+            " WHERE trade_id = ?", (trade_id,)).fetchone()
+        if row is None:
+            return
+        score = self.conn.execute(
+            "SELECT experience_score FROM strategy_regime_matrix"
+            " WHERE strategy_id = ? AND regime_id = ?",
+            (row[0], row[1])).fetchone()
+        self.conn.execute(
+            "INSERT INTO bucket_events (trade_id, strategy_id, regime_id,"
+            " event_type, experience_after, created_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (trade_id, row[0], row[1],
+             "PROMOTION" if score_delta > 0 else "DEMOTION",
+             0 if score is None else int(score[0]), _iso(self._clock())))
 
 
 __all__ = [

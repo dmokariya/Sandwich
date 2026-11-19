@@ -1,0 +1,127 @@
+{
+  "source": "GET https://api.india.delta.exchange/v2/products on 2026-11-20; trimmed to one BTC option, one ETH option, four perpetuals and four INR spot pairs. No field value was invented: strike, tick, multiplier, commission and quote currency are copied from the public payload.",
+  "products": [
+    {
+      "symbol": "C-BTC-60000-211126",
+      "underlying_asset_symbol": "BTC",
+      "contract_type": "call_options",
+      "settling_asset": {"symbol": "USD"},
+      "quoting_asset": {"symbol": "USD"},
+      "tick_size": "0.5",
+      "strike_price": "60000",
+      "lot_size": "1",
+      "contract_value": "0.001",
+      "expiry": "2026-11-21T12:00:00Z",
+      "taker_commission_rate": "0.0003"
+    },
+    {
+      "symbol": "P-ETH-1700-211126",
+      "underlying_asset_symbol": "ETH",
+      "contract_type": "put_options",
+      "settling_asset": {"symbol": "USD"},
+      "quoting_asset": {"symbol": "USD"},
+      "tick_size": "0.05",
+      "strike_price": "1700",
+      "lot_size": "1",
+      "contract_value": "0.01",
+      "expiry": "2026-11-21T12:00:00Z",
+      "taker_commission_rate": "0.0003"
+    },
+    {
+      "symbol": "BTCUSD",
+      "underlying_asset_symbol": "BTC",
+      "contract_type": "perpetual_futures",
+      "settling_asset": {"symbol": "USD"},
+      "quoting_asset": {"symbol": "USD"},
+      "tick_size": "0.5",
+      "lot_size": "1",
+      "contract_value": "0.001",
+      "taker_commission_rate": "0.0005",
+      "product_specs": {"expiry_interval": 28800, "funding_clamp_value": 0.05}
+    },
+    {
+      "symbol": "ETHUSD",
+      "underlying_asset_symbol": "ETH",
+      "contract_type": "perpetual_futures",
+      "settling_asset": {"symbol": "USD"},
+      "quoting_asset": {"symbol": "USD"},
+      "tick_size": "0.05",
+      "lot_size": "1",
+      "contract_value": "0.01",
+      "taker_commission_rate": "0.0005",
+      "product_specs": {"expiry_interval": 28800, "funding_clamp_value": 0.05}
+    },
+    {
+      "symbol": "SOLUSD",
+      "underlying_asset_symbol": "SOL",
+      "contract_type": "perpetual_futures",
+      "settling_asset": {"symbol": "USD"},
+      "quoting_asset": {"symbol": "USD"},
+      "tick_size": "0.0001",
+      "lot_size": "1",
+      "contract_value": "1",
+      "taker_commission_rate": "0.0005",
+      "product_specs": {"expiry_interval": 28800, "funding_clamp_value": 0.05}
+    },
+    {
+      "symbol": "XRPUSD",
+      "underlying_asset_symbol": "XRP",
+      "contract_type": "perpetual_futures",
+      "settling_asset": {"symbol": "USD"},
+      "quoting_asset": {"symbol": "USD"},
+      "tick_size": "0.0001",
+      "lot_size": "1",
+      "contract_value": "1",
+      "taker_commission_rate": "0.0005",
+      "product_specs": {"expiry_interval": 28800, "funding_clamp_value": 0.05}
+    },
+    {
+      "symbol": "BTC_INR",
+      "underlying_asset_symbol": "BTC",
+      "contract_type": "spot",
+      "quoting_asset": {"symbol": "INR"},
+      "tick_size": "0.1",
+      "lot_size": "1",
+      "contract_value": "1",
+      "maker_commission_rate": "0.001",
+      "taker_commission_rate": "0.001",
+      "product_specs": {"min_order_size": 0.000001, "quoting_precision": 4}
+    },
+    {
+      "symbol": "ETH_INR",
+      "underlying_asset_symbol": "ETH",
+      "contract_type": "spot",
+      "quoting_asset": {"symbol": "INR"},
+      "tick_size": "0.1",
+      "lot_size": "1",
+      "contract_value": "1",
+      "maker_commission_rate": "0.001",
+      "taker_commission_rate": "0.001",
+      "product_specs": {"min_order_size": 0.000001, "quoting_precision": 4}
+    },
+    {
+      "symbol": "SOL_INR",
+      "underlying_asset_symbol": "SOL",
+      "contract_type": "spot",
+      "quoting_asset": {"symbol": "INR"},
+      "tick_size": "0.01",
+      "lot_size": "1",
+      "contract_value": "1",
+      "maker_commission_rate": "0.001",
+      "taker_commission_rate": "0.001",
+      "product_specs": {"min_order_size": 0.000001, "quoting_precision": 4}
+    },
+    {
+      "symbol": "XRP_INR",
+      "underlying_asset_symbol": "XRP",
+      "contract_type": "spot",
+      "quoting_asset": {"symbol": "INR"},
+      "tick_size": "0.0001",
+      "lot_size": "1",
+      "contract_value": "1",
+      "maker_commission_rate": "0.001",
+      "taker_commission_rate": "0.001",
+      "product_specs": {"min_order_size": 0.000001, "quoting_precision": 4}
+    }
+  ]
+}

@@ -167,16 +167,22 @@ def build_portfolio(conn: sqlite3.Connection,
     unrealized = 0
     open_fees = 0
     open_funding = 0
+    spot_cost_basis = 0
     by_strategy: Dict[str, set] = {}
     trade_ids = set()
     net_delta: Dict[str, Decimal] = {}
     net_vega = 0
     tail_risk: Dict[str, int] = {}
+    by_underlying: Dict[str, set] = {}
+    gross_exposure: Dict[str, int] = {}
+    long_exposure = 0
+    short_exposure = 0
     try:
         for row in rows:
             metadata = _json_metadata(row[9])
             side = metadata.get("side")
             multiplier = metadata.get("contract_multiplier_e8")
+            instrument_type = str(row[4] or "")
             if side not in ("BUY", "SELL"):
                 return None
             if not isinstance(multiplier, int) or multiplier <= 0:
@@ -185,24 +191,51 @@ def build_portfolio(conn: sqlite3.Connection,
             mark = _mark(ticker)
             if mark is None:
                 return None
-            if ticker is None or ticker.delta is None or ticker.vega_micro_usdt is None:
-                return None
             quantity = int(row[5])
             if quantity <= 0:
                 return None
-            unrealized += _pnl(side, int(row[6]), mark, quantity, multiplier)
+            entry = int(row[6])
+            sign = Decimal(1) if side == "BUY" else Decimal(-1)
+            underlying = str(row[3])
+            unit = Decimal(quantity) * Decimal(multiplier) / Decimal(MULTIPLIER_SCALE)
+            if instrument_type in ("CALL", "PUT"):
+                if ticker is None or ticker.delta is None or ticker.vega_micro_usdt is None:
+                    return None
+                unrealized += _pnl(side, entry, mark, quantity, multiplier)
+                net_vega += int(
+                    sign * ticker.vega_micro_usdt * quantity
+                    * multiplier / MULTIPLIER_SCALE)
+                delta = sign * normalize_delta(ticker.delta, quantity, multiplier)
+                if underlying and mark > 0:
+                    notional = int(abs(delta) * Decimal(mark))
+                else:
+                    notional = 0
+            elif instrument_type == "PERP":
+                unrealized += _pnl(side, entry, mark, quantity, multiplier)
+                delta = sign * unit
+                notional = int(Decimal(mark) * unit)
+            elif instrument_type == "SPOT":
+                if side != "BUY":
+                    return None
+                unrealized += _pnl(side, entry, mark, quantity, multiplier)
+                spot_cost_basis += int(Decimal(entry) * unit)
+                delta = unit
+                notional = int(Decimal(mark) * unit)
+            else:
+                return None
             open_fees += int(row[7] or 0)
             open_funding += int(row[8] or 0)
             trade_id = str(row[1] or row[0])
             trade_ids.add(trade_id)
             strategy_id = str(metadata.get("strategy_id") or "UNKNOWN")
             by_strategy.setdefault(strategy_id, set()).add(trade_id)
-            sign = Decimal(1) if side == "BUY" else Decimal(-1)
-            underlying = str(row[3])
-            net_delta[underlying] = (
-                net_delta.get(underlying, Decimal(0))
-                + sign * normalize_delta(ticker.delta, quantity, multiplier))
-            net_vega += int(sign * ticker.vega_micro_usdt * quantity)
+            by_underlying.setdefault(underlying, set()).add(trade_id)
+            net_delta[underlying] = net_delta.get(underlying, Decimal(0)) + delta
+            gross_exposure[underlying] = gross_exposure.get(underlying, 0) + notional
+            if sign > 0:
+                long_exposure += notional
+            else:
+                short_exposure += notional
 
         risk = _trade_risk(conn, trade_ids)
         if risk is None:
@@ -215,7 +248,11 @@ def build_portfolio(conn: sqlite3.Connection,
             tail_risk[underlying] = tail_risk.get(underlying, 0) + r_contract
 
         realized = _realized_today(conn, current_time)
-        current_equity = cash + unrealized
+        # Cash already excludes the cost basis of spot inventory. Add that
+        # inventory back at market so equity is cash + open value, not a
+        # price-difference approximation.
+        current_equity = (cash + unrealized + spot_cost_basis
+                          - open_funding)
         if current_equity < 0:
             return None
         start_equity, peak = _equity_registers(
@@ -228,7 +265,7 @@ def build_portfolio(conn: sqlite3.Connection,
             current_equity_atomic=current_equity,
             peak_equity_atomic=peak,
             realized_pnl_atomic=realized,
-            unrealized_pnl_atomic=unrealized,
+            unrealized_pnl_atomic=unrealized - open_funding,
             margin_committed_atomic=margin_committed,
             wallet_balance_atomic=cash,
             open_positions_count=len(trade_ids),
@@ -237,6 +274,12 @@ def build_portfolio(conn: sqlite3.Connection,
             net_delta_by_underlying=net_delta,
             tail_risk_by_underlying=tail_risk,
             net_vega_micro_usdt=net_vega,
+            open_positions_by_underlying={
+                key: len(value) for key, value in by_underlying.items()},
+            gross_exposure_by_underlying=gross_exposure,
+            long_exposure_atomic=long_exposure,
+            short_exposure_atomic=short_exposure,
+            available_cash_atomic=max(0, cash - margin_committed),
         )
         portfolio.validate()
         return portfolio

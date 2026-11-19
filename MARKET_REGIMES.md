@@ -252,3 +252,30 @@ The unique key is `(instrument_symbol, candle_open_at)`. Here
 `ETHUSD`, …), never an option contract, so one regime is never duplicated across
 the strikes of a chain. Replaying the same closed bar is idempotent and cannot
 double-score a trade.
+
+---
+
+## AMENDMENT 2.0.0 — CONTINUITY LADDER FOR G7
+
+The frozen G1–G6 waterfall is unchanged. A bar that matches no rule previously
+became `INSUFFICIENT_DATA` and blocked every entry until the tape re-entered a
+frozen gate. In live crypto that produces long no-trade stretches in the
+20–25 ADX transition band, without any risk benefit.
+
+The live evaluator (`evaluate_regime(..., continuity=True)`) therefore applies a
+deterministic ladder **only when G1–G6 do not match**:
+
+```text
+ADX >= 20 and +DI > -DI and close >= EMA20   -> REG-01
+ADX >= 20 and -DI > +DI and close <= EMA20   -> REG-02
+ADX >= 20 otherwise                          -> the stronger DI side
+ADX < 20 and ATR percentile > 65             -> REG-04
+ADX < 20 otherwise                           -> REG-03
+```
+
+The evaluation is marked `gate_matched = G7` and the diagnostic code is
+`CONTINUITY`, so the UI and audit trail never claim a frozen gate fired. The
+strategy trigger and the directional assessment still decide whether a trade
+exists; continuity is a classification, not a signal. `classify_features` keeps
+returning `(None, "G7")` for direct callers and tests, preserving the frozen
+waterfall contract.

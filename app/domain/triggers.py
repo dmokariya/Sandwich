@@ -99,13 +99,17 @@ TRIGGERS: Dict[str, TriggerSpec] = {
          lambda v: v.adx > Decimal(20),
          lambda v: v.macd_hist is not None and v.macd_hist < 0)),
     "STRAT-05": TriggerSpec(
-        ("close<=lower_bb", "rsi>=45"),
+        ("close<=lower_bb", "rsi holding 30-55"),
         (lambda v: _price(v) <= v.bb_lower * Decimal("1.001"),
-         lambda v: v.rsi14 is not None and v.rsi14 >= Decimal(45))),
+         lambda v: (v.rsi14 is not None
+                    and Decimal(30) <= v.rsi14 <= Decimal(55)
+                    and (v.rsi_prev is None or v.rsi14 >= v.rsi_prev - Decimal(2))))),
     "STRAT-06": TriggerSpec(
-        ("close>=upper_bb", "rsi<=55"),
+        ("close>=upper_bb", "rsi holding 45-70"),
         (lambda v: _price(v) >= v.bb_upper * Decimal("0.999"),
-         lambda v: v.rsi14 is not None and v.rsi14 <= Decimal(55))),
+         lambda v: (v.rsi14 is not None
+                    and Decimal(45) <= v.rsi14 <= Decimal(70)
+                    and (v.rsi_prev is None or v.rsi14 <= v.rsi_prev + Decimal(2))))),
     "STRAT-07": TriggerSpec(
         ("adx<18", "bbw_rank<20", "atr_pct<25", "day_range<1%"),
         (lambda v: v.adx < Decimal(18),

@@ -80,15 +80,22 @@ class CandidateSnapshot:
     delta_candidate: Decimal
     vega_candidate_micro_usdt: int
     r_contract_atomic: int
+    instrument_class: str = "OPTION"
+    underlying_notional_atomic: int = 0
+    signal_key: str = ""
 
     def validate(self) -> None:
         if not self.candidate_id or not self.strategy_id:
             raise SentinelError("candidate and strategy ids are required")
         if self.underlying not in UNDERLYINGS:
             raise SentinelError("unsupported underlying")
+        if self.instrument_class not in ("OPTION", "PERP", "SPOT"):
+            raise SentinelError("unsupported instrument class")
         _integer(self.margin_required_atomic, "margin_required_atomic", minimum=0)
         _integer(self.r_contract_atomic, "r_contract_atomic", minimum=1)
         _integer(self.vega_candidate_micro_usdt, "vega_candidate_micro_usdt")
+        _integer(self.underlying_notional_atomic,
+                 "underlying_notional_atomic", minimum=0)
         _decimal(self.delta_candidate, "delta_candidate")
 
 
@@ -106,6 +113,11 @@ class PortfolioState:
     net_delta_by_underlying: Mapping[str, Decimal] = field(default_factory=dict)
     tail_risk_by_underlying: Mapping[str, int] = field(default_factory=dict)
     net_vega_micro_usdt: int = 0
+    open_positions_by_underlying: Mapping[str, int] = field(default_factory=dict)
+    gross_exposure_by_underlying: Mapping[str, int] = field(default_factory=dict)
+    long_exposure_atomic: int = 0
+    short_exposure_atomic: int = 0
+    available_cash_atomic: int = 0
 
     def validate(self) -> None:
         _integer(self.equity_start_of_day_atomic,
@@ -119,6 +131,9 @@ class PortfolioState:
         _integer(self.wallet_balance_atomic, "wallet_balance_atomic", minimum=1)
         _integer(self.open_positions_count, "open_positions_count", minimum=0)
         _integer(self.net_vega_micro_usdt, "net_vega_micro_usdt")
+        _integer(self.long_exposure_atomic, "long_exposure_atomic", minimum=0)
+        _integer(self.short_exposure_atomic, "short_exposure_atomic", minimum=0)
+        _integer(self.available_cash_atomic, "available_cash_atomic")
         if self.open_positions_by_strategy is None:
             raise SentinelError("open_positions_by_strategy is required")
         if self.net_delta_by_underlying is None:
@@ -131,6 +146,10 @@ class PortfolioState:
             _decimal(value, "net delta")
         for key, value in self.tail_risk_by_underlying.items():
             _integer(value, "tail risk", minimum=0)
+        for key, value in self.open_positions_by_underlying.items():
+            _integer(value, "underlying position count", minimum=0)
+        for key, value in self.gross_exposure_by_underlying.items():
+            _integer(value, "gross exposure", minimum=0)
 
 
 @dataclass(frozen=True)
@@ -153,9 +172,15 @@ class SentinelConfig:
     max_drawdown_pct: Decimal = Decimal("0.10")
     max_margin_pct: Decimal = Decimal("0.80")
     max_net_delta: Decimal = Decimal("2.50")
-    max_positions: int = 8
-    max_positions_per_strategy: int = 2
+    # Amendment 2.0.0 capacity. Eight was a hard-coded bottleneck; the new
+    # capacity is a declared, risk-bounded portfolio limit, not a removal.
+    max_positions: int = 20
+    max_positions_per_strategy: int = 4
+    max_positions_per_underlying: int = 8
     max_tail_risk_pct: Decimal = Decimal("0.35")
+    max_underlying_exposure_pct: Decimal = Decimal("0.45")
+    max_directional_concentration_pct: Decimal = Decimal("0.60")
+    min_available_cash_pct: Decimal = Decimal("0.10")
     vega_cap_micro_usdt: Optional[int] = 5_000_000
     oracle_divergence_pct: Decimal = Decimal("0.010")
     oracle_max_age_seconds: Decimal = Decimal("5.0")
@@ -163,6 +188,9 @@ class SentinelConfig:
     def validate(self) -> None:
         for name in ("max_daily_loss_pct", "max_drawdown_pct", "max_margin_pct",
                      "max_net_delta", "max_tail_risk_pct",
+                     "max_underlying_exposure_pct",
+                     "max_directional_concentration_pct",
+                     "min_available_cash_pct",
                      "oracle_divergence_pct", "oracle_max_age_seconds"):
             value = _decimal(getattr(self, name), name)
             if value <= 0:
@@ -170,6 +198,10 @@ class SentinelConfig:
         _integer(self.max_positions, "max_positions", minimum=1)
         _integer(self.max_positions_per_strategy,
                  "max_positions_per_strategy", minimum=1)
+        _integer(self.max_positions_per_underlying,
+                 "max_positions_per_underlying", minimum=1)
+        if self.max_positions_per_strategy > self.max_positions:
+            raise SentinelError("per-strategy cap exceeds total capacity")
         if self.vega_cap_micro_usdt is not None:
             _integer(self.vega_cap_micro_usdt, "vega_cap_micro_usdt",
                      minimum=0)
@@ -289,6 +321,58 @@ def _evaluate_validated(candidate: CandidateSnapshot, portfolio: PortfolioState,
             net_vega_micro_usdt=net_vega,
             cap_micro_usdt=config.vega_cap_micro_usdt)
 
+    # Gate 8: per-underlying concurrency. This is what makes the aggregate
+    # capacity usable without letting one underlying monopolise the book.
+    open_underlying = _integer(
+        portfolio.open_positions_by_underlying.get(candidate.underlying, 0),
+        "open underlying positions", minimum=0)
+    if open_underlying >= config.max_positions_per_underlying:
+        return _veto(
+            "GATE-8", "UNDERLYING_CONCURRENCY_LIMIT",
+            underlying=candidate.underlying,
+            open_underlying_positions=open_underlying,
+            limit=config.max_positions_per_underlying)
+
+    # Gate 9: directional concentration. Same-side notional may not exceed the
+    # declared share of equity.
+    wallet = Decimal(portfolio.wallet_balance_atomic)
+    notional = Decimal(candidate.underlying_notional_atomic)
+    long_side = candidate.delta_candidate >= 0
+    projected_direction = (Decimal(portfolio.long_exposure_atomic)
+                           + (notional if long_side else Decimal(0)))
+    if not long_side:
+        projected_direction = (Decimal(portfolio.short_exposure_atomic)
+                               + notional)
+    directional_ratio = projected_direction / wallet
+    if directional_ratio > config.max_directional_concentration_pct:
+        return _veto(
+            "GATE-9", "DIRECTIONAL_CONCENTRATION",
+            direction="LONG" if long_side else "SHORT",
+            projected_notional_atomic=int(projected_direction),
+            ratio=str(directional_ratio))
+
+    # Gate 10: single-underlying gross exposure.
+    gross = (Decimal(portfolio.gross_exposure_by_underlying.get(
+        candidate.underlying, 0)) + notional)
+    underlying_ratio = gross / wallet
+    if underlying_ratio > config.max_underlying_exposure_pct:
+        return _veto(
+            "GATE-10", "UNDERLYING_EXPOSURE_LIMIT",
+            underlying=candidate.underlying,
+            projected_exposure_atomic=int(gross),
+            ratio=str(underlying_ratio))
+
+    # Gate 11: available cash after the projected margin. Margin is reserved,
+    # not spent, but cash must still be positive after the entry.
+    available = Decimal(portfolio.available_cash_atomic
+                        or portfolio.wallet_balance_atomic)
+    projected_cash = available - Decimal(candidate.margin_required_atomic)
+    if projected_cash < wallet * config.min_available_cash_pct:
+        return _veto(
+            "GATE-11", "INSUFFICIENT_AVAILABLE_CASH",
+            available_cash_atomic=int(available),
+            projected_cash_atomic=int(projected_cash))
+
     # Supplemental oracle integrity: >1% divergence or >5s stale.
     index = Decimal(oracle.index_price_micro_usdt)
     mark = Decimal(oracle.mark_price_micro_usdt)
@@ -315,6 +399,10 @@ def _evaluate_validated(candidate: CandidateSnapshot, portfolio: PortfolioState,
             "net_delta": str(net_delta),
             "tail_ratio": str(tail_ratio),
             "net_vega_micro_usdt": net_vega,
+            "open_underlying_positions": open_underlying,
+            "directional_ratio": str(directional_ratio),
+            "underlying_exposure_ratio": str(underlying_ratio),
+            "projected_cash_atomic": int(projected_cash),
             "oracle_divergence": str(divergence),
             "oracle_age_seconds": str(age),
         }))

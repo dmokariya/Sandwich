@@ -4,6 +4,69 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — ACTIVE ENGINE: DIRECTIONAL INTELLIGENCE, CLASSES, EXITS, CAPACITY
+
+Owner amendment **2.0.0**. The engine now evaluates every authorised underlying
+independently and manages its own positions. Paper-only execution is unchanged.
+
+### Fixed (implementation defects found by the live audit)
+
+- `market_views` were keyed by venue symbol (`BTCUSD`) while the resolver looked
+  them up by underlying (`BTC`), so no candidate could ever resolve. Views and
+  assessments are now keyed by underlying.
+- Only `BTCUSD` dispatched; ETH, SOL and XRP were evaluated but never traded.
+  Each closed bar now dispatches its own underlying with its own regime.
+- The parent trade id was `strategy:underlying:direction:expiry`, so the second
+  opportunity in an expiry was a permanent duplicate. `signal_key` (unique
+  event) and `trade_id` (derived) are now separate.
+- The daily counter used UTC midnight. It now uses the Asia/Kolkata calendar day
+  (+05:30, no DST).
+- Every candidate in a batch used the snapshot built before the first fill. The
+  portfolio and oracle are rebuilt before each candidate and after each fill.
+- No executable stop, target, trailing stop, expiry settlement or risk-off exit
+  existed. `app/engine/position_manager.py` now owns all of them.
+- Contradictory STRAT-05/06 triggers (band touch plus an RSI that contradicts
+  the touch) were corrected to a documented bounce/back-test band.
+
+### Added
+
+- `app/domain/intelligence.py`: EMA 9/20/50/200, slopes/crossovers, VWAP, RSI,
+  ADX/DI, MACD, ATR/volatility, Bollinger bandwidth, candle anatomy, swing
+  structure, S/R, breakout/breakdown, volume and 15m/1h agreement; six states,
+  a 0–100 confidence and signed observations.
+- `app/domain/venue.py`: public discovery, class eligibility and the capability
+  matrix (including honest `NOT_AVAILABLE` for BTCETH and USDTINR).
+- `app/engine/direct.py`: perpetual and spot paper execution, funding, margin,
+  cash/inventory accounting and exact settlement.
+- `app/engine/position_manager.py`: stop/target/trail/time/expiry/risk-off exits.
+- `app/engine/funnel.py`: persisted stage/reason counters keyed by IST day.
+- Migration 004: `signal_events`, `market_assessments`, `pipeline_funnel`,
+  `exit_events`, `funding_payments`, `bucket_events`,
+  `instrument_capabilities`; append-only guards.
+- `SPOT` instrument class and `quote_currency`; migration 003 widened.
+- Capacity 20 (4 per strategy, 8 per underlying) with Gates 8–11.
+- G7 continuity ladder for live classification (frozen waterfall untouched).
+- Dashboard: directional assessments, funnel, rejection reasons, promotion/
+  demotion counts and the capability matrix.
+
+### Tests
+
+- New: intelligence, venue/capability, direct accounting, position manager,
+  every-strategy resolution, pipeline expansion (independent underlyings, 50
+  sequential entries with capacity recycling, IST reset, duplicate/new signal
+  identity, stale snapshot, concentration veto), acceptance (atomic multi-leg,
+  fees once, idempotent learning, restart, paper-only).
+
+### Not done / verified limits
+
+- Live INR spot routing is fail-closed pending the statutory conversion wiring;
+  the USDT-equivalent accounting path is implemented and tested.
+- Paper fills are all-or-nothing; partial fills are not simulated.
+- The 50-entry target is operationally supported and demonstrated with
+  deterministic fixtures; no claim is made that a live market session reached 50.
+
+---
+
 ## 2026-11-20 — AUTOTRADER ON BY DEFAULT; POWER SWITCHES REMOVED FROM UI
 
 ### Changed

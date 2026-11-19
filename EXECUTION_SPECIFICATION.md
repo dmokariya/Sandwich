@@ -194,3 +194,99 @@ Sandwich contains no live order submission, modification or cancellation; no
 deposit, withdrawal or transfer route; no API key with trading privilege; no
 backtesting, walk-forward or parameter optimisation; and no historical archive
 beyond the seven-day candle horizon.
+
+---
+
+## AMENDMENT 2.0.0 — CLASS-AWARE PAPER EXECUTION AND AUTOMATIC EXITS
+
+### 1. Separation of concerns
+
+```text
+discovery      app/domain/venue.py        public product metadata → capability matrix
+eligibility    app/domain/venue.py        class, underlying, settlement, expiry, sizes
+ingestion      app/orchestrator.py        per-underlying rings, tickers, L2 books
+selection      app/engine/pipeline.py     option → perpetual → spot preference
+strategy       app/domain/strategies.py   topology, risk bounds, exit fractions
+risk           app/domain/sentinel.py     eleven gates, fail-closed
+execution      app/engine/matcher.py      option parents (bounded payoff)
+               app/engine/direct.py       perpetual and spot parents (linear)
+settlement     both modules; one score event per parent
+```
+
+### 2. Option execution
+
+Unchanged contract: depth-aware synthetic fill from the public L2 book, ticker
+quote fallback, half-spread/depth/20-bps floor, one atomic transaction, all legs
+or none. Exit prices are keyed by position reference. A missing leg quote rolls
+back the whole parent; a partial parent cannot exist.
+
+### 3. Perpetual execution
+
+- Side: `BUY` for long, `SELL` for short.
+- Notional: `price × quantity × contract_multiplier` in micro-USDT.
+- Initial margin: 50% of notional (venue initial margin for BTC/ETH; SOL/XRP use
+  100% in the conservative paper default).
+- Maintenance margin and liquidation distance are stored in position metadata;
+  the paper engine does not model a liquidation engine, it exits at the stop
+  first.
+- Fees: 5 bps taker on entry and exit, plus 18% GST on the fee.
+- Funding: at each 00:00/08:00/16:00 UTC boundary, `notional_at_mark × rate`.
+  Positive funding is paid by longs and received by shorts. The amount is stored
+  on the position and settled once at close. Missing public funding data skips
+  the cycle; it is never invented.
+- P&L: `sign × (exit − entry) × quantity × multiplier`, minus entry/exit fees,
+  GST, funding and TDS.
+
+### 4. Spot execution
+
+- Long inventory only. A SELL entry is rejected; the exit is the sell.
+- Cash accounting: BUY debits the full notional plus fees; SELL credits the exit
+  notional less fees.
+- Inventory accounting: equity includes the position at mark, not a price
+  difference.
+- Quantity: integral paper lots defined in `universe.SPOT_PAPER_QUANTITY` with an
+  exact 1e-8 multiplier. The venue's minimum order size is 1e-6 base.
+- The venue lists crypto/INR spot only. A live INR book must be converted at the
+  statutory reference rate; until that conversion is wired, a non-USDT spot
+  candidate fails closed with `SPOT_QUOTE_CONVERSION_UNAVAILABLE`. The accounting
+  path is fully tested with USDT-equivalent fixtures.
+- No option payoff assumption is applied to spot.
+
+### 5. Automatic exit lifecycle
+
+Every sweep (30 seconds while the autotrader is running) evaluates each open
+parent, independently of new-candle scanning:
+
+| Priority | Reason | Trigger |
+|---|---|---|
+| 1 | `EXPIRY_SETTLEMENT` | now ≥ instrument expiry; intrinsic value used |
+| 2 | `RISK_OFF_EXIT` | daily-loss or drawdown floor breached |
+| 3 | `STOP_LOSS` | loss ≥ stop fraction of `R_contract`, or stop price |
+| 4 | `PROFIT_TARGET` | gain ≥ target fraction, or target price |
+| 5 | `TRAILING_STOP` | retrace from the high-water mark ≥ trail distance |
+| 6 | `TIME_STOP` | family holding cap reached |
+| 7 | `EXPIRY_PROXIMITY_EXIT` | within 15 minutes of expiry |
+
+A failed exit leaves the position open and retries. Settlement is one
+transaction; `score_events` and `exit_events` are written in it. A position
+cannot be closed or scored twice.
+
+### 6. Idempotency and restart
+
+- `signal_events.signal_key` is unique. Same strategy + underlying + closed bar
+  + direction is one signal event.
+- The parent `trade_id` is derived from the signal key, so the matcher's duplicate
+  check is a second line of defence.
+- `orders`, `positions`, `trade_risk`, `score_events`, `exit_events`,
+  `funding_payments` and `bucket_events` survive restart.
+- On boot the rings rehydrate from `market_candles`; open parents are picked up by
+  the position manager on the first sweep. A restart can neither erase nor
+  duplicate an entry, exit, fee or promotion.
+
+### 7. Reconnection and missed bars
+
+The public socket adapter does not retry internally. The lifecycle sweep
+restarts a dead feed, and `_catch_up_closed_bars` fetches the last two hours of
+public closed bars only when the ring's latest bar is older than one interval.
+Duplicate bars are rejected by `CandleRing.add`; each accepted bar is evaluated
+once. This is recovery, not a trading poller, and it stops with `POWER_OFF`.

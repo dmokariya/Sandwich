@@ -19,6 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "db" / "migrations" / "001_schema.sql"
 MIGRATION_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 MIGRATION_003 = ROOT / "db" / "migrations" / "003_underlying_check.sql"
+MIGRATION_004 = ROOT / "db" / "migrations" / "004_engine_expansion.sql"
 SEED = ROOT / "db" / "seeds" / "001_reference_data.sql"
 
 # Amendment 1.3.0: tables that must accept the Annex A underlying register.
@@ -58,7 +59,17 @@ PHASE2_TABLES = {
     "trade_risk",
 }
 
-REQUIRED_TABLES = BASE_TABLES | PHASE2_TABLES
+EXPANSION_TABLES = {
+    "signal_events",
+    "market_assessments",
+    "pipeline_funnel",
+    "exit_events",
+    "funding_payments",
+    "bucket_events",
+    "instrument_capabilities",
+}
+
+REQUIRED_TABLES = BASE_TABLES | PHASE2_TABLES | EXPANSION_TABLES
 
 REQUIRED_TRIGGERS = {
     "trg_power_off_guard",
@@ -72,6 +83,16 @@ REQUIRED_TRIGGERS = {
     "trg_fx_conversions_no_delete",
     "trg_tax_reserve_no_update",
     "trg_tax_reserve_no_delete",
+    "trg_signal_events_no_update",
+    "trg_signal_events_no_delete",
+    "trg_assessments_no_update",
+    "trg_assessments_no_delete",
+    "trg_exit_events_no_update",
+    "trg_exit_events_no_delete",
+    "trg_funding_payments_no_update",
+    "trg_funding_payments_no_delete",
+    "trg_bucket_events_no_update",
+    "trg_bucket_events_no_delete",
 }
 
 ATOMIC_SUFFIXES = ("_paise", "_micro_usdt", "_satoshi")
@@ -107,6 +128,7 @@ def initialise(db_path: pathlib.Path) -> sqlite3.Connection:
                 if conn.in_transaction:
                     conn.rollback()
                 raise
+        conn.executescript(MIGRATION_004.read_text(encoding="utf-8"))
         conn.executescript(SEED.read_text(encoding="utf-8"))
         verify_schema(conn)
     except Exception:
@@ -116,19 +138,27 @@ def initialise(db_path: pathlib.Path) -> sqlite3.Connection:
 
 
 def universe_widening_needed(conn: sqlite3.Connection) -> bool:
-    """True when any stored CHECK still predates amendment 1.3.0.
+    """True when any stored CHECK still predates amendment 2.0.0.
 
-    All four register tables are inspected. A partial application (for example a
-    lock failure between two table rebuilds) is therefore detected and repaired
-    on the next boot instead of being mistaken for a completed migration.
+    All four register tables are inspected, and the instruments table must also
+    advertise the SPOT class and the quote-currency column. A partial
+    application (for example a lock failure between two table rebuilds) is
+    therefore detected and repaired on the next boot instead of being mistaken
+    for a completed migration.
     """
-    for table in REGISTER_TABLES:
+    required = {
+        "instruments": ("'SOL'", "'SPOT'", "quote_currency"),
+        "positions": ("'SOL'", "'SPOT'"),
+        "market_candles": ("'SOL'",),
+        "orders": ("'SOL'",),
+    }
+    for table, tokens in required.items():
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
             (table,)).fetchone()
         if row is None or not row[0]:
             return False
-        if "'SOL'" not in row[0]:
+        if any(token not in row[0] for token in tokens):
             return True
     return False
 
@@ -175,6 +205,12 @@ def verify_schema(conn: sqlite3.Connection) -> None:
             raise BootError(
                 "{0} does not accept the Annex A underlying register".format(
                     table))
+        if table in ("instruments", "positions") and "'SPOT'" not in row[0]:
+            raise BootError(
+                "{0} does not accept the SPOT instrument class".format(table))
+        if table == "instruments" and "quote_currency" not in row[0]:
+            raise BootError(
+                "instruments does not carry the venue quote currency")
 
     financial = _financial_columns(conn)
     for table, column, declared in financial:

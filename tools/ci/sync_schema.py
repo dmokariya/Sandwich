@@ -19,6 +19,7 @@ SOURCE = ROOT / "docs" / "DATABASE_SCHEMA.md"
 TARGET_001 = ROOT / "db" / "migrations" / "001_schema.sql"
 TARGET_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 TARGET_003 = ROOT / "db" / "migrations" / "003_underlying_check.sql"
+TARGET_004 = ROOT / "db" / "migrations" / "004_engine_expansion.sql"
 
 HEADER_001 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 -- Source: docs/DATABASE_SCHEMA.md (single canonical DDL, T-DOC-07)
@@ -45,17 +46,30 @@ HEADER_003 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 -- Regenerate: python3 tools/ci/sync_schema.py
 -- Verify:     python3 tools/ci/sync_schema.py --check
 --
--- Owner amendment 1.3.0. Widens the four "underlying" CHECK constraints to
--- the Annex A register (BTC, ETH, SOL, XRP) by copy-and-rename. Every row is
--- preserved; indexes and triggers are recreated verbatim. app/db.py applies
--- this migration only when any of the four stored constraints is still the
--- narrow one, and the whole script runs in one transaction.
+-- Owner amendment 2.0.0. Widens the four "underlying" CHECK constraints to
+-- the Annex A register (BTC, ETH, SOL, XRP) and adds the SPOT instrument class
+-- plus the venue quote currency by copy-and-rename. Every row is preserved;
+-- indexes and triggers are recreated verbatim. app/db.py applies this migration
+-- only when any register table still lacks the amendment tokens, and the whole
+-- script runs in one transaction.
+
+"""
+
+HEADER_004 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
+-- Source: docs/DATABASE_SCHEMA.md §6.3 (engine expansion, T-DOC-07)
+-- Regenerate: python3 tools/ci/sync_schema.py
+-- Verify:     python3 tools/ci/sync_schema.py --check
+--
+-- Owner amendment 2.0.0. Additive tables for directional assessments, signal
+-- idempotency, the rejection funnel, automatic exits, funding, bucket events
+-- and the venue capability matrix. No existing object is altered.
 
 """
 
 EXPECTED_TABLES_001 = 8
 EXPECTED_TABLES_002 = 12
 EXPECTED_TABLES_003 = 4
+EXPECTED_TABLES_004 = 7
 
 
 def _section(text: str, start_marker: str, end_marker: str | None) -> str:
@@ -93,14 +107,21 @@ def extract_002() -> str:
 
 def extract_003() -> str:
     text = SOURCE.read_text(encoding="utf-8")
-    section = _section(text, "### 6.2 Universe widening", None)
+    section = _section(text, "### 6.2 Universe widening", "### 6.3 Engine expansion (migration 004)")
     return HEADER_003 + _extract(
         section, "§6.2 UNIVERSE WIDENING", EXPECTED_TABLES_003) + "\n"
 
 
+def extract_004() -> str:
+    text = SOURCE.read_text(encoding="utf-8")
+    section = _section(text, "### 6.3 Engine expansion (migration 004)", None)
+    return HEADER_004 + _extract(
+        section, "§6.3 ENGINE EXPANSION", EXPECTED_TABLES_004) + "\n"
+
+
 def main(argv) -> int:
     bodies = ((TARGET_001, extract_001()), (TARGET_002, extract_002()),
-              (TARGET_003, extract_003()))
+              (TARGET_003, extract_003()), (TARGET_004, extract_004()))
     if "--check" in argv:
         failed = False
         for target, body in bodies:

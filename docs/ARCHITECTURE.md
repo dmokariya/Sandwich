@@ -791,3 +791,86 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 
 No pending component may be implemented with an invented parameter. Resolve
 `OPEN_QUESTIONS.md` first.
+
+---
+
+## AMENDMENT 2.0.0 — ACTIVE ENGINE TOPOLOGY
+
+### 1. Lifecycle
+
+```text
+POWER_ON/AUTOTRADER_RUNNING
+  feed thread (public WS) ──► CandleRing per underlying
+                              ├─ regime (G1–G6, continuity ladder for G7)
+                              ├─ MarketView (trigger inputs)
+                              └─ DirectionalAssessment (six states + confidence)
+  sweeper (30s)
+    ├─ hydration retry (public REST, below 160 bars)
+    ├─ ticker refresh when stale (public REST)
+    ├─ feed reconnect if the socket died
+    ├─ closed-bar catch-up after a gap
+    ├─ funding accrual (00/08/16 UTC)
+    └─ automatic exits (independent of entries)
+  bar close ──► per-underlying pipeline
+                ├─ strategy eligibility for THAT underlying's regime
+                ├─ trigger OR documented assessment entry
+                ├─ option → perpetual → spot contract selection
+                ├─ Liquidity Gate L-1…L-8
+                ├─ fresh portfolio rebuild
+                ├─ Sentinel Gates 1–11
+                ├─ atomic paper fill
+                └─ fresh portfolio rebuild
+POWER_OFF
+  registry teardown: feed, sweeper; rings, tickers, books cleared
+```
+
+### 2. Independent underlyings
+
+`Orchestrator.symbols` is `BTCUSD, ETHUSD, SOLUSD, XRPUSD`. Each has its own
+ring, regime, view and assessment. A BTC bar dispatches only the BTC candidate
+set; the resolver receives `regime_by_underlying` and never applies BTC's
+regime to ETH, SOL or XRP. `market_views` and `assessments` are keyed by
+underlying, matching the resolver's lookup.
+
+### 3. Directional intelligence
+
+`app/domain/intelligence.py` is pure and deterministic. It emits a signed score
+(−100…+100), confidence (0…100), six-state classification and an observation
+list. `HIGH_VOLATILITY` requires ATR percentile ≥ 85, ATR/price ≥ 3%, or a
+bandwidth percentile ≥ 90 in a non-trending tape. A directional state takes
+precedence over high volatility when the score is decisive. The layer never
+orders.
+
+### 4. Instrument capability
+
+`app/domain/venue.py` builds the matrix from public `/v2/products`:
+options (BTC, ETH), perpetuals (BTC, ETH, SOL, XRP), spot (four crypto/INR
+pairs), and the cross-pair check (BTCETH / USDTINR). The matrix is persisted in
+`instrument_capabilities` and rendered in the UI. A listed product that is not
+in the register is reported `NOT_AUTHORISED`; a register product the venue does
+not list is `NOT_AVAILABLE`.
+
+### 5. Execution split
+
+- `app/engine/matcher.py`: option parents, bounded payoff, multi-leg atomic.
+- `app/engine/direct.py`: perpetual/spot parents, linear P&L, funding, margin,
+  cash/inventory.
+- `app/engine/position_manager.py`: stop/target/trail/time/expiry/risk-off.
+- `app/engine/scorecard.py`: one classifier for both paths.
+- `app/engine/funnel.py`: persisted stage/reason counters keyed by IST day.
+
+### 6. Idempotency
+
+The signal event and the trade are separate identities. `signal_key` is unique;
+`trade_id` is derived from it. A repeated evaluation is rejected; a later bar is
+a new event. The matcher/direct transaction writes the signal row, order,
+position, trade risk and (at close) the score and exit event atomically.
+
+### 7. Dashboard truth
+
+The dashboard shows only persisted state: candles evaluated, bullish/bearish
+assessments, signals, candidates, contract/liquidity/Sentinel/duplicate
+rejections, entries, closed positions, W/L/S and promotion/demotion counts, plus
+the per-underlying assessment and the capability matrix. There is no client-side
+polling loop; the SSE stream is the only live channel and it closes in
+`POWER_OFF`.

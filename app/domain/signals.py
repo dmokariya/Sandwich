@@ -67,6 +67,12 @@ class MarketView:
     swing_low_micro_usdt: int
     nearest_expiry_hours: Optional[int] = None
     pivots: Optional[Dict[str, Decimal]] = None
+    # Added by amendment 2.0.0. Defaults keep fixtures and callers that build
+    # a view by hand valid; ``build_view`` always populates them.
+    rsi_prev: Optional[Decimal] = None
+    ema200: Optional[Decimal] = None
+    close_prev_micro_usdt: int = 0
+    candle_open_at: str = ""
 
     def pct_from_vwap(self) -> Optional[Decimal]:
         if not self.vwap_micro_usdt:
@@ -300,6 +306,7 @@ def build_view(bars: Sequence[regimes.Bar], regime_id: Optional[str] = None,
         volumes = [bar.volume for bar in rolling]
         ema9 = ema(closes, 9)
         ema50 = ema(closes, 50)
+        ema200 = ema(closes, 200)
         sma20 = sma(closes, 20)
         atr_series = atr(highs, lows, closes, 14)
         rsi_series = rsi(closes, 14)
@@ -355,6 +362,11 @@ def build_view(bars: Sequence[regimes.Bar], regime_id: Optional[str] = None,
             swing_high_micro_usdt=int(max(bar.high for bar in swing)),
             swing_low_micro_usdt=int(min(bar.low for bar in swing)),
             nearest_expiry_hours=nearest_expiry_hours,
+            rsi_prev=rsi_series[-2] if len(rsi_series) > 1 else None,
+            ema200=ema200[-1] if ema200 and ema200[-1] is not None else None,
+            close_prev_micro_usdt=int(rolling[-2].close)
+            if len(rolling) > 1 else int(features.close),
+            candle_open_at=rolling[-1].candle_open_at,
         )
     except (InvalidOperation, ValueError, TypeError, ZeroDivisionError):
         return None

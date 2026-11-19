@@ -87,7 +87,7 @@ class FakeTransport:
 class GuardTests(unittest.TestCase):
     def test_public_rest_paths_are_allowed(self):
         for path in ("/v2/products", "/v2/tickers", "/v2/chart/history",
-                     "/v2/orderbook/BTCUSD"):
+                     "/v2/orderbook/BTCUSD", "/v2/tickers/BTCUSD"):
             self.assertEqual(dc.assert_public_path(path), path)
 
     def test_private_rest_path_is_rejected_before_transport(self):
@@ -201,12 +201,14 @@ class ClientTests(unittest.TestCase):
             "/v2/products": product_payload(),
             "/v2/tickers": ticker_payload(),
             "/v2/orderbook/BTCUSD": book_payload(),
+            "/v2/tickers/BTCUSD": ticker_payload(),
             "/v2/chart/history": candle_payload(),
         })
         client = dc.DeltaPublicClient(transport=transport)
         self.assertEqual(len(client.fetch_products()), 1)
         self.assertEqual(len(client.fetch_tickers()), 1)
         self.assertEqual(client.fetch_orderbook("BTCUSD").symbol, "BTCUSD")
+        self.assertEqual(client.fetch_ticker("BTCUSD").symbol, "BTCUSD")
         self.assertEqual(len(client.fetch_candles("BTCUSD", 1, 2)), 1)
         self.assertTrue(all(call.startswith(dc.BASE_URL) for call in transport.calls))
 

@@ -47,12 +47,13 @@ class RegisterTests(unittest.TestCase):
 
     def test_schema_document_owns_the_register(self) -> None:
         text = (ROOT / "DATABASE_SCHEMA.md").read_text(encoding="utf-8")
-        # Three live tables carry the NOT NULL form (instruments, candles,
-        # orders); positions carries the nullable form. The 003 block repeats
-        # the same trio, so the document total is six.
+        # Nine NOT NULL forms: 001 (3), the 003 rebuild (3) and the 004
+        # expansion tables (signal_events, market_assessments,
+        # instrument_capabilities). Positions carries the nullable form in
+        # both 001 and 003.
         self.assertEqual(
             text.count(
-                "CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP'))"), 6)
+                "CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP'))"), 9)
         self.assertEqual(
             text.count(
                 "underlying IS NULL OR underlying IN "

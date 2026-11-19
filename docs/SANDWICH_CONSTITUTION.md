@@ -1,9 +1,9 @@
 # SANDWICH — CONSTITUTION
 
 **Document ID:** `DOC-SW-CONST-001`  
-**Version:** `1.3.0-LOCKED`
-**Status:** `PERMANENT — UNIVERSE AND LIQUIDITY GATE`
-**Phase:** `0.4.0-INIT — VERIFIED-CHAIN UNIVERSE`
+**Version:** `2.0.0-LOCKED`
+**Status:** `PERMANENT — ACTIVE ENGINE, INSTRUMENT CLASSES AND CAPACITY`
+**Phase:** `1.0.0-ACTIVE — DIRECTIONAL INTELLIGENCE AND AUTOMATIC EXITS`
 
 This document is the supreme law of Sandwich. It is permanent and inviolable.
 No developer, sub-agent, configuration flag or future module may override,
@@ -101,12 +101,14 @@ owner has pinned that underlying in Annex A. At ratification Annex A contains
 `BTC` and `ETH`; `XAUT` is deferred and not authorised. A listed chain that is
 absent from Annex A is not tradable.
 
-**(2) Perpetual role.** A perpetual future may be used only as reference
-pricing or as a hedge leg of an option parent from Annex A, sized to reduce net
-delta toward zero. A perpetual may not be the sole instrument of a parent
-trade, carry a directional thesis, or form a standalone carry or basis book.
-Funding paid or received on a permitted hedge leg accrues to the parent trade's
-net realised P&L and to no separate ledger account.
+**(2) Perpetual role.** A perpetual future may be used as reference pricing, as
+a hedge leg, or as the sole instrument of a directional parent when the
+strategy's execution classes include `PERP`. A directional perpetual parent must
+carry an explicit stop, a target and a maximum holding duration; its `R_plan` is
+the stop loss and its `R_contract` is the full notional (a conservative bound,
+not a claim that the contractual loss is capped). Long and short positions are
+permitted. Funding paid or received accrues to the parent trade's net realised
+P&L and to no separate ledger account. A perpetual is never treated as spot.
 
 **(3) Settlement.** Options are European and cash-settled at the venue's
 published expiry for that instrument. Settlement is read from `expiry_at`; no
@@ -134,6 +136,21 @@ underlying or contract class. A boot that finds Annex A inconsistent with the
 code's accepted underlyings, or with the database's `underlying` constraints,
 fails closed.
 
+
+**4.8 Directional market intelligence.** Every completed five-minute bar
+produces one structured assessment per instrument: `BULLISH`, `BEARISH`,
+`NEUTRAL`, `RANGE`, `HIGH_VOLATILITY` or `INSUFFICIENT_DATA`, a 0–100
+confidence score and the signed observations that produced it. An assessment is
+never an order. A candidate still requires a strategy entry condition (a frozen
+trigger or a documented assessment-derived entry), a structurally valid
+contract, the Liquidity Gate, all Sentinel gates and a successful paper fill.
+No BUY-on-green-candle or SELL-on-red-candle rule exists.
+
+**4.9 Instrument classes.** The engine recognises `OPTION`, `PERP` and `SPOT`.
+Each class has its own execution, accounting and settlement path. Spot is
+cash-and-inventory accounted; perpetuals are margin-and-funding accounted;
+options retain bounded payoff accounting. A class that is not authorised in
+Annex A fails closed even when the venue lists it.
 ---
 
 ## ARTICLE V — THE SIX CANONICAL REGIMES AND 120 BUCKETS
@@ -205,8 +222,10 @@ statistical metric may override a constitutional rule or a Layer 4 veto.
 
 ## ARTICLE VII — 50-TRADE DAILY HUNTING TARGET
 
-**7.1** The operational search target is **up to 50 paper trades per synthetic
-epoch** across all 20 strategies.
+**7.1** The operational search target is **up to 50 legitimate paper-trade
+entries per Asia/Kolkata calendar day** across all authorised underlyings and
+all 20 strategies. IST is a fixed +05:30 boundary; the counter resets at 00:00
+IST, not 00:00 UTC. The target is an operational objective, never a quota.
 
 **7.2** This is a hunting ceiling, strictly subordinate to Layer 4 risk limits.
 
@@ -229,8 +248,12 @@ fails, returns NaN or is indeterminate, Layer 4 defaults to `FAIL-CLOSED`.
 
 **8.4** Every verdict is append-only and recorded before dependent execution.
 
-**8.5** The seven gates and their thresholds are frozen in
-`RISK_MANAGEMENT.md`.
+**8.5** The eleven gates and their thresholds are frozen in
+`RISK_MANAGEMENT.md`: daily loss, drawdown, margin, net delta, portfolio and
+per-strategy concurrency, tail risk, net vega, per-underlying concurrency,
+directional concentration, single-underlying exposure and available cash. The
+portfolio snapshot is rebuilt after every fill; a stale or missing snapshot is
+a veto.
 
 ---
 
@@ -427,3 +450,81 @@ order-routing path, no historical store and no strategy. It does not change the
 or the fail-closed Sentinel.
 
 `1.3.0-LOCKED` is absolute until the next owner amendment.
+
+**Amendment 2.0.0 (2026-11-20).** The owner authorises an active paper-trading
+engine. This amendment is the constitutional basis for the code in
+`app/domain/intelligence.py`, `app/domain/venue.py`, `app/engine/direct.py`,
+`app/engine/position_manager.py`, `app/engine/funnel.py` and the expansions to
+`app/engine/pipeline.py` and `app/orchestrator.py`. It supersedes only the
+clauses named below; everything else in `1.3.0-LOCKED` remains in force.
+
+1. **Directional market intelligence (Article IV §4.8).** A shared layer
+   computes EMA 9/20/50/200, slopes and crossovers, VWAP distance, RSI, ADX/DI,
+   MACD, ATR and volatility expansion, Bollinger Bands and bandwidth, candle
+   anatomy, swing structure, support/resistance, breakout/breakdown, volume
+   expansion and 15m/1h agreement for every closed five-minute bar. It emits the
+   six states and a confidence score. It may supply a documented alternative
+   entry condition, but it never sizes, approves, or submits a trade.
+2. **Instrument classes (Article IV §4.9).** `OPTION`, `PERP` and `SPOT` are
+   authorised subject to Annex A and the Liquidity Gate. Perpetuals may carry a
+   standalone directional thesis with an explicit stop, target and holding cap;
+   spot is long-inventory only in paper. XAUT and all other listed classes stay
+   outside the register until a further amendment.
+3. **Spot trading.** Spot is implemented with its own cash, inventory, quantity,
+   fee and settlement accounting. The venue lists crypto/INR spot only. A live
+   INR quote is converted at the statutory USDT/INR reference rate and the
+   conversion is recorded; until that conversion is wired into a live routing
+   decision the candidate fails closed. No synthetic fill or symbol is created.
+4. **Perpetual trading.** Perpetuals are margin instruments: initial margin,
+   maintenance margin, mark/index price, funding at 00:00/08:00/16:00 UTC,
+   long and short positions and liquidation-distance metadata are explicit.
+   Funding is accrued once per cycle and settled once at close. A perpetual is
+   never accounted as spot.
+5. **Fifty entries per IST day (Article VII §7.1).** The target is 50 legitimate
+   entries per Asia/Kolkata calendar day across all authorised underlyings. It
+   is an operational objective: if fewer valid opportunities exist, the engine
+   reports the actual number and the rejection reasons. No gate is weakened and
+   no trade is manufactured to reach it.
+6. **Capacity (Article VIII §8.5).** The hard-coded eight-position bottleneck is
+   replaced by a configurable capacity of 20 parents, with per-strategy 4 and
+   per-underlying 8, and by portfolio-risk gates for delta, vega, margin, tail
+   risk, directional concentration, single-underlying exposure and available
+   cash. The increase is supported by `RISK_MANAGEMENT.md` §2C: at 10,000 USDT
+   equity, 20 option parents whose bounded loss is ≤1% each consume ≤20% of the
+   tail-risk budget, below the frozen 35% cap; linear parents use the full
+   notional as a conservative bound. Capacity is not permission: every gate
+   still applies, and the Sentinel may veto all 50.
+7. **Automatic exit management (Article IX).** Every open parent is monitored on
+   each lifecycle sweep independently of new-candle scanning. Stop-loss, profit
+   target, trailing stop where authorised, family holding cap, expiry proximity,
+   expiry settlement and forced risk-off exits are executable code. A position
+   cannot remain open because the entry scanner stopped or the regime changed.
+8. **Promotion/demotion lifecycle (Article VI).** The +10/−5 arithmetic is
+   unchanged. Each tenth win or loss also writes an append-only `bucket_events`
+   row (`PROMOTION` or `DEMOTION`) so the lifecycle is visible and auditable.
+   Promotions and demotions never change lot size, risk limits, strategy
+   eligibility or dispatch order, and negative experience never culls a
+   strategy. `score_events.trade_id` remains unique, so a trade cannot be scored
+   twice.
+9. **Idempotency.** Every entry carries a unique `trade_id` and a separate
+   `signal_key` for the original signal event. The signal key is unique in
+   `signal_events`; the next closed bar is a new event. Duplicate signal keys
+   are rejected without permanently blocking future legitimate opportunities.
+10. **Rejection visibility.** Every stage writes a counter or an append-only
+    event: candles evaluated, bullish/bearish assessments, signals, candidates,
+    contract/liquidity/Sentinel/duplicate rejections, entries, exits, wins,
+    losses, scratches, promotions and demotions. The dashboard reads these
+    persisted counters; rejected candidates are never hidden.
+
+**Rationale.** A live audit found that the engine never dispatched ETH, SOL or
+XRP, keyed market views by venue symbol while the resolver looked them up by
+underlying, reused a single trade id per expiry, counted the day in UTC, and had
+no executable stop or target. Those were implementation defects, not risk
+controls. The amendment fixes the defects while preserving paper-only
+execution, the 20×6 accounting space, the R-multiple classifier, the Sentinel's
+absolute veto and the fail-closed posture.
+
+**Non-effect.** This amendment adds no private endpoint, credential, live
+order-routing path, historical store or additional strategy. The 20-strategy and
+120-bucket counts are unchanged. No statistical metric may override the
+Sentinel. `2.0.0-LOCKED` is absolute until the next owner amendment.

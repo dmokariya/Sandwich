@@ -18,12 +18,12 @@ import sys
 from app import db, integrity, state, web
 from app.adapters.delta_client import DeltaPublicClient
 from app.config import ConfigError, Settings, load_settings
-from app.domain import sentinel
+from app.domain import sentinel, universe
 from app.engine import bootstrap, matcher
 from app.orchestrator import Orchestrator
 
-MARKET_SYMBOLS = ("BTCUSD", "ETHUSD")
-PRIMARY_SYMBOL = "BTCUSD"
+MARKET_SYMBOLS = tuple(universe.PERPETUAL_SYMBOLS.values())
+PRIMARY_SYMBOL = universe.PERPETUAL_SYMBOLS["BTC"]
 
 
 def start_autotrader(conn: sqlite3.Connection) -> state.Power:

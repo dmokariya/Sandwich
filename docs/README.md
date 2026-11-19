@@ -89,3 +89,19 @@ project uses one checksummed zip per run in
 `~/Dashboard/TradingBackups/Sandwich/`, never loose files and never `.env`.
 See `BACKUP.md` for the exact command and `BACKUP_AND_RECOVERY.md` for the full
 restore procedure.
+
+---
+
+## Active engine (amendment 2.0.0)
+
+Sandwich now evaluates `BTCUSD`, `ETHUSD`, `SOLUSD` and `XRPUSD` independently,
+publishes a directional assessment for every closed five-minute bar, selects an
+option, perpetual or spot paper expression, and manages every open position with
+executable stop/target/trail/time/expiry exits. Capacity is 20 concurrent
+parents, bounded by the eleven Sentinel gates and a 50-entry IST-day objective.
+See `INSTRUMENT_UNIVERSE.md`, `DATA_INTEGRITY.md`, `RISK_MANAGEMENT.md` §2C–2D
+and `EXECUTION_SPECIFICATION.md`.
+
+Read-only dashboard endpoints: `/api/dashboard`, `/api/intelligence`,
+`/api/telemetry/status`. Control remains `POST /api/power/state` (loopback,
+`source=POWERSTATION`) and `POST /api/state` (loopback same-origin).

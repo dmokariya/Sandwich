@@ -23,8 +23,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from app import db, state
 from app.config import Settings
-from app.domain import sentinel, strategies
-from app.engine import bootstrap, horology, pipeline, scorecard
+from app.domain import intelligence, sentinel, strategies
+from app.engine import bootstrap, funnel, horology, pipeline, scorecard
 
 MAX_BODY_BYTES = 4096
 POWERSTATION_TARGETS = frozenset({"POWER_ON", "POWER_OFF"})
@@ -320,7 +320,7 @@ class Context:
                 "status": "OFFLINE", "pulse": 0, "latency_ms": None, "io": 0,
             },
             "ring": {
-                "btc_bars": 0, "eth_bars": 0,
+                "btc_bars": 0, "eth_bars": 0, "sol_bars": 0, "xrp_bars": 0,
                 "capacity": 2016, "warmup": "PENDING",
             },
             "scan": {
@@ -339,10 +339,14 @@ class Context:
                 "open_positions_limit": caps.max_positions,
                 "daily_trades": daily,
                 "daily_limit": pipeline.DAILY_CEILING,
+                "daily_day": funnel.ist_day(now),
+                "daily_timezone": "Asia/Kolkata",
                 "net_vega_micro_usdt": None,
                 "net_vega_text": None,
                 "vega_cap_text": _cap_text(caps.vega_cap_micro_usdt),
             },
+            "funnel": funnel.snapshot(self.conn, now),
+            "capabilities": {},
             "events": [],
         }
 
@@ -406,6 +410,8 @@ class Context:
                 "reference": row[0], "trade_id": row[1],
                 "instrument_symbol": row[2], "underlying": row[3],
                 "option_type": row[4], "status": row[5],
+                "instrument_class": ("OPTION" if row[4] in ("CALL", "PUT")
+                                     else row[4]),
                 "quantity": row[6], "entry_price_micro_usdt": row[7],
                 "strategy_id": metadata.get("strategy_id", ""),
                 "regime_id": metadata.get("regime_id", ""),
@@ -585,6 +591,52 @@ class Context:
             return {"status": "NO_LIVE_FEED", "expiry_at": None,
                     "strikes": []}
 
+    def intelligence(self) -> Dict[str, object]:
+        """Directional assessments, capability matrix and the live funnel."""
+        with self.lock:
+            return self._intelligence_unlocked()
+
+    def _intelligence_unlocked(self) -> Dict[str, object]:
+        assessments = [
+            {
+                "instrument_symbol": row[0], "underlying": row[1],
+                "candle_open_at": row[2], "state": row[3],
+                "confidence": row[4], "score": row[5],
+                "observations": json.loads(row[6] or "[]"),
+                "indicators": json.loads(row[7] or "{}"),
+                "higher_timeframe": json.loads(row[8] or "{}"),
+                "bars": row[9],
+            }
+            for row in self.conn.execute(
+                "SELECT instrument_symbol, underlying, candle_open_at, state,"
+                " confidence, score, observations_json, indicators_json,"
+                " higher_timeframe_json, bars FROM market_assessments"
+                " ORDER BY candle_open_at DESC LIMIT 24")]
+        capabilities = []
+        try:
+            capabilities = [
+                {
+                    "instrument_class": row[0], "underlying": row[1],
+                    "quote_currency": row[2], "status": row[3],
+                    "symbols": row[4], "captured_at": row[5],
+                }
+                for row in self.conn.execute(
+                    "SELECT instrument_class, underlying, quote_currency,"
+                    " CASE WHEN SUM(status = 'IMPLEMENTED') > 0"
+                    "      THEN 'IMPLEMENTED' ELSE MAX(status) END,"
+                    " COUNT(*), MAX(captured_at)"
+                    " FROM instrument_capabilities"
+                    " GROUP BY instrument_class, underlying, quote_currency"
+                    " ORDER BY instrument_class, underlying")]
+        except Exception:
+            capabilities = []
+        return {
+            "assessments": assessments,
+            "capabilities": capabilities,
+            "funnel": funnel.snapshot(self.conn),
+            "states": list(intelligence.STATES),
+        }
+
     def dashboard(self) -> Dict[str, object]:
         """One coherent payload for SSE pushes and first paint."""
         with self.lock:
@@ -598,6 +650,7 @@ class Context:
                 "risk": self._risk_unlocked(),
                 "ledger": self._ledger_unlocked(),
                 "finance": self._finance_unlocked(),
+                "intelligence": self._intelligence_unlocked(),
             }
 
     def publish(self, payload: Dict[str, object]) -> None:
@@ -755,6 +808,9 @@ def _handler_for(ctx: Context, index_html: bytes):
                 return
             if path == "/api/finance":
                 self._json(HTTPStatus.OK, ctx.finance())
+                return
+            if path == "/api/intelligence":
+                self._json(HTTPStatus.OK, ctx.intelligence())
                 return
             if path in ("/", "/index.html"):
                 self.send_response(HTTPStatus.OK)

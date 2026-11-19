@@ -155,3 +155,76 @@ minutes)`. An expired option may never remain `OPEN`.
 - A negative score is legal and never culls, disables or retires a strategy.
 - No strategy may be added, removed or replaced at runtime without an owner
   amendment.
+
+---
+
+## AMENDMENT 2.0.0 — EXECUTABLE PROFILES FOR ALL TWENTY STRATEGIES
+
+Each strategy now declares three things the engine consumes:
+
+1. **execution classes** — the preference order. `OPTION` is always first;
+   `PERP` and `SPOT` are fallbacks only where the documented thesis is a
+   directional long premium. Credit, condor, butterfly and calendar theses
+   remain option-only because a linear instrument cannot reproduce their payoff.
+2. **exit policy** — stop and target as exact fractions of `R_contract`, with an
+   optional trailing arm/distance. These are executable, not prose.
+3. **assessment entry** — the observation set that, together with a compatible
+   assessment state and a minimum confidence, can supply a documented
+   alternative entry. A trigger-only strategy has an empty set.
+
+| ID | Classes | Stop | Target | Trail | Assessment entry |
+|---|---|---|---|---|---|
+| STRAT-01 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BULLISH 60, ema_stack + mtf |
+| STRAT-02 | OPTION, PERP, SPOT | 0.20 | 0.40 | arm 0.25 / 0.12 | BEARISH 60, ema_stack + mtf |
+| STRAT-03 | OPTION | 0.40 | 0.50 | — | BULLISH 55, ema_short + macd |
+| STRAT-04 | OPTION | 0.40 | 0.50 | — | BEARISH 55, ema_short + macd |
+| STRAT-05 | OPTION | 0.833 | 0.233 | — | range/neutral filter |
+| STRAT-06 | OPTION | 0.833 | 0.233 | — | range/neutral filter |
+| STRAT-07 | OPTION | 0.176 | 0.106 | — | RANGE filter |
+| STRAT-08 | OPTION | 0.60 | 0.60 | — | RANGE filter |
+| STRAT-09 | OPTION | 0.18 | 0.30 | — | HIGH_VOLATILITY filter |
+| STRAT-10 | OPTION | 0.25 | 0.40 | — | HIGH_VOLATILITY filter |
+| STRAT-11 | OPTION | 1.00 | 0.50 | — | RANGE filter |
+| STRAT-12 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BULLISH 50, vwap + ema_short |
+| STRAT-13 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BEARISH 50, vwap + ema_short |
+| STRAT-14 | OPTION | 0.20 | 0.25 | — | RANGE filter |
+| STRAT-15 | OPTION, PERP | 0.25 | 0.50 | — | directional 55, breakout |
+| STRAT-16 | OPTION | 0.35 | 0.45 | — | HIGH_VOLATILITY filter |
+| STRAT-17 | OPTION | 0.50 | 0.60 | — | BEARISH 55, breakdown + volume |
+| STRAT-18 | OPTION | 0.50 | 0.60 | — | BULLISH 55, breakout + volume |
+| STRAT-19 | OPTION | 0.30 | 0.35 | — | range/high-vol filter |
+| STRAT-20 | OPTION, PERP | 0.12 | 0.15 | — | directional 50, volume |
+
+### Entry correctness
+
+- **STRAT-05/06** previously required a lower-band close *and* RSI ≥ 45
+  (bull put) or an upper-band close *and* RSI ≤ 55 (bear call). Those
+  conditions contradict the band event itself. They now require the band touch
+  plus a non-collapsing RSI band (30–55 / 45–70) with a two-point tolerance
+  against the prior RSI. The documented bounce/back-test is honoured without
+  demanding an impossible simultaneous reading.
+- **STRAT-08** does not implement max-OI strike detection; it selects ATM and
+  documents the approximation. **STRAT-14** does not enforce DTE windows beyond
+  the venue's listed near/far expiries; the resolver uses the two nearest live
+  expiries and the settlement buffer.
+- **STRAT-15** remains a genuine 0DTE rule (nearest expiry ≤ 24h). It is not
+  relaxed to manufacture frequency.
+- Every strategy is validated by `tests/unit/test_every_strategy.py`, which
+  builds a real candidate for all 20 against a deterministic captured-shape
+  chain. Appearing in the registry is not the test.
+
+### Duplicate prevention
+
+`signal_key = strategy:underlying:closed_bar:direction` is unique in
+`signal_events`. The parent `trade_id` is
+`STRAT-xx-UNDERLYING-barhash-digest`. Re-evaluating the same bar cannot open a
+second entry; the next bar is a new legitimate event and gets a new trade id.
+Two different strategies on the same bar are distinct signal keys.
+
+### Instrument compatibility
+
+Options require a live chain and the full Liquidity Gate. Perpetuals require
+turnover ≥ 5M USDT, OI ≥ 1M USDT, a two-sided spread ≤ 5 bps, a present
+top-of-book size and |funding| ≤ 0.05% per cycle. Spot requires a two-sided
+quote, a spread ≤ 5 bps, turnover ≥ 5M USDT and a present top-of-book size; it
+has no OI or expiry. A missing measurement fails closed.
