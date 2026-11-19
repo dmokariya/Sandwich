@@ -1,9 +1,9 @@
 # SANDWICH — DATABASE SCHEMA
 
 **Document ID:** `DOC-SW-DB-001`  
-**Version:** `2.0.0-DRAFT`  
-**Status:** `OWNER BASELINE — CRYPTO PIVOT`  
-**Phase:** `0.2.0-INIT`
+**Version:** `2.1.0-LOCKED`  
+**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
+**Phase:** `0.3.0-INIT`
 
 This document owns the canonical DDL. `db/migrations/001_schema.sql` is generated
 from the block below by `tools/ci/sync_schema.py`; a hand edit to the migration is
@@ -238,19 +238,83 @@ BEGIN SELECT RAISE(ABORT, 'ledger_entries is append-only'); END;
 
 ---
 
-## 5. MIGRATION
+## 5. MIGRATION FREEZE
+
+The DDL block above is the current canonical physical schema. Its generated
+migration is frozen and must remain byte-identical:
 
 ```bash
-make schema   # regenerate db/migrations/001_schema.sql from this document
-make verify   # fail if the migration is stale
+make verify   # checks migration sync; do not regenerate during the freeze
 ```
+
+The `0.3.0-INIT` paperwork freeze intentionally does **not** generate a new
+migration. The Phase 2 contracts below are normative for the reviewed migration
+that follows owner sign-off.
 
 ---
 
-## 6. TARGET POST-PHASE LEDGER CONTRACT (LOGICAL)
+## 6. PHASE 2 LEDGER CONTRACT (FROZEN, NOT YET PHYSICAL)
 
-`ARCHITECTURE.md` §6 defines the target `trades`, `bucket_scores`, `audit_log`,
-`orders`, `score_events`, `risk_events` and `market_regime_history` contracts.
-The physical schema above is the current canonical DDL; a reviewed replacement
-migration will add the remaining target tables. No second DDL document,
-hand-written migration or parallel ledger may be introduced.
+These tables are required by `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md` and the
+Constitution. They are documented as contracts only; no migration is generated
+in this phase.
+
+### 6.1 `strategies` — exactly 20 rows
+
+Columns: `strategy_id` (`STRAT-01`…`STRAT-20`), `name`, `family`
+(`SCALP`, `MOMENTUM`, `DIRECTIONAL_SPREAD`, `RANGE_THETA`, `VOL_EVENT`,
+`CALENDAR`), `payoff_signature`, `is_active`, `version`.
+Primary key: `strategy_id`. `payoff_signature` must be unique.
+
+### 6.2 `strategy_regime_matrix` — exactly 120 rows
+
+Columns: `strategy_id`, `regime_id`, `wins_counter` (0…9),
+`losses_counter` (0…9), `experience_score` (unbounded integer),
+`total_promotions`, `total_demotions`, `updated_at`.
+Primary key: `(strategy_id, regime_id)`. There are no cross-bucket writes.
+
+### 6.3 `score_events` — append-only
+
+Columns: `id`, `trade_id` (UNIQUE), `strategy_id`, `regime_id`,
+`outcome` (`WIN`/`LOSS`/`SCRATCH`), `score_delta` (`+10`/`−5`/`0`),
+`net_pnl_atomic`, `r_multiple_x10000`, `created_at`.
+`UPDATE` and `DELETE` are rejected. One row per terminal parent trade.
+
+### 6.4 `trades` — parent lifecycle
+
+Columns: `trade_id`, `strategy_id`, `regime_id`, `instrument_symbol`,
+`underlying`, `settlement_currency`, `lots` (baseline 1), `status`,
+`entry_at`, `exit_at`, `gross_pnl_atomic`, `exchange_fee_atomic`,
+`gst_atomic`, `tds_atomic`, `funding_atomic`, `net_pnl_atomic`,
+`r_plan_atomic`, `r_contract_atomic`, `cost_model_version`.
+`CLOSED` requires `exit_at`. Entry risk fields are immutable.
+`0 < r_plan_atomic ≤ r_contract_atomic`.
+
+### 6.5 `market_candles` — seven-day horizon
+
+Columns: `instrument_symbol`, `candle_open_at`, `open`, `high`, `low`,
+`close`, `volume`, `bar_seconds`, `ingested_at`.
+Unique `(instrument_symbol, candle_open_at)`.
+
+A before-insert horizon trigger rejects `candle_open_at` older than
+`now − 7 days`; an epoch purge deletes expired rows. No table, index or query
+path may return a bar older than 2,016 five-minute bars.
+
+### 6.6 `orders` and `risk_events`
+
+- `orders`: paper-only leg lifecycle, parent link, side, quantity, fill price,
+  status, `cost_model_version`.
+- `risk_events`: append-only `gate_id`, candidate, verdict, reason, metrics,
+  timestamp. No update/delete.
+
+### 6.7 `market_regime_history`
+
+Columns: `instrument_symbol`, `candle_open_at`, `status`, `regime_id`,
+`matched_rule`, `bars_5m`, `feed_latency_ms`, `indicators_json`,
+`previous_regime_id`, `transition_flag`, `evaluated_at`.
+Unique `(instrument_symbol, candle_open_at)`.
+
+### 6.8 Migration rule
+
+No second DDL source and no hand-written migration. The reviewed Phase 2
+migration must be generated from this document only after owner sign-off.

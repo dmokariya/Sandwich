@@ -29,6 +29,10 @@ These rules apply to every agent working in this repository.
   `POWER_OFF` must remain zero-CPU idle with zero open sockets.
 - Money is integer atomic units: `*_paise` (INR), `*_micro_usdt` (USDT),
   `*_satoshi` (BTC base quantity). Floating-point money is prohibited.
+- Sizing is locked at one baseline contract per parent trade. Layer 3
+  diagnostics cannot change size.
+- The daily hunting ceiling is 50 paper trades; it is never a quota and never
+  overrides Layer 4.
 
 ## 3. STATE MACHINE
 
@@ -46,8 +50,12 @@ These rules apply to every agent working in this repository.
   amendment, then run `make pin` and commit the manifest change.
 - Root specifications and `docs/` mirrors must be byte-identical. After editing
   a root `.md`, run `make docs`.
-- The database DDL lives only in `DATABASE_SCHEMA.md`. After editing it, run
-  `make schema`. Never hand-edit `db/migrations/001_schema.sql`.
+- The math is frozen in `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md` and
+  `MARKET_REGIMES.md`; do not restate or override it in code.
+- The database DDL lives only in `DATABASE_SCHEMA.md`. During the `0.3.0-INIT`
+  freeze, do not regenerate the migration; the Phase 2 ledger contract is
+  documented but intentionally not physical. Never hand-edit
+  `db/migrations/001_schema.sql`.
 - Run `make verify` before claiming work is complete.
 
 ## 5. SECRETS AND DATA

@@ -12,7 +12,7 @@ ingestion, execution and scoring remain Phase 2 work.
 - **Venue:** Delta Exchange India, public read-only REST/WebSocket data
 - **Database:** SQLite, WAL mode, `synchronous = FULL`, paise/micro-USDT/satoshi integers
 - **Backups:** `~/Dashboard/TradingBackups/Sandwich/`
-- **Mode:** `SCAFFOLD_ONLY`
+- **Mode:** `PAPER_ONLY` / documentation freeze `0.3.0-INIT`
 
 ---
 
@@ -56,11 +56,13 @@ make backup
 
 ## DOCUMENTATION
 
-Start with `PROJECT_OVERVIEW.md`, then `SANDWICH_CONSTITUTION.md`,
-`ARCHITECTURE.md`, `DECISIONS.md` and `OPEN_QUESTIONS.md`. Operational detail
-lives in `DEVELOPMENT_GUIDE.md`, `DATABASE_SCHEMA.md`,
-`BACKUP_AND_RECOVERY.md` and `BACKUP.md`. Every root specification is mirrored
-byte-identically under `docs/`; `make verify` fails on drift.
+Start with `SANDWICH_CONSTITUTION.md` (`1.0.0-LOCKED`), then
+`PROJECT_OVERVIEW.md`, `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md`,
+`MARKET_REGIMES.md`, `ARCHITECTURE.md`, `DECISIONS.md` and
+`OPEN_QUESTIONS.md`. Operational detail lives in `DEVELOPMENT_GUIDE.md`,
+`DATABASE_SCHEMA.md`, `BACKUP_AND_RECOVERY.md` and `BACKUP.md`. Every root
+specification is mirrored byte-identically under `docs/`; `make verify` fails on
+drift.
 
 ---
 

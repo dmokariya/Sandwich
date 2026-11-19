@@ -1,318 +1,268 @@
 # SANDWICH — CONSTITUTION
 
 **Document ID:** `DOC-SW-CONST-001`  
-**Version:** `2.0.0-DRAFT`  
-**Status:** `OWNER BASELINE — CRYPTO PIVOT, PENDING RATIFICATION`  
-**Phase:** `0.2.0-INIT — DELTA INDIA CRYPTO DERIVATIVES`
+**Version:** `1.0.0-LOCKED`  
+**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
+**Phase:** `0.3.0-INIT — MATHEMATICAL & ARCHITECTURAL FREEZE`
 
-This document is the supreme law of Sandwich. On ratification it is frozen and
-hash-pinned in `protected.manifest.json`. Any code, strategy, schedule or
-calculation that contradicts it is an architectural regression.
-
----
-
-## PREAMBLE
-
-Sandwich is a deterministic, local paper-execution engine for crypto derivatives
-on **Delta Exchange India**. It consumes read-only public market data, evaluates
-a fixed matrix of twenty strategies across six regimes, and simulates execution
-with integer accounting. It cannot send a live order, deposit, withdraw, or use a
-private trading key.
-
-The domain is exclusively crypto derivatives: **BTC and ETH options** and
-**perpetual futures** used only for reference pricing or synthetic delta hedging.
+This document is the supreme law of Sandwich. It is permanent and inviolable.
+No developer, sub-agent, configuration flag or future module may override,
+weaken or bypass it. A change requires an explicit owner amendment, updated
+mirrors, a new hash pin and a recorded rationale.
 
 ---
 
-## LAW 1 — PUBLIC-DATA ISOLATION
+## ARTICLE I — PAPER SIMULATION ISOLATION
 
-**1.1** Sandwich is a simulated paper environment only.
+**1.1** Sandwich is a simulated paper-trading engine only.
 
-**1.2** The only permitted network surfaces are public, read-only Delta Exchange
-India endpoints:
+**1.2** Zero live order-routing paths, real wallet balances or live exchange
+execution credentials may exist in the codebase.
+
+**1.3** Only public, read-only Delta Exchange India market data may be bound:
 
 ```text
 REST       https://api.india.delta.exchange
 WebSocket  wss://socket.india.delta.exchange
 ```
 
-**1.3** Permitted data: L2 order book, public trades, mark price, index price,
-open interest, funding rates, instrument specifications and public candles.
+**1.4** Private execution, order submission, modification, cancellation,
+deposit, withdrawal or transfer APIs are prohibited. API keys or secrets with
+trading or transfer privileges are prohibited.
 
-**1.4** The following are hard-blocked:
-
-- any private execution endpoint;
-- any order placement, modification or cancellation endpoint;
-- deposit or withdrawal APIs;
-- API keys, secrets or signing material with trading, transfer or withdrawal
-  privileges;
-- any credential file or environment value that could authorise a private action.
-
-**1.5** If a credential with private privileges is detected, boot fails closed and
-the credential is never logged or archived.
-
-**1.6** Any proposal to add live capability is a constitutional amendment, never a
-configuration change.
+**1.5** If a forbidden credential is detected, boot fails closed and the value is
+never logged or archived.
 
 ---
 
-## LAW 2 — ZERO BACKTESTING
+## ARTICLE II — ABSOLUTE BAN ON BACKTESTING AND FORWARD OPTIMIZATION
 
-**2.1** Backtesting, forward testing, walk-forward optimisation, historical
-curve-fitting, parameter search against historical outcomes and retroactive
-fitting are prohibited.
+**2.1** Historical backtesting, walk-forward testing, curve-fitting, synthetic
+optimization and genetic or grid parameter searches are prohibited.
 
-**2.2** A module with those capabilities may not be merged even if disabled.
+**2.2** A module containing those capabilities may not be merged even if
+disabled, unregistered or behind a flag.
 
-**2.3** Learning is forward-only. Closed paper outcomes update the experience
-scorecard; they never refit historical signals.
+**2.3** Learning is exclusively live-forward paper experience. Closed trades
+update the experience scorecard; they never refit historical signals.
 
-**2.4** No bulk historical candle store may exist beyond the Law 3 window.
+**2.4** No historical archive or bulk candle store may exist beyond Article III.
 
 ---
 
-## LAW 3 — SEVEN-CALENDAR-DAY CRYPTO MEMORY
+## ARTICLE III — STRICT 1-WEEK (7-CALENDAR-DAY) HORIZON CAP
 
-**3.1** The inviolable lookback boundary is **seven calendar days** before the
-evaluation timestamp (UTC).
+**3.1** The historical candle and chart evaluation window is hard-capped at
+**7 calendar days = 168 hours**.
 
-**3.2** Crypto trades continuously. At five-minute resolution the ceiling is:
+**3.2** At five-minute resolution the absolute ceiling is:
 
 ```text
 7 days × 24 hours × 12 bars/hour = 2,016 bars
 ```
 
-**3.3** Warm-up is **160 consecutive five-minute bars** (about 13 hours 20
-minutes). Until 160 bars and at least 20 ATR-percentile samples exist, the
-classifier returns `INSUFFICIENT_DATA` and blocks new entries.
+**3.3** The database and ingest pipeline are architecturally incapable of
+storing, reading or querying candles older than 7 calendar days. Ingest rejects
+out-of-window rows; a retention trigger and epoch purge remove expired bars.
 
-**3.4** The ceiling is enforced in SQL at ingestion and in memory before
-indicator evaluation. It is not an environment variable, strategy input or
-runtime toggle.
-
-**3.5** No forming bar may be read. Evaluation is idempotent per
+**3.4** No forming bar may be read. Evaluation is idempotent per
 `(instrument_symbol, candle_open_at)`.
 
-**3.6** A window that exceeds the cap is refused and audited. Silent truncation,
-gap fabrication, extrapolation and substitution are prohibited.
+**3.5** No runtime flag, strategy input or environment variable may extend the
+horizon.
 
 ---
 
-## LAW 4 — FIXED TWENTY-BY-SIX CRYPTO MATRIX
+## ARTICLE IV — EXACTLY 20 DISTINCT STRATEGIES
 
-**4.1** Exactly **twenty (20)** strategies and exactly **six (6)** regimes exist.
+**4.1** The registry contains exactly **20** strategies, no more and no fewer.
 
-**4.2** The learning matrix is exactly **20 × 6 = 120 isolated buckets**. No
-pooling, cross-normalisation or cross-averaging is permitted.
+**4.2** Every strategy must produce a distinct mathematical payoff curve.
 
-**4.3** No runtime addition, removal, retirement or replacement of a strategy or
-regime is permitted. A negative score never culls a strategy.
+**4.3** Unbounded and naked short options are banned. Every structure must
+satisfy:
 
-**4.4** Strategies are bounded options payoff structures with
-`L_max < ∞`, mapped to **BTC and ETH** options. Naked short options are
-prohibited.
+```text
+0 < R_plan ≤ R_contract < ∞
+```
 
-**4.5** Perpetual futures may be referenced for underlying price or used as a
-synthetic delta hedge. They may not be traded as a standalone directional
-strategy. Perp exposure counts toward every risk limit.
+where `R_plan` is the planned technical stop plus friction, and `R_contract`
+is the absolute worst-case contract loss `L_max`.
 
-**4.6** Contract symbols follow the venue format, for example
-`C-BTC-90000-261120` and `P-ETH-3200-261120`. Strike width, lot size, tick size
-and multiplier are read from instrument metadata; no legacy fiat constant is
-hard-coded.
+**4.4** No strategy may be added, removed, retired or replaced at runtime. A
+negative score never culls a strategy.
 
-**4.7** A trade is attributed irrevocably to the regime active at entry. Later
-regime changes are observational metadata and never reassign the bucket.
+**4.5** BTC and ETH options are the strategy universe. Perpetual futures may be
+used only as reference pricing or synthetic delta hedge, never as a standalone
+directional strategy.
 
 ---
 
-## LAW 5 — INTEGER ACCOUNTING
+## ARTICLE V — THE SIX CANONICAL REGIMES AND 120 BUCKETS
 
-**5.1** All monetary and base-asset values are stored as integers.
+**5.1** Market state maps into exactly six mutually exclusive regimes:
 
-| Denomination | Column suffix | Scale |
+`REG-01` through `REG-06`, as frozen in `MARKET_REGIMES.md`.
+
+**5.2** Exactly 20 strategies × 6 regimes = **120 isolated `(S_i, R_j)` experience
+buckets**. There is zero cross-contamination, pooling or normalisation.
+
+**5.3** A hard warm-up of **160 five-minute bars** is required. Below 160 bars,
+or when any required indicator is undefined/NaN, the classifier fails closed to
+`INSUFFICIENT_DATA` with `regime_id = NULL`.
+
+**5.4** Evaluation is once per closed five-minute bar. The first matching
+waterfall rule wins.
+
+---
+
+## ARTICLE VI — PURE +10 / −5 EXPERIENCE SCORING ENGINE
+
+**6.1** Each bucket maintains:
+
+- `wins_counter` in `0…9`;
+- `losses_counter` in `0…9`;
+- `experience_score` in `(−∞, +∞)`;
+- `total_promotions` and `total_demotions`.
+
+**6.2** Ten wins: `wins_counter` reaches 10; score increases by `+10`;
+`wins_counter` resets to 0; `losses_counter` is untouched.
+
+**6.3** Ten losses: `losses_counter` reaches 10; score decreases by `−5`;
+`losses_counter` resets to 0; `wins_counter` is untouched.
+
+**6.4** Exact scratch: net realized P&L `== 0`; neither counter increments and
+the score is unchanged.
+
+**6.5** Negative scores, even −500, never cull, expire or eliminate a strategy.
+The loop runs indefinitely.
+
+**6.6** The update is one atomic SQL transaction on a terminal parent-trade exit,
+with one idempotent `score_events` row per `trade_id`.
+
+---
+
+## ARTICLE VII — 50-TRADE DAILY HUNTING TARGET
+
+**7.1** The operational search target is **up to 50 paper trades per synthetic
+epoch** across all 20 strategies.
+
+**7.2** This is a hunting ceiling, strictly subordinate to Layer 4 risk limits.
+
+**7.3** No forced, low-conviction or synthetic trade is permitted. Sparse setups
+are reported honestly; a risk veto always wins.
+
+**7.4** The target never justifies bypassing a gate, fabricating a quote or
+inflating a fill.
+
+---
+
+## ARTICLE VIII — AIR-GAPPED RISK SENTINEL (FAIL-CLOSED)
+
+**8.1** Layer 4 operates out-of-band and holds absolute veto power.
+
+**8.2** If any scoring, classification, diagnostic, feed or risk calculation
+fails, returns NaN or is indeterminate, Layer 4 defaults to `FAIL-CLOSED`.
+
+**8.3** Missing data is a veto. Absence of a veto is never approval.
+
+**8.4** Every verdict is append-only and recorded before dependent execution.
+
+**8.5** The seven gates and their thresholds are frozen in
+`RISK_MANAGEMENT.md`.
+
+---
+
+## ARTICLE IX — 24/7 HORIZONS AND HOLDING HOROLOGY
+
+**9.1** Crypto trades 24/7/365. There is no arbitrary 15:15 IST cash square-off.
+
+**9.2** Trades are governed by dynamic **08:00 UTC (13:30 IST)** Delta Exchange
+settlement expiries and the mandatory maximum holding horizon below.
+
+**9.3** Maximum holding horizon by strategy family:
+
+| Family | Strategies | Maximum hold |
 |---|---|---|
-| INR settlement | `*_paise` | 1 INR = 100 paise |
-| USDT settlement | `*_micro_usdt` | 1 USDT = 1,000,000 micro-USDT |
-| BTC base quantity | `*_satoshi` | 1 BTC = 100,000,000 satoshi |
+| Scalp | STRAT-15, STRAT-20 | 30 minutes |
+| Momentum | STRAT-01, STRAT-02, STRAT-12, STRAT-13 | 4 hours |
+| Directional spread | STRAT-03, STRAT-04, STRAT-05, STRAT-06, STRAT-16, STRAT-17, STRAT-18 | 8 hours |
+| Range / theta | STRAT-07, STRAT-08, STRAT-11, STRAT-19 | 12 hours |
+| Volatility event | STRAT-09, STRAT-10 | 4 hours |
+| Calendar | STRAT-14 | 72 hours or near-expiry settlement, whichever comes first |
 
-**5.2** `REAL`, `FLOAT` and `DOUBLE` are banned from financial and asset columns.
-No `REAL` column may exist in the ledger schema.
+**9.4** All non-calendar families must exit by:
 
-**5.3** In-memory money uses fixed-point decimal arithmetic, quantised to the
-declared atomic unit with `ROUND_HALF_UP`. Floating point is permitted only at the
-terminal rendering boundary.
+```text
+min(family cap, contract expiry − 15 minutes)
+```
 
-**5.4** A row declares exactly one settlement currency. USDT and INR values may
-not be mixed in one column, trade or ledger entry without an explicit conversion
-recorded at the settlement mark.
+The 15-minute settlement buffer prevents a zombie position crossing expiry.
 
-**5.5** Funding rates are dimensionless and stored as `rate × 10^8` in an integer
-`funding_rate_e8` field; they are not money.
+**9.5** Expiring options must settle or close; an expired contract may never
+remain `OPEN`. Multi-day holds are permitted only inside the family cap and
+before the settlement buffer.
 
-**5.6** Timestamps are ISO-8601 UTC. IST is a presentation timezone, not a
-storage timezone.
+**9.6** `POWER_OFF` is refused while any position has `status <> 'CLOSED'`.
 
 ---
 
-## LAW 6 — SENTINEL HEGEMONY
+## ARTICLE X — POWERGATE INVARIANT AND ZERO-CPU IDLE
 
-**6.1** Layer 4 Risk Sentinel holds an unconditional veto over every candidate,
-paper order, quota and learning recommendation.
+**10.1** The only states are:
 
-**6.2** Risk authority is out-of-band. Strategy and scoring code cannot invoke,
-edit, queue past or reinterpret a veto.
+`POWER_OFF`, `POWER_ON`, `AUTOTRADER_RUNNING`, `TAKE_BREAK`.
 
-**6.3** Resolved crypto limits:
+**10.2** `POWER_OFF` is refused while any active position has
+`status <> 'CLOSED'`, enforced in application logic and in
+`trg_power_off_guard`.
 
-| Check | Limit |
+**10.3** In `POWER_OFF`:
+
+- background workers terminate;
+- no timers, pollers, schedulers or reconnect loops run;
+- no exchange socket remains open;
+- application CPU is strictly `0.0%` while idle.
+
+**10.4** The local runtime binds only `127.0.0.1:6262`. Any other port is refused;
+a busy port is a hard exit.
+
+---
+
+## SCHEDULE A — BINDING SUBSIDIARY DOCUMENTS
+
+| Document | Authority |
 |---|---|
-| Daily net loss per synthetic epoch | 5.0% of start-of-epoch equity; absolute ceiling is a versioned risk parameter |
-| Trailing drawdown | 10.0% of high-water equity |
-| Margin utilisation | ≤ 80.0%; ≥ 20.0% buffer |
-| Concurrent positions | ≤ 8 portfolio; ≤ 2 per strategy |
-| Net directional delta | ≤ 2.50 normalised contracts per underlying |
-| Aggregate tail risk | ≤ 35.0% of equity per underlying |
-| Mark/index divergence | veto above 1.0% absolute divergence or oracle stale > 5 s |
-| Funding cycle exposure | accrued at 00:00, 08:00 and 16:00 UTC; included in risk equity |
-| Volatility/vega guard | versioned crypto parameter; no fiat-currency constant is carried |
+| `LEARNING_ENGINE.md` | Layers 1–3 formulas, R-multiples, Welford/LCB |
+| `RISK_MANAGEMENT.md` | Layer 4 gates, max holding horizons, fees |
+| `MARKET_REGIMES.md` | Six regimes and G0–G7 waterfall |
+| `DATABASE_SCHEMA.md` | Canonical DDL and frozen ledger contracts |
+| `DECISIONS.md` | ADR-001 to ADR-007 |
 
-**6.4** A missing, failed, stale or indeterminate risk verdict means **no entry**.
-
-**6.5** Risk veto precedence is absolute. There is no forced daily trade quota.
-The hunting ceiling is a configurable operational limit, never a reason to force
-a low-conviction entry or fabricate a fill.
-
-**6.6** Every verdict is append-only and recorded before dependent execution.
+When a subsidiary document conflicts with this Constitution, this Constitution
+wins and the subsidiary document must be amended.
 
 ---
 
-## LAW 7 — CONTINUOUS 24/7 LIFECYCLE
+## SCHEDULE B — ENFORCEMENT
 
-**7.1** Crypto trades 24 hours a day, 365 days a year. There is no daily market
-open or close, no 14:45 entry blackout and no 15:15 forced liquidation.
-
-**7.2** Two clocks govern the application:
-
-| Clock | Boundary | Purpose |
-|---|---|---|
-| Synthetic accounting epoch | 00:00 UTC (05:30 IST) daily | Ledger seal, risk-equity reset, daily reporting |
-| Contract settlement | 08:00 UTC (13:30 IST) per Delta expiry cycle | Option expiry settlement / close |
-| Perpetual funding | 00:00, 08:00, 16:00 UTC | Funding accrual |
-
-**7.3** Positions may be held across multiple synthetic epochs. Options may be
-held to contract expiry; settlement is mandatory at expiry. Perpetuals have no
-expiry but accrue funding at each cycle.
-
-**7.4** There is no blanket overnight prohibition. An expiring option must be
-settled or explicitly closed before its contract expiry; the engine must not
-carry an expired contract.
-
-**7.5** `POWER_OFF` is refused while any position has `status <> 'CLOSED'`.
-
-**7.6** `POWER_OFF` is inert: zero application CPU, zero background workers, zero
-polling loops, zero open sockets and zero reconnect attempts.
-
-**7.7** The local runtime binds only `127.0.0.1:6262`; any other port is refused
-and a busy port is a hard exit.
-
----
-
-## SCHEDULE A — RESOLVED VENUE PARAMETERS
-
-| Parameter | Resolution |
+| Article | Primary enforcement |
 |---|---|
-| Exchange | Delta Exchange India |
-| REST | `https://api.india.delta.exchange` |
-| WebSocket | `wss://socket.india.delta.exchange` |
-| Access | Public, read-only only |
-| Underlyings | BTC, ETH |
-| Instruments | European cash-settled Calls/Puts; perpetual futures for reference/hedge |
-| Settlement | USDT or INR as supported by the contract |
-| Symbol example | `C-BTC-90000-261120` |
-| Accounting epoch | 00:00 UTC daily |
-| Contract settlement | 08:00 UTC per expiry cycle |
-| Funding | 00:00 / 08:00 / 16:00 UTC |
-| Strategy count | Exactly 20 |
-| Regime count | Exactly 6 |
-| Learning buckets | Exactly 120 |
-| Lookback | 7 calendar days; ≤ 2,016 five-minute bars |
-| Warm-up | 160 bars; 20 ATR-percentile samples |
-| Overnight holds | Permitted; contracts settle at expiry |
-| Runtime | `127.0.0.1:6262` |
-
----
-
-## SCHEDULE B — EXPERIENCE SCORE
-
-Each of the 120 buckets keeps `wins_counter` and `losses_counter` in `[0, 9]`,
-plus an unbounded integer `experience_score`.
-
-- A winning closed trade increments the win counter modulo 10.
-- A losing closed trade increments the loss counter modulo 10.
-- A wrap from 9 to 0 adds `+10` for wins or `-5` for losses.
-- An exact-zero scratch changes neither counter nor score.
-- The opposite counter is never touched by a wrap.
-- Scores may go negative; no strategy is retired.
-- Each closed trade writes one immutable `score_events` row with a unique
-  `trade_id`.
-
----
-
-## SCHEDULE C — FEES, TAXES AND FUNDING
-
-- Exchange maker/taker fees are versioned Delta India parameters, not hard-coded
-  constants.
-- GST is 18% of applicable exchange/brokerage fees.
-- TDS under Section 194S is 1% where applicable; the exact derivative scope and
-  base are versioned configuration.
-- The 30% VDA flat-tax rate is a reporting provision on gross positive paper P&L;
-  it is not silently deducted from net trading P&L.
-- Perpetual funding is accrued at each 8-hour cycle.
-- Slippage is applied once, inside the fill price, using L2 depth.
-- No legacy fiat statutory schedule is carried.
-
----
-
-## SCHEDULE D — ENFORCEMENT
-
-| Law | Enforcement |
-|---|---|
-| 1 — public-data isolation | Private-endpoint token scan; no credential use; code review |
-| 2 — no overfitting | Capability-token scan; architecture review |
-| 3 — seven-day memory | SQL ingestion cap, memory bound, doctrine tests |
-| 4 — fixed matrix | 20 strategies, 6 regimes, 120 seeded buckets; registry test |
-| 5 — integer accounting | Schema verifier; no `REAL`; decimal rounding tests |
-| 6 — sentinel hegemony | Out-of-band sentinel; append-only risk events; fail-closed gate |
-| 7 — continuous lifecycle | Epoch/settlement/funding scheduler; power guard; zero-socket check |
-
-Active Phase 1 gates: protected hashes, mirror parity, public-data isolation,
-schema sync, legacy-venue scrub, zero-background scan, port pin and secret scan.
-
----
-
-## SCHEDULE E — RESIDUAL PENDING ITEMS
-
-The following are not laws and remain open in `OPEN_QUESTIONS.md`:
-
-- exact Delta India maker/taker rates, caps and effective dates;
-- exact TDS applicability and base for each derivative type;
-- crypto L2 slippage-impact calibration;
-- mark/index divergence calibration beyond the baseline guard;
-- funding accrual sign and rounding for every contract;
-- BTC/ETH strike-width, lot, tick and multiplier defaults;
-- multi-day hold and expiry-settlement edge cases;
-- crash recovery after `SIGKILL`;
-- fragmented tick-packet handling;
-- 30% VDA reporting presentation;
-- `TAKE_BREAK` disposition modal implementation.
-
-No unresolved item may be silently defaulted in code.
+| I | Private-endpoint and credential token scan; code review |
+| II | Capability-token scan; architecture review |
+| III | SQL horizon guard, ingest rejection, retention purge |
+| IV | Registry count `== 20`; payoff distinctness review; `L_max` bound |
+| V | Six regime IDs; 120 seeded buckets; 160-bar gate |
+| VI | Atomic bucket update; unique `score_events.trade_id` |
+| VII | Target counter; risk veto precedence |
+| VIII | Fail-closed sentinel; append-only `risk_events` |
+| IX | Family horizon table; settlement buffer; expiry guard |
+| X | Power guard, zero-socket check, port pin |
 
 ---
 
 ## AMENDMENT
 
-This Constitution changes only by explicit owner amendment, with a recorded
-rationale, updated mirrors, `make pin`, and passing `make verify` and
-`make test`. Until ratification it remains `2.0.0-DRAFT`.
+Only an explicit owner amendment may change this document. It must include a
+recorded rationale, mirrored byte-identical `docs/` copies, `make pin`, and
+passing `make verify` and `make test`. Until then `1.0.0-LOCKED` is absolute.

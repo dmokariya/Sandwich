@@ -1,8 +1,8 @@
 # SANDWICH — OPEN QUESTIONS
 
 **Document ID:** `DOC-SW-OQ-001`  
-**Version:** `3.0.0-DRAFT`  
-**Status:** `Q1–Q5 RESOLVED FOR CRYPTO; EDGE PARAMETERS OPEN`  
+**Version:** `4.0.0-LOCKED`  
+**Status:** `FROZEN SCOPE — OWNER VALUES REQUIRED FOR LISTED PARAMETERS`  
 **Phase:** `0.2.0-INIT`
 
 No unresolved item may be inferred, defaulted or coded by an agent. A resolved
@@ -59,12 +59,10 @@ expiry and accrue funding. Multi-day holds are permitted.
 
 **Determination:** `RESOLVED`
 
-No fixed daily trade quota is imposed. Evaluation is opportunity-driven and
-bounded by risk, liquidity and the 20-strategy matrix. A hunting ceiling may be
-configured as an operational limit, but it is never a forced target and never
-overrides risk.
-
-Synthetic quotes, fabricated fills and low-conviction entries are prohibited.
+The daily hunting target is **up to 50 paper trades per synthetic epoch** across
+all 20 strategies. It is a ceiling, not a quota, and is strictly subordinate to
+Layer 4. Sparse setups are reported honestly; synthetic quotes, fabricated fills
+and low-conviction entries are prohibited.
 
 **Affects:** `PROJECT_OVERVIEW.md` §6; `SANDWICH_CONSTITUTION.md` Law 6.
 
@@ -72,17 +70,17 @@ Synthetic quotes, fabricated fills and low-conviction entries are prohibited.
 
 ### Q4 — Fees, taxes and funding
 
-**Determination:** `RESOLVED IN STRUCTURE; EXACT RATES VERSIONED`
+**Determination:** `RESOLVED IN STRUCTURE; TIER/TDS SCOPE VERSIONED`
 
-- Exchange maker/taker fees: versioned Delta India schedule; no hard-coded rate.
-- GST: 18% of applicable exchange/brokerage fees.
+- Option taker: `min(0.0003 × notional_underlying, 0.10 × option_premium)`.
+- Option maker: same cap; tier 2 may use `0.0002`.
+- GST: 18% of exchange fees.
 - TDS under Section 194S: 1% where applicable; scope/base versioned.
-- 30% VDA flat tax: reporting provision on gross positive paper P&L; not silently
-  deducted from net trading P&L.
-- Perpetual funding: accrued at each 8-hour cycle and included in equity.
-- Slippage: L2 depth-aware, applied once inside the fill.
+- 30% VDA: reporting note on gross positive P&L; not a net deduction.
+- Perpetual funding: 00/08/16 UTC, included in equity.
+- Slippage: `max(ceil(0.25 × spread), ceil(0.0020 × LTP))`, once in the fill.
 
-Exact Delta rates, caps, effective dates and TDS applicability remain E1/E2.
+Maker tier, TDS applicability/base and effective dates remain E1/E2.
 
 **Affects:** `ARCHITECTURE.md` §9; ADR-004.
 
@@ -239,6 +237,18 @@ pending.
 
 ---
 
+### E12 — Net vega cap value
+
+**Question:** What numeric crypto cap applies to `|net vega|` per underlying per
+1.0 implied-vol point?
+
+**Current position:** the gate is frozen in `RISK_MANAGEMENT.md`; an unset or
+non-numeric cap is `FAIL-CLOSED`. No default is invented.
+
+**Blocks:** Gate 7 authorization until the owner sets the versioned value.
+
+---
+
 ## RESOLUTION PROTOCOL
 
 For each open question the owner records:
@@ -270,7 +280,7 @@ answer, never the reverse.
 |---|---|---|---|
 | Q1 | Crypto venue and instruments | `RESOLVED` | — |
 | Q2 | 24/7 epochs and settlement | `RESOLVED` | — |
-| Q3 | Hunting cadence | `RESOLVED` | — |
+| Q3 | 50-trade hunting ceiling | `RESOLVED` | — |
 | Q4 | Fee/tax/funding structure | `RESOLVED` | — |
 | Q5 | Regime model | `RESOLVED` | — |
 | E1 | Delta rate schedule | `OPEN` | Cost model |
@@ -284,3 +294,4 @@ answer, never the reverse.
 | E9 | Tick fragmentation | `OPEN` | Ingestion |
 | E10 | VDA reporting | `OPEN` | Tax report |
 | E11 | Break disposition modal | `OPEN` | Break enforcement |
+| E12 | Net vega cap value | `OPEN` | Gate 7 (unset = veto) |

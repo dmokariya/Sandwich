@@ -1,0 +1,343 @@
+# SANDWICH — LEARNING ENGINE
+
+**Document ID:** `DOC-SW-MATH-001`  
+**Version:** `1.0.0-LOCKED`  
+**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
+**Authority:** Layers 1, 2 and 3. Layer 4 is in `RISK_MANAGEMENT.md`.
+
+This document freezes the forward-learning mathematics. It contains no
+application code and no live trading path. Every monetary value is an integer in
+the declared atomic unit.
+
+---
+
+## 1. LAYERED MODEL
+
+```text
+Layer 4  Independent Risk Sentinel      veto authority
+Layer 3  Statistical Diagnostics        observational only
+Layer 2  Realized Expectancy & Costs    closed-trade outcome
+Layer 1  Experience Scorecard           120 isolated buckets
+```
+
+Dependencies are one-way. Layer 4 never reads Layer 1 for permission. Layer 3
+never changes size, score or eligibility. Layer 2 emits one immutable terminal
+outcome. Layer 1 mutates one bucket.
+
+---
+
+## 2. NUMERICAL LAW
+
+| Denomination | Suffix | Scale |
+|---|---|---|
+| INR | `_paise` | 1 INR = 100 |
+| USDT | `_micro_usdt` | 1 USDT = 1,000,000 |
+| BTC base quantity | `_satoshi` | 1 BTC = 100,000,000 |
+
+- Money is stored only as integer atomic units.
+- In-memory arithmetic uses fixed-point decimal; each component is rounded
+  `ROUND_HALF_UP` to the settlement unit before summing.
+- `R_i` and other dimensionless diagnostics may be floating point; they never
+  feed a monetary column.
+- Exact scratch is `net_pnl_atomic == 0`, never a floating-point epsilon.
+
+---
+
+## 3. LAYER 1 — CONSTITUTIONAL EXPERIENCE SCORECARD
+
+### 3.1 Bucket space
+
+Exactly 20 strategies × 6 regimes = **120 isolated buckets**:
+
+```text
+B = { (S_i, R_j) | i ∈ [1,20], j ∈ [1,6] }
+```
+
+No cross-bucket pooling, normalization or averaging is permitted.
+
+### 3.2 Registers
+
+| Register | Range | Initial | Mutation |
+|---|---|---|---|
+| `wins_counter` | `0…9` | 0 | `(wins + 1) % 10` on a win |
+| `losses_counter` | `0…9` | 0 | `(losses + 1) % 10` on a loss |
+| `experience_score` | `(−∞,+∞)` | 0 | `+10` on win wrap, `−5` on loss wrap |
+| `total_promotions` | `≥0` | 0 | `+1` on each `+10` |
+| `total_demotions` | `≥0` | 0 | `+1` on each `−5` |
+
+### 3.3 Terminal trigger
+
+Layer 1 is evaluated only when the **parent trade and all legs are completely
+closed**. Open legs, partial fills and intra-trade marks have no effect.
+
+The trade's entry regime is irrevocable. A later regime change is observational
+metadata and never reassigns the bucket.
+
+### 3.4 Atomic win update
+
+```sql
+UPDATE strategy_regime_matrix
+SET experience_score  = experience_score
+                      + CASE WHEN wins_counter = 9 THEN 10 ELSE 0 END,
+    total_promotions  = total_promotions
+                      + CASE WHEN wins_counter = 9 THEN 1 ELSE 0 END,
+    wins_counter      = (wins_counter + 1) % 10
+WHERE strategy_id = :strategy_id
+  AND regime_id   = :regime_id;
+```
+
+`losses_counter` is deliberately untouched.
+
+### 3.5 Atomic loss update
+
+```sql
+UPDATE strategy_regime_matrix
+SET experience_score = experience_score
+                     + CASE WHEN losses_counter = 9 THEN -5 ELSE 0 END,
+    total_demotions  = total_demotions
+                     + CASE WHEN losses_counter = 9 THEN 1 ELSE 0 END,
+    losses_counter   = (losses_counter + 1) % 10
+WHERE strategy_id = :strategy_id
+  AND regime_id   = :regime_id;
+```
+
+`wins_counter` is deliberately untouched.
+
+### 3.6 Scratch update
+
+```text
+net_pnl_atomic == 0
+→ no counter change
+→ no score change
+→ write one score_event with outcome SCRATCH
+```
+
+### 3.7 Idempotency and atomicity
+
+- `score_events.trade_id` is `UNIQUE`.
+- The parent trade close, the bucket update and the `score_events` insert commit
+  in one `BEGIN IMMEDIATE` transaction.
+- Replay or retry of the same `trade_id` is a no-op.
+- If the update or insert fails, the whole transaction rolls back.
+
+### 3.8 No retirement
+
+A score of −500 is legal. No strategy is culled, expired, disabled or removed.
+The 20 × 6 matrix is permanent.
+
+---
+
+## 4. LAYER 2 — REALIZED EXPECTANCY AND COSTS
+
+### 4.1 Dual risk denominators sealed at entry
+
+```text
+R_plan     = planned_stop_loss_atomic + planned_friction_atomic
+R_contract = L_max_atomic
+```
+
+Both are computed at candidate construction, stored immutably, and must satisfy:
+
+```text
+0 < R_plan ≤ R_contract < ∞
+```
+
+If the inequality fails, the candidate is rejected before execution.
+
+### 4.2 Realized R-multiple
+
+```text
+R_i = NetRealizedPnL_atomic / R_plan_atomic
+```
+
+Reported to four decimal places. `R_i` is a diagnostic scalar, never money.
+
+### 4.3 Net settlement
+
+```text
+NetRealizedPnL_atomic =
+    GrossPnL_atomic
+  − ExchangeFee_atomic
+  − GST_atomic
+  − TDS_atomic
+  − Funding_atomic
+```
+
+Slippage is not a fee line. It is applied once inside the fill price.
+
+### 4.4 Delta Exchange India option fee schedule
+
+| Component | Baseline |
+|---|---|
+| Taker fee | `0.0003 × notional_underlying`, capped at `0.10 × option_premium` |
+| Maker fee | `0.0003 × notional_underlying` (tier 2: `0.0002`), same cap |
+| GST | `0.18 × exchange_fee` |
+| TDS (Section 194S) | `0.01 × applicable transfer consideration`, where applicable |
+| VDA 30% | external reporting note on gross positive P&L; **not** a net-P&L deduction |
+| Funding | per 8-hour cycle, see `RISK_MANAGEMENT.md` |
+
+Definitions:
+
+```text
+notional_underlying = underlying_mark × contract_multiplier × quantity
+option_premium      = option_price × contract_multiplier × quantity
+```
+
+All four quantities are in the settlement atomic unit. Each charge is rounded
+`ROUND_HALF_UP` to the atomic unit before summation.
+
+Exact maker tier, TDS applicability/base and effective dates are versioned
+configuration; they are not hard-coded into strategy code.
+
+### 4.5 Slippage
+
+Applied once, to the fill price:
+
+```text
+slippage_atomic = max(
+    ceil(0.25 × bid_ask_spread_atomic),
+    ceil(0.0020 × ltp_atomic)
+)
+```
+
+A fill cannot be improved by adding slippage to both the price and the friction
+sum.
+
+### 4.6 Exact scratch
+
+```text
+net_pnl_atomic > 0  → WIN
+net_pnl_atomic < 0  → LOSS
+net_pnl_atomic == 0 → SCRATCH
+```
+
+No epsilon band is permitted.
+
+---
+
+## 5. LAYER 3 — STATISTICAL DIAGNOSTICS
+
+### 5.1 Scope
+
+Layer 3 is descriptive only. It cannot size a trade, alter a bucket, veto a
+strategy, cull a strategy or change eligibility. Sizing is locked at **one
+baseline contract** per parent trade.
+
+### 5.2 Welford recurrence
+
+For each `R_i` sample:
+
+```text
+n        = n + 1
+delta    = x − mean
+mean     = mean + delta / n
+delta2   = x − mean
+S        = S + delta × delta2
+```
+
+Sample variance and standard deviation:
+
+```text
+s² = S / (n − 1)        for n ≥ 2
+s  = sqrt(s²)
+```
+
+### 5.3 Lower confidence bound
+
+```text
+LCB_0.95 = mean − t_0.95,n−1 × s / sqrt(n)
+```
+
+- `n < 2` → `NULL` / `INSUFFICIENT_SAMPLE`.
+- `2 ≤ n ≤ 30` → Student's one-sided 95% t value at `df = n − 1`.
+- `n > 30` → `1.645`.
+
+### 5.4 Student's t lookup (one-sided 95%)
+
+| n | df | t |
+|---|---|---|
+| 2 | 1 | 6.314 |
+| 3 | 2 | 2.920 |
+| 4 | 3 | 2.353 |
+| 5 | 4 | 2.132 |
+| 6 | 5 | 2.015 |
+| 7 | 6 | 1.943 |
+| 8 | 7 | 1.895 |
+| 9 | 8 | 1.860 |
+| 10 | 9 | 1.833 |
+| 11 | 10 | 1.812 |
+| 12 | 11 | 1.796 |
+| 13 | 12 | 1.782 |
+| 14 | 13 | 1.771 |
+| 15 | 14 | 1.761 |
+| 16 | 15 | 1.753 |
+| 17 | 16 | 1.746 |
+| 18 | 17 | 1.740 |
+| 19 | 18 | 1.734 |
+| 20 | 19 | 1.729 |
+| 21 | 20 | 1.725 |
+| 22 | 21 | 1.721 |
+| 23 | 22 | 1.717 |
+| 24 | 23 | 1.714 |
+| 25 | 24 | 1.711 |
+| 26 | 25 | 1.708 |
+| 27 | 26 | 1.706 |
+| 28 | 27 | 1.703 |
+| 29 | 28 | 1.701 |
+| 30 | 29 | 1.699 |
+| >30 | — | 1.645 |
+
+### 5.5 Failure behaviour
+
+If a diagnostic calculation produces NaN, infinity or an undefined sample,
+Layer 4 treats the candidate as vetoed. Diagnostics never become a trading
+signal.
+
+---
+
+## 6. FROZEN TABLE CONTRACTS
+
+Physical migration is intentionally deferred until owner sign-off. The following
+contracts are normative for that migration.
+
+### 6.1 `strategy_regime_matrix` (exactly 120 rows)
+
+| Column | Type | Constraint |
+|---|---|---|
+| `strategy_id` | TEXT | `STRAT-01`…`STRAT-20` |
+| `regime_id` | TEXT | `REG-01`…`REG-06` |
+| `wins_counter` | INTEGER | `0…9` |
+| `losses_counter` | INTEGER | `0…9` |
+| `experience_score` | INTEGER | unbounded |
+| `total_promotions` | INTEGER | ≥ 0 |
+| `total_demotions` | INTEGER | ≥ 0 |
+| `updated_at` | TEXT | ISO-8601 UTC |
+
+Primary key: `(strategy_id, regime_id)`.
+
+### 6.2 `score_events` (append-only)
+
+| Column | Type | Constraint |
+|---|---|---|
+| `id` | INTEGER | primary key |
+| `trade_id` | TEXT | **UNIQUE** |
+| `strategy_id` | TEXT | FK |
+| `regime_id` | TEXT | FK |
+| `outcome` | TEXT | `WIN` / `LOSS` / `SCRATCH` |
+| `score_delta` | INTEGER | `+10` / `−5` / `0` |
+| `net_pnl_atomic` | INTEGER | signed |
+| `r_multiple_x10000` | INTEGER | `R_i × 10,000` |
+| `created_at` | TEXT | ISO-8601 UTC |
+
+`UPDATE` and `DELETE` are prohibited.
+
+### 6.3 `trades`
+
+```text
+trade_id, strategy_id, regime_id, instrument_symbol, underlying,
+settlement_currency, lots (=1 baseline), status,
+entry_at, exit_at, gross_pnl_atomic, friction_atomic, funding_atomic,
+net_pnl_atomic, r_plan_atomic, r_contract_atomic, cost_model_version
+```
+
+`status = 'CLOSED'` requires `exit_at`; entry risk fields are immutable.

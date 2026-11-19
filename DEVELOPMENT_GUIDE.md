@@ -1,8 +1,8 @@
 # SANDWICH — DEVELOPMENT GUIDE
 
 **Document ID:** `DOC-SW-DEV-001`  
-**Version:** `2.0.0-DRAFT`  
-**Status:** `ACTIVE — DELTA INDIA CRYPTO SCAFFOLD`
+**Version:** `3.0.0-LOCKED`  
+**Status:** `ACTIVE — DELTA INDIA CRYPTO DOCUMENTATION FREEZE`
 
 ---
 
@@ -76,7 +76,7 @@ If another process owns it, stop that process. Do not change the port.
 |---|---|
 | `make verify` | Run every doctrine gate. Release-blocking. |
 | `make test` | Run unit, doctrine and integration tests. |
-| `make schema` | Regenerate `db/migrations/001_schema.sql` from the schema document. |
+| `make schema` | Regenerate the migration. **Do not run during the 0.3.0 freeze**; the Phase 2 ledger is documented but not physical. |
 | `make docs` | Copy root specifications into `docs/` byte-identically. |
 | `make pin` | Re-pin frozen documents after an approved amendment. |
 | `make run` | Start the local server. |
@@ -84,6 +84,18 @@ If another process owns it, stop that process. Do not change the port.
 | `make smoke` | Run only the port-6262 integration smoke test. |
 
 `make all` runs `verify` then `test`.
+
+---
+
+## 4.1 FROZEN MATH DOCUMENTS
+
+The binding quantitative specifications are:
+
+- `LEARNING_ENGINE.md` — Layers 1–3, 120 buckets, +10/−5, R-multiples, Welford.
+- `RISK_MANAGEMENT.md` — Layer 4, seven gates, fees, funding, holding horizons.
+- `MARKET_REGIMES.md` — six regimes and G0–G7 waterfall.
+
+Do not restate or override these formulas in code.
 
 ---
 

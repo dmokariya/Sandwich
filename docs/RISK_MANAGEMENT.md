@@ -1,0 +1,253 @@
+# SANDWICH — RISK MANAGEMENT
+
+**Document ID:** `DOC-SW-RISK-001`  
+**Version:** `1.0.0-LOCKED`  
+**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
+**Authority:** Layer 4, out-of-band risk authorization.
+
+This document freezes the crypto risk sentinel, holding horizons, exchange fees,
+funding and fail-closed protocol. It contains no application code.
+
+---
+
+## 1. AIR-GAPPED AUTHORITY
+
+1. Layer 4 is independent of strategy, scoring, diagnostics and scheduling.
+2. It receives candidate intent and returns an immutable `APPROVE` or `VETO`.
+3. It has absolute veto over every candidate, order, quota and learning output.
+4. A missing, stale, NaN or indeterminate input is a `VETO`.
+5. Every verdict is append-only and recorded before execution.
+6. No strategy may read, edit, queue past or reinterpret a verdict.
+7. Sizing is locked at one baseline contract per parent trade. No score, vega,
+   diagnostic or quota may scale it.
+
+```text
+Layer 4 veto  >  50-trade hunting target
+```
+
+The 50-trade target is a ceiling, never a forced quota. No synthetic trade,
+fabricated quote or low-conviction entry may fill a shortfall.
+
+---
+
+## 2. SEVEN PRE-TRADE GATES
+
+Every candidate must pass all seven simultaneously. One failure is a veto.
+
+### Gate 1 — Daily portfolio net loss ceiling
+
+```text
+DailyNetPnL = realized_today + unrealized + accrued_funding
+Breach if DailyNetPnL ≤ −(0.05 × start_of_epoch_equity)
+```
+
+- Hard cutoff at **5.0%** of simulated equity at the start of the synthetic
+  epoch (00:00 UTC).
+- Breach: veto all new entries for the remainder of the epoch, set
+  `DEFENSIVE_HALT`, and manage existing positions according to their exits.
+
+### Gate 2 — Trailing drawdown
+
+```text
+PeakEquity = max(PeakEquity, CurrentEquity)
+DrawdownPct = (PeakEquity − CurrentEquity) / PeakEquity
+Breach if DrawdownPct > 0.10
+```
+
+- Cap: **10.0%**.
+- Breach: permanent halt until explicit owner re-authorization.
+
+### Gate 3 — Margin utilisation
+
+```text
+ProjectedUtilization =
+    (CommittedMargin + CandidateMargin) / WalletEquity
+Breach if ProjectedUtilization > 0.80
+```
+
+- Cap: **80.0%**. At least 20.0% cash buffer must remain.
+
+### Gate 4 — Delta basket limit
+
+```text
+NetDelta_U = Σ (delta × quantity / contract_multiplier)
+Breach if |NetDelta_U| > 2.50
+```
+
+- Applies separately to BTC and ETH.
+- Includes the candidate and any perpetual hedge.
+- If a delta solver fails or returns NaN, use the conservative proxy:
+  deep ITM `±0.90`, ITM `±0.70`, ATM `±0.50`, OTM `±0.30`, deep OTM `±0.10`.
+- A failed proxy is still a veto.
+
+### Gate 5 — Concurrency
+
+```text
+OpenParents ≤ 8
+OpenPerStrategy ≤ 2
+```
+
+- Live means `status <> 'CLOSED'`, including `MANUAL_CONTROL` and
+  `PARTIALLY_CLOSED`.
+- A candidate counts as one parent position.
+
+### Gate 6 — Tail-risk concentration
+
+```text
+TailRisk_U = Σ R_contract,p + R_contract,candidate
+Breach if TailRisk_U > 0.35 × WalletEquity
+```
+
+- Cap: **35.0%** of equity per underlying.
+- `R_contract` is the absolute worst-case contract loss `L_max`.
+
+### Gate 7 — Vega and oracle integrity
+
+```text
+NetVega_U = Σ (vega × quantity) + candidate_vega
+Breach if |NetVega_U| > MAX_NET_VEGA_MICRO_USDT_PER_VOL_POINT
+```
+
+- The vega cap is a required versioned risk parameter. It is **not invented**
+  in this document. If the cap is unset, non-numeric or unavailable, Gate 7 is
+  `FAIL-CLOSED` and vetoes the candidate.
+- The oracle guard also vetoes when:
+  - absolute mark/index divergence exceeds **1.0%**;
+  - mark or index is stale beyond **5 seconds**;
+  - the public feed is disconnected, fragmented or returns NaN.
+
+No gate is advisory. No gate can be disabled by configuration.
+
+---
+
+## 3. FAIL-CLOSED PROTOCOL
+
+| Condition | Result |
+|---|---|
+| Missing price, mark, index, vega or delta | `VETO` |
+| NaN / infinity in any upstream layer | `VETO` |
+| Risk service unavailable | `VETO` |
+| Unknown strategy or regime | `VETO` |
+| Missing `R_plan` or `R_contract` | `VETO` |
+| `R_plan > R_contract` | `VETO` |
+| Expired instrument / reduced metadata | `VETO` |
+| Margin or tail cap breach | `VETO` |
+| 50-target shortfall | No effect on risk; report honestly |
+
+A veto is recorded in `risk_events` with the failed gate, metrics and timestamp.
+No dependent order may be written after a veto.
+
+---
+
+## 4. HOLDING HORIZONS AND SETTLEMENT
+
+Crypto is 24/7. The mandatory maximum holding horizon by family is:
+
+| Family | Strategies | Maximum hold |
+|---|---|---|
+| Scalp | STRAT-15, STRAT-20 | 30 minutes |
+| Momentum | STRAT-01, STRAT-02, STRAT-12, STRAT-13 | 4 hours |
+| Directional spread | STRAT-03, STRAT-04, STRAT-05, STRAT-06, STRAT-16, STRAT-17, STRAT-18 | 8 hours |
+| Range / theta | STRAT-07, STRAT-08, STRAT-11, STRAT-19 | 12 hours |
+| Volatility event | STRAT-09, STRAT-10 | 4 hours |
+| Calendar | STRAT-14 | 72 hours or near-expiry settlement |
+
+Hard exit:
+
+```text
+min(family_cap, contract_expiry − 15 minutes)
+```
+
+- The 15-minute settlement buffer prevents a zombie position crossing expiry.
+- Expiring options must settle or close; an expired contract may never remain
+  `OPEN`.
+- Perpetual hedges have no expiry but remain subject to the family cap and
+  funding.
+- Multi-day holds are permitted only inside the family cap and before the buffer.
+
+Delta Exchange India settlement is dynamic at **08:00 UTC (13:30 IST)** for the
+relevant expiry cycle. The synthetic accounting epoch is **00:00 UTC**; funding
+is accrued at **00:00, 08:00 and 16:00 UTC**.
+
+---
+
+## 5. DELTA INDIA FEE, TAX AND FUNDING MODEL
+
+### 5.1 Option fees
+
+```text
+notional_underlying = underlying_mark × contract_multiplier × quantity
+option_premium      = option_price × contract_multiplier × quantity
+```
+
+| Component | Baseline |
+|---|---|
+| Taker | `min(0.0003 × notional_underlying, 0.10 × option_premium)` |
+| Maker | `min(0.0003 × notional_underlying, 0.10 × option_premium)`; tier 2 may use `0.0002` |
+| GST | `0.18 × exchange_fee` |
+| TDS (Section 194S) | `0.01 × applicable transfer consideration`, where applicable |
+| 30% VDA | external reporting note on gross positive P&L; not a net deduction |
+| Funding | `round(notional × funding_rate_e8 / 10^8)` per 8-hour cycle |
+
+Each component is rounded `ROUND_HALF_UP` to the settlement atomic unit before
+summation. `cost_model_version` is stored on every order, position and trade.
+
+### 5.2 Slippage
+
+Applied once, inside the fill:
+
+```text
+slippage_atomic = max(
+    ceil(0.25 × bid_ask_spread_atomic),
+    ceil(0.0020 × ltp_atomic)
+)
+```
+
+Slippage is never a friction line.
+
+### 5.3 Net settlement
+
+```text
+net_pnl = gross_pnl − exchange_fee − GST − TDS − funding
+```
+
+`0` is an exact scratch: `>0` WIN, `<0` LOSS.
+
+### 5.4 Versioned ambiguity
+
+The maker tier, TDS applicability/base and per-contract funding convention are
+versioned configuration. They are not guessed in code. If the relevant schedule
+is unset or expired, the risk gate is `FAIL-CLOSED`.
+
+---
+
+## 6. POSITION AND POWER GUARDS
+
+- `POWER_OFF` is refused while any position has `status <> 'CLOSED'`.
+- The rule is enforced in application logic and in `trg_power_off_guard`.
+- A partial close, manual-control position or unsettled expiry blocks power-off.
+- `POWER_OFF` terminates workers and closes all sockets; idle CPU is `0.0%`.
+- On restart, positions are reconciled before any new entry is authorized.
+
+---
+
+## 7. FROZEN CONTRACTS
+
+### 7.1 `risk_events` (append-only)
+
+```text
+id, created_at, gate_id, candidate_id, verdict, reason,
+metrics_json, cost_model_version
+```
+
+`UPDATE` and `DELETE` are prohibited.
+
+### 7.2 Candidate evaluation order
+
+```text
+strategy eligibility → regime → L_max/R_plan/R_contract
+→ fees/funding → Gate 1…Gate 7 → execution
+```
+
+Any failure before the terminal execution step produces a veto, not a partial
+order.

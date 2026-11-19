@@ -4,6 +4,42 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.3.0-INIT — CONSTITUTION & CRYPTO-MATH FREEZE
+
+### Added
+
+- `SANDWICH_CONSTITUTION.md` `1.0.0-LOCKED` with the ten inviolable articles:
+  paper isolation, no backtesting, 7-day horizon, 20 strategies, 6 regimes,
+  +10/−5 scoring, 50-trade ceiling, fail-closed Layer 4, 24/7 holding horizons,
+  and PowerGate zero-CPU idle.
+- `LEARNING_ENGINE.md` `1.0.0-LOCKED`: 120-bucket registers, atomic win/loss SQL,
+  exact-scratch law, `R_plan`/`R_contract`, Delta fee/slippage formulas,
+  Welford diagnostics and the Student's t LCB table.
+- `RISK_MANAGEMENT.md` `1.0.0-LOCKED`: seven pre-trade gates, fail-closed
+  protocol, family maximum holding horizons, 08:00 UTC settlement buffer and
+  funding/cost treatment.
+- `MARKET_REGIMES.md` `1.0.0-LOCKED`: six regimes, G0–G7 waterfall, 2,016-bar
+  cap, 160-bar warm-up and fail-closed `INSUFFICIENT_DATA`.
+- `DECISIONS.md` `4.0.0-LOCKED`: ADR-001–ADR-007 freezing port 6262, the 120
+  buckets and the crypto math.
+- `DATABASE_SCHEMA.md` `2.1.0-LOCKED`: frozen Phase 2 contract for
+  `strategy_regime_matrix`, `score_events`, `trades`, `market_candles` and
+  `risk_events`.
+
+### Freeze rules
+
+- Sizing is locked at one baseline contract per parent trade.
+- The daily target is a 50-trade hunting ceiling, never a quota.
+- Net vega is a fail-closed configured gate; absence of a cap is a veto.
+- The physical DDL block and generated migration are unchanged in this phase.
+  No application code, strategy files or new migrations were generated.
+- All new documents are root canonical and mirrored byte-identically into
+  `docs/`.
+
+---
+
+---
+
 ## 2026-11-19 — 0.2.0-INIT — DELTA INDIA CRYPTO PIVOT
 
 ### Changed

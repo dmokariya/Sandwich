@@ -1,12 +1,14 @@
 # SANDWICH — ARCHITECTURE
 
 **Document ID:** `DOC-SW-ARCH-001`  
-**Version:** `2.0.0-DRAFT`  
-**Status:** `OWNER BASELINE — CRYPTO PIVOT, PENDING RATIFICATION`  
+**Version:** `3.0.0-LOCKED`  
+**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.2.0-INIT`
 
 This document fixes the Delta Exchange India gateway, 24/7 lifecycle, PowerGate,
 persistence, risk, fees, regimes and the twenty BTC/ETH strategy contracts.
+The normative math is frozen in `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md` and
+`MARKET_REGIMES.md`; this document is the implementation blueprint.
 
 > Runtime implementation of ingestion, evaluation, risk and execution is Phase 2.
 > Phase 1 remains the governed scaffold: loopback port 6262, SQLite harness,
@@ -192,6 +194,23 @@ Rules:
 6. An expired contract may never remain open.
 7. `POWER_OFF` still refuses while any position is non-`CLOSED`.
 
+The operational hunting target is **50 paper trades per synthetic epoch**, a
+ceiling strictly subordinate to Layer 4. No forced or synthetic trade is
+permitted.
+
+Maximum holding horizon by family is frozen in `RISK_MANAGEMENT.md`:
+
+| Family | Maximum hold |
+|---|---|
+| Scalp | 30 minutes |
+| Momentum | 4 hours |
+| Directional spread | 8 hours |
+| Range / theta | 12 hours |
+| Volatility event | 4 hours |
+| Calendar | 72 hours or near-expiry settlement |
+
+All non-calendar families exit by `min(family cap, expiry − 15 minutes)`.
+
 A full-day bar count is 288 five-minute bars. The seven-day ceiling is 2,016
 bars; 160 bars is the warm-up, not a session boundary.
 
@@ -326,12 +345,12 @@ Every candidate must pass every gate. One failure is a veto.
    normalised contracts per underlying, including the candidate and any perp
    hedge.
 6. **Aggregate tail risk** — `Σ R_contract` per underlying ≤ 35.0% of equity.
-7. **Oracle and volatility guards**:
+7. **Vega and oracle integrity**:
+   - veto if `|net vega|` exceeds the configured crypto cap; an unset cap is
+     `FAIL-CLOSED`;
    - veto if absolute mark/index divergence exceeds 1.0%;
    - veto if mark or index is stale beyond 5 seconds;
-   - No non-crypto volatility index is used;
-   - the net vega cap and volatility-shock thresholds are versioned crypto
-     parameters, not fiat-currency constants;
+   - no non-crypto volatility index is used;
    - funding accrual is included in equity before the check.
 
 A missing, failed or indeterminate verdict is a veto. A perp hedge counts toward
@@ -351,9 +370,9 @@ friction_atomic = exchange_fee
 
 | Component | Formula / source |
 |---|---|
-| Exchange fee | versioned maker/taker rate on premium or futures notional; Delta schedule |
+| Exchange fee (options) | `min(0.0003 × notional_underlying, 0.10 × option_premium)`; maker tier 2 may use `0.0002` |
 | GST | 18.0% of applicable exchange/brokerage fees |
-| TDS (Section 194S) | 1.0% where applicable; scope/base from versioned schedule |
+| TDS (Section 194S) | `0.01 × applicable transfer consideration`, where applicable |
 | VDA 30% | reporting provision on gross positive paper P&L; not silently deducted |
 | Funding | not a fee; accrued at 00/08/16 UTC into P&L |
 
@@ -480,23 +499,18 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
    point value is hard-coded for BTC or ETH.
 4. `L_max` is computed at construction in the settlement atomic unit, frozen in
    `max_contractual_risk_atomic`, and never widened.
-5. Universal sizing:
-
-   ```text
-   lots = floor( min(0.02 × equity_atomic, per_trade_cap_atomic)
-                 / L_max_atomic )
-   ```
-
-   The absolute per-trade cap is a versioned owner parameter; one lot is allowed
-   only when its `L_max` fits the cap.
+5. Sizing is locked at **one baseline contract** per parent trade. Neither Layer 3
+   diagnostics nor score, vega or regime state may increase or decrease it.
 6. Perpetual futures may be used only as a delta hedge or reference. They count
    toward all risk limits and cannot be a standalone strategy.
 7. Indicators use only the canonical parameters in §10.2.
 8. Regime eligibility is exactly the listed set; every other regime is
    ineligible.
 9. A trade is attributed to its entry regime forever.
-10. Options may be held to settlement; no daily forced close is implied by these
-    contracts.
+10. Positions obey the family maximum holding horizon in `RISK_MANAGEMENT.md`.
+    Calendar structures may run to near-expiry settlement; all other families
+    exit by `min(family cap, expiry − 15 minutes)`. No blanket daily close is
+    implied.
 
 ### 11.2 Contract register
 

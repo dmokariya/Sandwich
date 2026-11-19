@@ -1,8 +1,8 @@
 # SANDWICH — PROJECT OVERVIEW
 
 **Document ID:** `DOC-SW-OVERVIEW-001`  
-**Version:** `2.0.0-DRAFT`  
-**Status:** `OWNER BASELINE — CRYPTO PIVOT, PENDING RATIFICATION`  
+**Version:** `3.0.0-LOCKED`  
+**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.2.0-INIT`
 
 ---
@@ -114,18 +114,25 @@ crypto volatility:
 - concurrent positions: ≤ 8 portfolio, ≤ 2 per strategy;
 - net directional delta: ≤ 2.50 normalised contracts per underlying;
 - aggregate tail risk: ≤ 35.0% of equity per underlying;
+- net vega: configured cap; unset cap = fail-closed;
 - mark/index divergence: veto above 1.0% or stale oracle > 5 s;
 - funding and perpetual exposure included in equity and tail risk.
 
-A missing, stale or indeterminate verdict is a veto. There is no forced daily
-trade quota; the hunting ceiling is an operational limit, never a reason to force
-a low-conviction entry or fabricate a fill.
+Sizing is locked at one baseline contract per parent trade. A missing, stale or
+indeterminate verdict is a veto. The daily **50-trade hunting ceiling** is
+strictly subordinate to every gate; no low-conviction entry or fabricated fill
+is permitted to meet it.
+
+Maximum holding horizon by family: scalp 30 min; momentum 4 h; directional
+spread 8 h; range/theta 12 h; volatility event 4 h; calendar 72 h or near-expiry
+settlement. Non-calendar families exit by `min(family cap, expiry − 15 min)`.
 
 ---
 
 ## 7. FEES AND TAXES
 
-- Delta maker/taker fees are versioned parameters, not hard-coded constants.
+- Delta option taker: `min(0.0003 × notional_underlying, 0.10 × option_premium)`.
+- Delta option maker: same cap; tier 2 may use `0.0002`.
 - GST is 18% of applicable exchange/brokerage fees.
 - TDS under Section 194S is 1% where applicable; scope and base are versioned.
 - The 30% VDA flat-tax rate is a reporting provision on gross positive paper P&L;
