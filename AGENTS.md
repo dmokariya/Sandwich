@@ -31,7 +31,9 @@ These rules apply to every agent working in this repository.
   validation.
 - The authorized Phase 3.3 module is `app/domain/sentinel.py`: the air-gapped
   seven-gate Layer 4 Sentinel and append-only `risk_events` audit wrapper.
-  Do not add live signal evaluation, order matching or execution.
+- The authorized Phase 4.1 module is `app/engine/scorecard.py`: R-multiple
+  classification, atomic 10-step score updates and observational Welford/LCB
+  diagnostics. Do not add matcher, pipeline or horology until authorized.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;

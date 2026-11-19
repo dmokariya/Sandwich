@@ -1,13 +1,13 @@
 # SANDWICH — LEARNING ENGINE
 
 **Document ID:** `DOC-SW-MATH-001`  
-**Version:** `1.2.0-LOCKED`  
+**Version:** `1.3.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layers 1, 2 and 3. Layer 4 is in `RISK_MANAGEMENT.md`.
 
-This document freezes the forward-learning mathematics. It contains no
-application code and no live trading path. Every monetary value is an integer in
-the declared atomic unit.
+This document freezes the forward-learning mathematics. The Phase 4.1
+implementation is `app/engine/scorecard.py`; it must match this document exactly.
+Every monetary value is an integer in the declared atomic unit.
 
 ---
 

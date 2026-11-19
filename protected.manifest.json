@@ -1,16 +1,16 @@
 {
   "note": "Pinned SHA-256 hashes for frozen governance documents. Update only with an owner amendment and `make pin`.",
-  "version": "3.7.0",
+  "version": "3.8.0",
   "protected": {
     "docs/SANDWICH_CONSTITUTION.md": "178bf0a5753977033e287c42d454f4d986ca1653922ff49992ae7abb27985fa7",
-    "docs/PROJECT_OVERVIEW.md": "3837e1453fa27d193f712b40f084c41f0cb3eb9dde6e3862457da720383aeaa2",
-    "docs/LEARNING_ENGINE.md": "c69eca4be2cb5b87d1e5f29651854495bb23b5936451196d48a7e4c3ca51afb5",
+    "docs/PROJECT_OVERVIEW.md": "2289e65dc1569d77780d3063a39f4c1c50e01e11768dd69cf386fda976ea869a",
+    "docs/LEARNING_ENGINE.md": "9ec1686536d358f103efd362e70e71c0f1abb0904fec163ad6b67e877c0045ae",
     "docs/RISK_MANAGEMENT.md": "cd809fc13ce9f260c8044774e4a503bb166870df2a9928a663ff8b6216f304be",
     "docs/MARKET_REGIMES.md": "495be56e9a3c705583f66cbaf07a90c4f72702bd8d0830ef3a0559b79fc1dd7b",
-    "docs/ARCHITECTURE.md": "34a6af38895bb4080e73c2ecc24cf3f700a9fd77f97b5c2631c3b8305e9d0c13",
+    "docs/ARCHITECTURE.md": "7c85739c8514b03951f93c5a04524dd4791283cf19bca2e635b33c2699345ba8",
     "docs/DECISIONS.md": "9e0c67bbab7c83ad7d9fe6a6b919ce0596e7a1ed9999eccf8dbf294e9a609c8c",
     "docs/OPEN_QUESTIONS.md": "818579fce011e4065ad6dd6f61a06dcd64a618c175baa74e9d6c6ccab6433f54",
     "docs/DATABASE_SCHEMA.md": "8ebfb24dd7f94be24ffb2e63b39777f2bfb07d7af333e5ea29460630083922eb",
-    "docs/AGENTS.md": "075fb200300c35a869fb70bdfe6e5271c000dfc1645b3a2ab3f20ee70696ad79"
+    "docs/AGENTS.md": "651b0c90f7d1d1a42b2e857eba65c647da15057a454de1d424dc14a0d8dad6fa"
   }
 }

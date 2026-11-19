@@ -24,6 +24,38 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.12.0-PHASE4-STEP1 — EXPERIENCE SCORECARD
+
+### Added
+
+- `app/engine/scorecard.py`: atomic Article VI scorecard over
+  `strategy_regime_matrix` and `score_events`.
+- Exact R-multiple classification at `+0.35` / `-0.10` with a neutral scratch
+  band, before any counter mutation.
+- 10-step integer `+10` / `-5` promotions and demotions, with the opposite
+  counter untouched.
+- Single `BEGIN IMMEDIATE` transaction covering bucket update and append-only
+  `score_events` insert; duplicate `trade_id` rolls the whole trade back.
+- Observational Welford mean/sample variance/sample standard deviation and
+  one-sided 95% Student's t LCB (`1.645` above 30 samples).
+- 12 targeted tests covering boundaries, 10-win/10-loss cycles, scratch behavior,
+  duplicate rollback, unknown buckets, invalid risk inputs, Welford/LCB and
+  append-only events.
+
+### Boundaries
+
+- No matcher, pipeline, horology or execution engine yet.
+- No database migration.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.11.0-PHASE3-STEP3 — LAYER 4 SENTINEL
 
 ### Added

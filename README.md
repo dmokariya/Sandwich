@@ -58,6 +58,7 @@ make backup
 | G0–G7 regime classifier | `app/domain/regimes.py` | Implemented (Phase 3.1) |
 | 20 bounded option contracts | `app/domain/strategies.py` | Implemented (Phase 3.2) |
 | Layer 4 risk Sentinel | `app/domain/sentinel.py` | Implemented (Phase 3.3) |
+| Experience scorecard | `app/engine/scorecard.py` | Implemented (Phase 4.1) |
 | Domain execution logic | — | Deliberately absent |
 
 ---
