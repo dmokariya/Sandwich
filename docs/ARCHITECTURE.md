@@ -747,7 +747,8 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 | Delta public REST/WS adapter | IMPLEMENTED (Step 2) |
 | Live ingestion worker | PENDING |
 | PowerStation state webhook | IMPLEMENTED (Step 3) |
-| Regime classifier, 20 strategy evaluators | PENDING |
+| G0–G7 regime classifier | IMPLEMENTED |
+| 20 strategy evaluators | PENDING |
 | Layer 4 crypto sentinel | PENDING |
 | Fee/tax/funding engine | PENDING |
 | Multi-leg paper execution | PENDING |

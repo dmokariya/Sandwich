@@ -24,6 +24,39 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.9.0-PHASE3-STEP1 — REGIME ENGINE
+
+### Added
+
+- `app/domain/regimes.py`: stateless G0–G7 classifier with `Bar`,
+  `RegimeFeatures`, `RegimeEvaluation`, `compute_features`,
+  `classify_features` and `evaluate_regime`.
+- Frozen 160-bar warm-up, 20-sample ATR percentile guard, 2,016-bar rolling cap
+  and 5-second feed-latency guard.
+- EMA20 3-bar slope, ADX/±DI(14), ATR(14), ATR(20) Keltner channels,
+  Bollinger(20, 2σ), BBW percentile, volume SMA20 and ATR contraction.
+- G1 requires ATR contraction; G2 requires an actual BBW 80th-percentile
+  crossing; G5 is REG-03; G6 is REG-04; G7 returns `INSUFFICIENT_DATA`.
+- 16 deterministic synthetic-bar tests covering G0, G1–G7, trend/range paths,
+  feed latency, invalid OHLC, duplicates and the 2,016-bar cap.
+
+### Boundaries
+
+- No strategy evaluator and no Layer 4 sentinel yet.
+- No database migration.
+- The Phase 3 roadmap's 1-bar slope and G7 fallback were not adopted because they
+  contradict the frozen `MARKET_REGIMES.md` and Article V.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: passes, with the live 6262 smoke tests skipped while the existing
+  instance owns the port.
+
+---
+
+---
+
 ## 2026-11-19 — 0.8.0-MATH-AMENDMENT — R-MULTIPLE HURDLE & PRIORITY
 
 ### Amended

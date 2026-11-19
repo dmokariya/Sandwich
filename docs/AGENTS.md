@@ -24,6 +24,9 @@ These rules apply to every agent working in this repository.
   touch private routes.
 - The authorized Phase 2 Step 3 surface is `POST /api/power/state`, loopback-only,
   `source=POWERSTATION`, validated through the same State Sentinel.
+- The authorized Phase 3.1 module is `app/domain/regimes.py`, implementing the
+  frozen G0–G7 waterfall exactly. Do not add strategies or the Layer 4 sentinel
+  until their steps are authorized.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;

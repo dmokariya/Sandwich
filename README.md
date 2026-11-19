@@ -55,6 +55,7 @@ make backup
 | CI doctrine gates | `tools/ci/verify.py` | Implemented |
 | Read-only Delta REST/WS adapter | `app/adapters/delta_client.py` | Implemented (Step 2) |
 | PowerStation state webhook | `POST /api/power/state` | Implemented (Step 3) |
+| G0–G7 regime classifier | `app/domain/regimes.py` | Implemented (Phase 3.1) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

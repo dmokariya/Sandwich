@@ -6,7 +6,8 @@
 **Authority:** Article V and the G0–G7 waterfall.
 
 This document freezes the six canonical crypto regimes and the deterministic
-classification waterfall. It contains no application code.
+classification waterfall. The Phase 3.1 implementation is
+`app/domain/regimes.py`; it must match this document exactly.
 
 ---
 
