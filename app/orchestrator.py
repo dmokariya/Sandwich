@@ -335,14 +335,11 @@ class Orchestrator:
                 " WHERE status <> 'CLOSED'").fetchone()[0])
             daily_trades = pipeline.daily_trade_count(self.conn, now)
             net_vega = self._net_vega_locked()
+            # Only the live classification is telemetry. Falling back to the
+            # most recent CLASSIFIED row would show a stale regime whenever the
+            # current bar is G7 / INSUFFICIENT_DATA.
             regime_id = (self.current_regime.regime_id
                          if self.current_regime is not None else None)
-            if regime_id is None:
-                latest = self.conn.execute(
-                    "SELECT regime_id FROM market_regime_history"
-                    " WHERE status = 'CLASSIFIED' ORDER BY evaluated_at DESC,"
-                    " id DESC LIMIT 1").fetchone()
-                regime_id = latest[0] if latest is not None else None
         evaluating = bool(
             scanning or (scan_at is not None
                          and (now - scan_at).total_seconds() < 2))

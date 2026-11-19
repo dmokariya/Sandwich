@@ -23,6 +23,10 @@ from app.engine import matcher
 UTC = dt.timezone.utc
 DAILY_CEILING = 50
 MAX_PROPOSALS_PER_CYCLE = 200
+# Number of adjacent strikes examined on each side of ATM when deriving the
+# tradable strike-width unit. Venue ladders widen in the wings and may insert
+# half-step strikes, so the width must come from the money, not the tail.
+ATM_WIDTH_WINDOW = 5
 
 
 class PipelineError(ValueError):
@@ -98,6 +102,39 @@ def eligible_strategy_ids(regime_id: str) -> List[str]:
     """
     return [spec.strategy_id for spec in strategies.STRATEGIES
             if regime_id in spec.eligible_regimes]
+
+
+def atm_strike_width(strikes: Sequence[int], atm_index: int) -> int:
+    """Return the tradable strike-width unit around the money.
+
+    Venue ladders are not uniformly spaced: wings widen and a few strikes
+    adjacent to ATM may be inserted at half a step. Taking the smallest gap
+    anywhere on the ladder targets strikes that are not listed, so every leg
+    with a non-zero offset fails closed. The modal gap in the window centred
+    on ATM is the interval the contract register calls ``W``.
+    """
+    if len(strikes) < 2:
+        return 0
+    left = max(0, atm_index - ATM_WIDTH_WINDOW)
+    right = min(len(strikes), atm_index + ATM_WIDTH_WINDOW + 1)
+    window = strikes[left:right]
+    gaps = [b - a for a, b in zip(window, window[1:]) if b > a]
+    if not gaps:
+        return 0
+    counts: Dict[int, int] = {}
+    for gap in gaps:
+        counts[gap] = counts.get(gap, 0) + 1
+    best = max(counts.values())
+    candidates = [gap for gap, count in counts.items() if count == best]
+    local = []
+    if atm_index + 1 < len(strikes):
+        local.append(strikes[atm_index + 1] - strikes[atm_index])
+    if atm_index > 0:
+        local.append(strikes[atm_index] - strikes[atm_index - 1])
+    for gap in local:
+        if gap in candidates:
+            return gap
+    return candidates[0]
 
 
 class ForwardProposalResolver:
@@ -256,8 +293,10 @@ class ForwardProposalResolver:
             if ticker is not None and ticker.index_price_micro_usdt:
                 spot = ticker.index_price_micro_usdt
                 break
-        atm = min(strikes, key=lambda value: abs(value - spot))
-        width = min(b - a for a, b in zip(strikes, strikes[1:]) if b > a)
+        atm_index = min(range(len(strikes)),
+                        key=lambda index: abs(strikes[index] - spot))
+        atm = strikes[atm_index]
+        width = atm_strike_width(strikes, atm_index)
         if width <= 0:
             return None
         by_key = {(row[6], row[2], row[3]): row for row in rows}

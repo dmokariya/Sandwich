@@ -4,6 +4,32 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — ATM STRIKE-WIDTH RESOLUTION FIX
+
+### Fixed
+
+- `app/engine/pipeline.py`: the structural resolver derived `W` from the
+  smallest adjacent strike gap anywhere on the expiry ladder. Venue ladders
+  widen in the wings and insert half-step strikes, so on BTC the money ladder
+  is 200 USDT while the tail contains 100-USDT gaps; `W` collapsed to 100 and
+  every leg with a non-zero offset targeted an unlisted strike. Fourteen of the
+  twenty contracts could never resolve on the primary underlying. `W` is now
+  the modal adjacent gap in the window centred on ATM (`atm_strike_width`).
+  No strategy, trigger, sizing, Sentinel or ceiling logic changed.
+- `tests/unit/test_pipeline.py`: cover the non-uniform ladder directly (the
+  helper returns the money step, and an offset leg resolves at ATM+1W).
+
+### Changed
+
+- `app/orchestrator.py`: `telemetry_snapshot()` no longer falls back to the
+  most recent `CLASSIFIED` history row when the live regime is G7. The status
+  bar now reports the genuine live classification (or nothing) instead of a
+  stale regime id while the regime panel correctly shows `INSUFFICIENT_DATA`.
+- `tests/unit/test_orchestrator.py`: assert telemetry reports `None` when the
+  live evaluation is `INSUFFICIENT_DATA`, even with classified history present.
+
+---
+
 ## 2026-11-19 — OPERATIONAL TELEMETRY BAR AND TOAST ALERTS
 
 ### Added

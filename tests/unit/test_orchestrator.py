@@ -11,7 +11,7 @@ from decimal import Decimal
 
 from app import db, state
 from app.adapters import delta_client
-from app.domain import sentinel
+from app.domain import regimes, sentinel
 from app.engine import bootstrap, matcher, pipeline
 from app.orchestrator import CandleRing, Orchestrator
 
@@ -330,6 +330,21 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(payload["caps"]["open_positions_limit"], 8)
         self.assertEqual(payload["caps"]["daily_limit"], 50)
         self.assertEqual(payload["caps"]["vega_cap_text"], "5.0")
+
+    def test_telemetry_does_not_show_a_stale_classified_regime(self):
+        self.conn.execute(
+            "INSERT INTO market_regime_history (instrument_symbol,"
+            " candle_open_at, status, regime_id, matched_rule, bars_5m,"
+            " indicators_json, evaluated_at)"
+            " VALUES ('BTCUSD','2026-11-19T17:15:00.000Z','CLASSIFIED',"
+            " 'REG-02','G4',2016,'{}','2026-11-19T17:15:01.000Z')")
+        self.orchestrator.current_regime = regimes.RegimeEvaluation(
+            regime_id=None, regime_name=regimes.INSUFFICIENT,
+            gate_matched="G7", bar_count=2016, adx=None, plus_di=None,
+            minus_di=None, ema_20=None, ema_slope=None, atr_14=None,
+            atr_percentile=None, bbw_percentile=None, in_squeeze=False)
+        payload = self.orchestrator.telemetry_snapshot()
+        self.assertIsNone(payload["scan"]["regime_id"])
 
     def test_pipeline_events_are_formatted_for_toasts(self):
         class ReportingPipeline:

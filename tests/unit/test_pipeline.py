@@ -246,6 +246,41 @@ class StructuralAndResolverTests(unittest.TestCase):
         quantities = [leg.quantity for leg in proposals[0].parent_order.legs]
         self.assertEqual(quantities, [1, 2, 1])
 
+    def test_atm_strike_width_ignores_narrower_wing_gaps(self):
+        strikes = [90_000_000, 90_500_000, 100_000_000, 101_000_000,
+                   102_000_000, 103_000_000, 104_000_000]
+        width = pipeline.atm_strike_width(strikes, strikes.index(100_000_000))
+        self.assertEqual(width, 1_000_000)
+
+    def test_offset_leg_resolves_on_non_uniform_strike_ladder(self):
+        # A 500-USDT gap in the far wing used to collapse W to 500, pushing
+        # every offset leg onto strikes that are not listed. The money ladder
+        # is 1,000 USDT wide, so STRAT-12 must resolve at ATM+1W.
+        strikes = {
+            "C-BTC-90000-261231": 90_000_000,
+            "C-BTC-90500-261231": 90_500_000,
+            "C-BTC-100000-261231": 100_000_000,
+            "C-BTC-101000-261231": 101_000_000,
+            "C-BTC-102000-261231": 102_000_000,
+            "C-BTC-103000-261231": 103_000_000,
+            "C-BTC-104000-261231": 104_000_000,
+        }
+        for symbol, strike in strikes.items():
+            self.seed_instrument(symbol, strike)
+        tickers = {name: Ticker(
+            name, 1_000_000, 100_000_000, 9_900, 10_000,
+            "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"))
+            for name in strikes}
+        books = {name: book(name) for name in strikes}
+        resolver = pipeline.ForwardProposalResolver(
+            self.conn, tickers=tickers)
+        resolver.current_time_utc = now()
+        proposals = resolve(resolver, regime(), books, ["STRAT-12"])
+        self.assertEqual(len(proposals), 1)
+        leg = proposals[0].parent_order.legs[0]
+        self.assertEqual(leg.strike_price_micro_usdt, 101_000_000)
+
     def seed_instrument(self, symbol, strike, underlying="BTC"):
         self.conn.execute(
             "INSERT OR REPLACE INTO instruments (instrument_symbol, underlying,"
