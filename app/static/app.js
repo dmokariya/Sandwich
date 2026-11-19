@@ -5,12 +5,206 @@
   var snapshotState = "POWER_OFF";
   var lastBreakOpen = false;
   var lastDashboard = null;
+  var lastIo = null;
+  var lastEventId = 0;
+  var eventsSeen = false;
+  var countdownTimer = null;
 
   function byId(id) { return document.getElementById(id); }
 
   function text(id, value) {
     var node = byId(id);
     if (node) { node.textContent = value == null ? "—" : String(value); }
+  }
+
+  function exactMicro(value) {
+    if (value == null || value === "") { return "—"; }
+    var raw = String(value);
+    var negative = raw.charAt(0) === "-";
+    if (negative) { raw = raw.slice(1); }
+    if (!/^[0-9]+$/.test(raw)) { return "—"; }
+    while (raw.length < 7) { raw = "0" + raw; }
+    var whole = raw.slice(0, raw.length - 6);
+    var fraction = raw.slice(raw.length - 6).replace(/0+$/, "");
+    return (negative ? "-" : "") + whole + (fraction ? "." + fraction : "");
+  }
+
+  function setStatus(id, value, tone) {
+    var node = byId(id);
+    if (!node) { return; }
+    node.textContent = value == null ? "—" : String(value);
+    node.className = "tb-v" + (tone ? " " + tone : "");
+  }
+
+  function flashIo(value) {
+    if (value == null) { return; }
+    if (lastIo !== null && value !== lastIo) {
+      var diode = byId("tb-diode");
+      if (diode) {
+        diode.classList.remove("active");
+        void diode.offsetWidth;
+        diode.classList.add("active");
+      }
+    }
+    lastIo = value;
+  }
+
+  function startCountdown(payload) {
+    if (countdownTimer) {
+      window.clearTimeout(countdownTimer);
+      countdownTimer = null;
+    }
+    var scan = payload.scan || {};
+    var power = (payload.engine || {}).power || snapshotState;
+    if (power === "POWER_OFF") {
+      text("tb-scan-left", " (—)");
+      return;
+    }
+    if (scan.state === "EVALUATING") {
+      text("tb-scan-left", "");
+      return;
+    }
+    var base = Number(scan.seconds_left);
+    if (!isFinite(base)) {
+      text("tb-scan-left", " (—)");
+      return;
+    }
+    var startedAt = Date.now();
+    function tick() {
+      if (snapshotState === "POWER_OFF") {
+        countdownTimer = null;
+        return;
+      }
+      var elapsed = Math.floor((Date.now() - startedAt) / 1000);
+      var left = Math.max(0, base - elapsed);
+      text("tb-scan-left", " (" + left + "s)");
+      countdownTimer = window.setTimeout(tick, 1000);
+    }
+    tick();
+  }
+
+  function renderTelemetry(payload) {
+    if (!payload) { return; }
+    var engine = payload.engine || {};
+    var feed = payload.feed || {};
+    var ring = payload.ring || {};
+    var scan = payload.scan || {};
+    var caps = payload.caps || {};
+    var power = engine.power || snapshotState;
+
+    setStatus("tb-power", power === "POWER_OFF" ? "OFF" : "ON",
+      power === "POWER_OFF" ? "bad" : "ok");
+    var powerNode = byId("tb-power");
+    if (powerNode) { powerNode.title = power; }
+    setStatus("tb-auto", engine.autotrader || "STOPPED",
+      engine.autotrader === "RUNNING" ? "ok" : "muted");
+    text("tb-balance", engine.paper_balance_text != null
+      ? engine.paper_balance_text
+      : exactMicro(engine.paper_balance_micro_usdt));
+
+    var ws = feed.status || "OFFLINE";
+    setStatus("tb-ws", ws, ws === "CONNECTED" ? "ok"
+      : (ws === "OFFLINE" ? "muted" : "warn"));
+    text("tb-pulse", feed.pulse == null ? 0 : feed.pulse);
+    text("tb-latency", feed.latency_ms == null ? "—" : feed.latency_ms);
+
+    text("tb-btc", ring.btc_bars == null ? 0 : ring.btc_bars);
+    text("tb-eth", ring.eth_bars == null ? 0 : ring.eth_bars);
+    setStatus("tb-warmup", ring.warmup || "PENDING",
+      ring.warmup === "SATISFIED" ? "ok" : "warn");
+
+    var evaluating = scan.state === "EVALUATING";
+    setStatus("tb-scan", evaluating ? "EVALUATING 5m BAR..." : "IDLE",
+      evaluating ? "info" : "muted");
+    setStatus("tb-regime", scan.regime_id || "—",
+      scan.regime_id ? "info" : "muted");
+
+    text("tb-active", caps.open_positions == null ? 0 : caps.open_positions);
+    text("tb-active-limit", caps.open_positions_limit == null
+      ? "—" : caps.open_positions_limit);
+    text("tb-daily", caps.daily_trades == null ? 0 : caps.daily_trades);
+    text("tb-daily-limit", caps.daily_limit == null ? "—" : caps.daily_limit);
+    text("tb-vega", caps.net_vega_text == null ? "—" : caps.net_vega_text);
+    text("tb-vega-cap", caps.vega_cap_text || "5.0");
+
+    flashIo(feed.io);
+    startCountdown(payload);
+  }
+
+  function showToast(event) {
+    var stack = byId("toast-stack");
+    if (!stack) { return; }
+    while (stack.children.length >= 5) {
+      stack.removeChild(stack.firstChild);
+    }
+    var node = document.createElement("div");
+    node.className = "toast";
+    node.setAttribute("data-accent", event.accent || "cyan");
+
+    var head = document.createElement("div");
+    head.className = "toast-head";
+    var kind = document.createElement("span");
+    kind.className = "toast-kind";
+    kind.textContent = String(event.kind || "telemetry").toUpperCase();
+    var stamp = document.createElement("span");
+    stamp.className = "toast-time";
+    stamp.textContent = event.at ? String(event.at).slice(11, 19) + " UTC" : "";
+    head.appendChild(kind);
+    head.appendChild(stamp);
+
+    var message = document.createElement("div");
+    message.className = "toast-message";
+    message.textContent = event.message || "";
+
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.textContent = "×";
+    close.setAttribute("aria-label", "Dismiss notification");
+
+    node.appendChild(head);
+    node.appendChild(message);
+    node.appendChild(close);
+
+    var dismissed = false;
+    function dismiss() {
+      if (dismissed || !node.parentNode) { return; }
+      dismissed = true;
+      node.classList.add("leaving");
+      window.setTimeout(function () {
+        if (node.parentNode) { node.parentNode.removeChild(node); }
+      }, 180);
+    }
+    close.addEventListener("click", function (clickEvent) {
+      clickEvent.stopPropagation();
+      dismiss();
+    });
+    node.addEventListener("click", dismiss);
+
+    stack.appendChild(node);
+    window.setTimeout(dismiss, 6500);
+  }
+
+  function drainEvents(events) {
+    if (!events || !events.length) { return; }
+    var newest = Number(events[events.length - 1].id) || 0;
+    if (newest < lastEventId) {
+      lastEventId = 0;
+      eventsSeen = false;
+    }
+    if (!eventsSeen) {
+      eventsSeen = true;
+      events.slice(-3).forEach(showToast);
+      lastEventId = newest;
+      return;
+    }
+    events.forEach(function (event) {
+      if (!event || typeof event.id !== "number" || event.id <= lastEventId) {
+        return;
+      }
+      lastEventId = event.id;
+      showToast(event);
+    });
   }
 
   function showMessage(message, kind) {
@@ -250,6 +444,10 @@
     renderBuckets(payload.buckets || []);
     renderPositions(payload.positions || []);
     renderChain(payload.chain || {});
+    renderTelemetry(payload.telemetry);
+    if (payload.telemetry) {
+      drainEvents(payload.telemetry.events);
+    }
     if (snapshotState !== "POWER_OFF" && !telemetry) {
       connectTelemetry();
     }

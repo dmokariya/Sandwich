@@ -82,6 +82,27 @@ class GateTests(unittest.TestCase):
         self.assertFalse(decision.authorized)
         self.assertEqual(decision.gate_id, "GATE-3")
 
+    def test_gate4_delta_normalization_uses_contract_multiplier(self):
+        self.assertEqual(
+            st.normalize_delta(D("0.5"), 1, 100_000), D("0.0005"))
+        self.assertEqual(
+            st.normalize_delta(D("0.5"), 1, 1_000_000), D("0.005"))
+        self.assertEqual(
+            st.normalize_delta(D("0.5"), 2, 100_000), D("0.001"))
+        self.assertEqual(
+            st.normalize_delta(D("0.5"), 1_000, 100_000), D("0.5"))
+        for bad in (0, -1, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(st.SentinelError):
+                    st.normalize_delta(D("0.5"), 1, bad)
+
+    def test_gate4_one_btc_contract_is_far_below_cap(self):
+        delta = st.normalize_delta(D("0.50"), 1, 100_000)
+        decision = st.evaluate(
+            candidate(delta_candidate=delta), portfolio(), oracle())
+        self.assertTrue(decision.authorized)
+        self.assertLess(abs(delta), D("2.50"))
+
     def test_gate4_exact_delta_limit_passes_and_above_vetoes(self):
         allowed = st.evaluate(
             candidate(), portfolio(net_delta_by_underlying={"BTC": D("2.0")}),

@@ -23,7 +23,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from app import db, state
 from app.config import Settings
-from app.engine import scorecard
+from app.domain import sentinel
+from app.engine import pipeline, scorecard
 
 MAX_BODY_BYTES = 4096
 POWERSTATION_TARGETS = frozenset({"POWER_ON", "POWER_OFF"})
@@ -37,6 +38,27 @@ STATIC_ASSETS = {
 
 class PortInUseError(RuntimeError):
     """6262 is taken; Sandwich refuses to move to another port."""
+
+
+def format_micro_usdt(value: object) -> Optional[str]:
+    """Render integer micro-USDT as an exact decimal string, never a float."""
+    if value is None:
+        return None
+    try:
+        micro = int(value)
+    except (TypeError, ValueError):
+        return None
+    text = format(Decimal(micro) / Decimal(1_000_000), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _cap_text(micro: object) -> Optional[str]:
+    text = format_micro_usdt(micro)
+    if text is None:
+        return None
+    return text if "." in text else text + ".0"
 
 
 class PowerRequestError(ValueError):
@@ -183,6 +205,73 @@ class Context:
             "evaluated_at": row[3],
         }
 
+    def telemetry(self) -> Dict[str, object]:
+        """Read-only operational telemetry for the fixed status bar."""
+        with self.lock:
+            return self._telemetry_unlocked()
+
+    def _telemetry_unlocked(self) -> Dict[str, object]:
+        if self.market is not None:
+            provider = getattr(self.market, "telemetry_snapshot", None)
+            if callable(provider):
+                try:
+                    payload = provider()
+                    if isinstance(payload, dict):
+                        return payload
+                except Exception:
+                    pass
+        return self._fallback_telemetry_unlocked()
+
+    def _fallback_telemetry_unlocked(self) -> Dict[str, object]:
+        """State-only telemetry: no live feed, no invented ticks."""
+        now = dt.datetime.now(dt.timezone.utc)
+        power = state.load(self.conn)
+        row = self.conn.execute(
+            "SELECT balance_micro_usdt FROM account_balances"
+            " WHERE account_id = ? AND currency = ?",
+            ("PAPER_TRADING_MAIN", "USDT")).fetchone()
+        balance = int(row[0]) if row is not None and row[0] is not None else None
+        caps = sentinel.SentinelConfig()
+        regime = self.latest_regime()
+        try:
+            daily = pipeline.daily_trade_count(self.conn, now)
+        except Exception:
+            daily = 0
+        return {
+            "generated_at": state.now_iso(),
+            "engine": {
+                "power": power.value,
+                "autotrader": ("RUNNING" if power is state.Power.AUTOTRADER_RUNNING
+                               else "STOPPED"),
+                "paper_balance_micro_usdt": balance,
+                "paper_balance_text": format_micro_usdt(balance),
+            },
+            "feed": {
+                "status": "OFFLINE", "pulse": 0, "latency_ms": None, "io": 0,
+            },
+            "ring": {
+                "btc_bars": 0, "eth_bars": 0,
+                "capacity": 2016, "warmup": "PENDING",
+            },
+            "scan": {
+                "state": "IDLE",
+                "seconds_left": (-int(now.timestamp())) % 300,
+                "regime_id": regime.get("regime_id"),
+            },
+            "caps": {
+                "open_positions": int(self.conn.execute(
+                    "SELECT COUNT(DISTINCT trade_id) FROM positions"
+                    " WHERE status <> 'CLOSED'").fetchone()[0]),
+                "open_positions_limit": caps.max_positions,
+                "daily_trades": daily,
+                "daily_limit": pipeline.DAILY_CEILING,
+                "net_vega_micro_usdt": None,
+                "net_vega_text": None,
+                "vega_cap_text": _cap_text(caps.vega_cap_micro_usdt),
+            },
+            "events": [],
+        }
+
     def buckets(self) -> Dict[str, object]:
         with self.lock:
             return self._buckets_unlocked()
@@ -262,6 +351,7 @@ class Context:
                 "buckets": self._buckets_unlocked()["buckets"],
                 "positions": self._positions_unlocked()["positions"],
                 "chain": self._chain_unlocked(),
+                "telemetry": self._telemetry_unlocked(),
             }
 
     def publish(self, payload: Dict[str, object]) -> None:
@@ -384,6 +474,9 @@ def _handler_for(ctx: Context, index_html: bytes):
                 return
             if path == "/api/telemetry":
                 self._telemetry()
+                return
+            if path == "/api/telemetry/status":
+                self._json(HTTPStatus.OK, ctx.telemetry())
                 return
             if path == "/api/dashboard":
                 self._json(HTTPStatus.OK, ctx.dashboard())

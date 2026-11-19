@@ -72,11 +72,17 @@ Breach if ProjectedUtilization > 0.80
 ### Gate 4 — Delta basket limit
 
 ```text
-NetDelta_U = Σ (delta × quantity / contract_multiplier)
+NetDelta_U = Σ (delta × quantity × contract_multiplier)
 Breach if |NetDelta_U| > 2.50
 ```
 
 - Applies separately to BTC and ETH.
+- `contract_multiplier` is the economic contract size stored in 1e-8 units
+  (`100,000` = 0.001 BTC per option lot; `1,000,000` = 0.01 ETH). The cap is in
+  units of the underlying asset and is intentionally unchanged at 2.50.
+- Example: one ATM call with `delta = 0.50` and `quantity = 1` contributes
+  `0.50 × 1 × 0.001 = 0.0005 BTC`. One thousand such contracts contribute
+  `0.50 BTC`, safely below the cap.
 - Includes the candidate and any perpetual hedge.
 - If a delta solver fails or returns NaN, use the conservative proxy:
   deep ITM `±0.90`, ITM `±0.70`, ATM `±0.50`, OTM `±0.30`, deep OTM `±0.10`.

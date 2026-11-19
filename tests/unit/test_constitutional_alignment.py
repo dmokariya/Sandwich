@@ -118,7 +118,8 @@ class ConstitutionalAlignmentTests(unittest.TestCase):
         with mock.patch.object(pipeline.triggers, "trigger_for",
                                return_value=permissive):
             return resolver.resolve_candidate_proposals(
-                regime, books, oracle(), ["STRAT-01"], market_view=object())
+                regime, books, oracle(), ["STRAT-01"],
+                market_views={"BTC": object(), "ETH": object()})
 
     def test_sizing_stays_one_lot_after_extreme_statistics(self):
         eligible_before = pipeline.eligible_strategy_ids("REG-01")

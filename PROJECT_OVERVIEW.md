@@ -106,8 +106,9 @@ The experience score is deliberately decoupled from money:
   statistical;
 - win rate, R-multiple, LCB, sample size, variance and standard deviation are
   observational only;
-- technical triggers are evaluated on one synchronized closed-bar MarketView;
-  a candidate needs both the trigger and the frozen structural contract.
+- technical triggers are evaluated on an independent synchronized closed-bar
+  `MarketView` per underlying; a candidate needs both the trigger and the frozen
+  structural contract.
 
 The score measures operational repeatability, not profitability. It is not a
 return forecast and it never grants risk permission.

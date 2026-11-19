@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Any, Dict, Mapping, Optional
 
 UNDERLYINGS = frozenset({"BTC", "ETH"})
+MULTIPLIER_SCALE = 100_000_000
 
 
 class SentinelError(ValueError):
@@ -48,6 +49,24 @@ def _integer(value: Any, field_name: str, *, minimum: Optional[int] = None) -> i
     if minimum is not None and result < minimum:
         raise SentinelError("{0} must be >= {1}".format(field_name, minimum))
     return result
+
+
+def normalize_delta(delta: Any, quantity: Any,
+                    contract_multiplier_e8: Any) -> Decimal:
+    """Return the underlying-unit delta used by Gate 4.
+
+    ``contract_multiplier_e8`` is the economic contract size stored in 1e-8
+    units (for example 100,000 = 0.001 BTC per contract). The documented Gate 4
+    unit is ``delta * quantity * contract_multiplier`` in underlying units.
+    """
+    value = _decimal(delta, "delta")
+    lots = _integer(quantity, "quantity", minimum=1)
+    multiplier_e8 = _integer(contract_multiplier_e8,
+                             "contract_multiplier_e8", minimum=1)
+    multiplier = Decimal(multiplier_e8) / Decimal(MULTIPLIER_SCALE)
+    if multiplier <= 0:
+        raise SentinelError("contract_multiplier must be positive")
+    return value * Decimal(lots) * multiplier
 
 
 @dataclass(frozen=True)
@@ -335,5 +354,5 @@ def evaluate_and_record(conn: sqlite3.Connection,
 __all__ = [
     "UNDERLYINGS", "SentinelError", "CandidateSnapshot", "PortfolioState",
     "OracleState", "SentinelConfig", "SentinelDecision", "evaluate",
-    "record_decision", "evaluate_and_record",
+    "record_decision", "evaluate_and_record", "normalize_delta",
 ]

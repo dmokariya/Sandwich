@@ -14,7 +14,7 @@ import json
 import sqlite3
 import threading
 from collections import deque
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app import state, web
@@ -26,6 +26,7 @@ UTC = dt.timezone.utc
 MAX_BARS = 2016
 SWEEP_SECONDS = 30
 CHANNELS = ("v2/ticker", "l2_updates", "candlestick_5m")
+EVENT_LIMIT = 40
 
 
 def _utc(value: dt.datetime, field: str) -> dt.datetime:
@@ -40,10 +41,42 @@ def _iso(value: dt.datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def _aligned(stamp: str) -> bool:
+    """True only for a timestamp on a five-minute boundary."""
+    try:
+        text = stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp
+        value = dt.datetime.fromisoformat(text)
+        return (value.minute % 5 == 0 and value.second == 0
+                and value.microsecond == 0)
+    except (TypeError, ValueError):
+        return False
+
+
 def _price(micro_usdt: int) -> str:
     value = (Decimal(micro_usdt) / Decimal(1_000_000)).quantize(
         Decimal("0.000001"))
     return format(value.normalize(), "f")
+
+
+def _r_text(value: object) -> str:
+    """Two-decimal signed R-multiple for telemetry, exact Decimal only."""
+    if value is None:
+        return "—"
+    try:
+        rounded = Decimal(value).quantize(Decimal("0.01"),
+                                          rounding=ROUND_HALF_UP)
+    except Exception:
+        return "—"
+    if rounded > 0:
+        return "+{0}".format(rounded)
+    return format(rounded, "f")
+
+
+def _cap_text(micro: object) -> Optional[str]:
+    text = web.format_micro_usdt(micro)
+    if text is None:
+        return None
+    return text if "." in text else text + ".0"
 
 
 class CandleRing:
@@ -71,6 +104,8 @@ class CandleRing:
             (self.instrument_symbol, self.max_bars)).fetchall()
         self._bars.clear()
         for row in reversed(rows):
+            if not _aligned(row[0]):
+                continue
             self._bars.append(regimes.Bar(
                 candle_open_at=row[0], open=Decimal(row[1]),
                 high=Decimal(row[2]), low=Decimal(row[3]),
@@ -81,11 +116,18 @@ class CandleRing:
         with self._lock:
             return self._add_locked(candle)
 
-    def _add_locked(self, candle: delta_client.Candle) -> bool:
-        if candle.bar_seconds != 300:
-            return False
-        if self._bars and candle.candle_open_at <= self._bars[-1].candle_open_at:
-            return False
+    def backfill(self, candles: Sequence[delta_client.Candle]) -> int:
+        """Insert public history without the live-ring ordering guard, then reload."""
+        with self._lock:
+            for candle in sorted(candles, key=lambda item: item.candle_open_at):
+                if candle.bar_seconds != 300:
+                    continue
+                if not _aligned(candle.candle_open_at):
+                    continue
+                self._insert_locked(candle)
+            return self._hydrate_locked()
+
+    def _insert_locked(self, candle: delta_client.Candle) -> bool:
         underlying = None
         if candle.instrument_symbol.startswith(("C-", "P-")):
             parts = candle.instrument_symbol.split("-")
@@ -110,7 +152,16 @@ class CandleRing:
                  candle.close_micro_usdt, candle.volume_micro_usdt, 300))
         except sqlite3.IntegrityError:
             return False
-        if cursor.rowcount == 0:
+        return cursor.rowcount > 0
+
+    def _add_locked(self, candle: delta_client.Candle) -> bool:
+        if candle.bar_seconds != 300:
+            return False
+        if not _aligned(candle.candle_open_at):
+            return False
+        if self._bars and candle.candle_open_at <= self._bars[-1].candle_open_at:
+            return False
+        if not self._insert_locked(candle):
             return False
         self._bars.append(regimes.Bar(
             candle_open_at=candle.candle_open_at,
@@ -153,6 +204,7 @@ class Orchestrator:
         self.tickers: Dict[str, delta_client.Ticker] = {}
         self.order_books: Dict[str, matcher.OrderBook] = {}
         self.current_regime: Optional[regimes.RegimeEvaluation] = None
+        self.market_views: Dict[str, Optional[signals.MarketView]] = {}
         self.last_pipeline_result: Optional[pipeline.PipelineRunResult] = None
         self.resources = web.ResourceRegistry()
         self._feed_factory = feed_factory or self._default_feed
@@ -178,6 +230,17 @@ class Orchestrator:
         self._feed_thread: Optional[threading.Thread] = None
         self._sweep_thread: Optional[threading.Thread] = None
         self._sweep_stop = threading.Event()
+        # Telemetry is observational only: counters and a bounded event log.
+        # Nothing here participates in matching, risk or database writes.
+        self._telemetry_lock = threading.Lock()
+        self._event_seq = 0
+        self._events: Deque[Dict[str, object]] = deque(maxlen=EVENT_LIMIT)
+        self._feed_status = "OFFLINE"
+        self._pulse = 0
+        self._io_seq = 0
+        self._last_latency_ms: Optional[int] = None
+        self._last_scan_at: Optional[dt.datetime] = None
+        self._scanning = False
 
     def _default_feed(self, on_event: Callable[[Any], None]):
         return delta_client.DeltaWebSocketFeed(
@@ -194,12 +257,169 @@ class Orchestrator:
     def worker_count(self) -> int:
         return len(self.resources)
 
+    def _inc_io(self) -> None:
+        with self._telemetry_lock:
+            self._io_seq += 1
+
+    def _set_feed_status(self, status: str) -> None:
+        with self._telemetry_lock:
+            self._feed_status = status
+
+    def _emit_event(self, kind: str, accent: str, message: str) -> None:
+        """Append one observational event. Never writes to SQLite."""
+        with self._telemetry_lock:
+            self._event_seq += 1
+            self._events.append({
+                "id": self._event_seq,
+                "at": _iso(self._clock()),
+                "kind": kind,
+                "accent": accent,
+                "message": message,
+            })
+
+    def _note_feed_event(self, event: Any) -> None:
+        """Count one processed public event and record genuine feed latency."""
+        age_ms: Optional[int] = None
+        stamp = getattr(event, "timestamp", None)
+        if isinstance(stamp, str) and stamp:
+            try:
+                parsed = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=UTC)
+                age = (self._clock() - parsed.astimezone(UTC)).total_seconds()
+                age_ms = max(0, int(round(age * 1000)))
+            except (TypeError, ValueError):
+                age_ms = None
+        with self._telemetry_lock:
+            self._pulse += 1
+            self._io_seq += 1
+            self._feed_status = "CONNECTED"
+            if age_ms is not None:
+                self._last_latency_ms = age_ms
+
+    def telemetry_snapshot(self) -> Dict[str, object]:
+        """Read-only live state for the dashboard status bar."""
+        now = _utc(self._clock(), "clock")
+        with self._telemetry_lock:
+            running = self._running
+            feed_status = self._feed_status
+            pulse = self._pulse
+            io_seq = self._io_seq
+            latency_ms = self._last_latency_ms
+            scan_at = self._last_scan_at
+            scanning = self._scanning
+            events = list(self._events)
+        if not running:
+            feed_status = "OFFLINE"
+            latency_ms = None
+        elif feed_status != "CONNECTED":
+            feed_status = "RECONNECTING"
+        with self._db_lock:
+            power = self._power
+            row = self.conn.execute(
+                "SELECT balance_micro_usdt FROM account_balances"
+                " WHERE account_id = ? AND currency = ?",
+                (bootstrap.PAPER_ACCOUNT_ID,
+                 bootstrap.SETTLEMENT_CURRENCY)).fetchone()
+            balance = (int(row[0]) if row is not None and row[0] is not None
+                       else None)
+            ring_counts = {
+                symbol: (len(self.rings[symbol].bars())
+                         if symbol in self.rings else 0)
+                for symbol in self.symbols}
+            warmup = bool(self.symbols) and all(
+                ring_counts.get(symbol, 0) >= regimes.WARMUP_BARS
+                for symbol in self.symbols)
+            open_positions = int(self.conn.execute(
+                "SELECT COUNT(DISTINCT trade_id) FROM positions"
+                " WHERE status <> 'CLOSED'").fetchone()[0])
+            daily_trades = pipeline.daily_trade_count(self.conn, now)
+            net_vega = self._net_vega_locked()
+            regime_id = (self.current_regime.regime_id
+                         if self.current_regime is not None else None)
+            if regime_id is None:
+                latest = self.conn.execute(
+                    "SELECT regime_id FROM market_regime_history"
+                    " WHERE status = 'CLASSIFIED' ORDER BY evaluated_at DESC,"
+                    " id DESC LIMIT 1").fetchone()
+                regime_id = latest[0] if latest is not None else None
+        evaluating = bool(
+            scanning or (scan_at is not None
+                         and (now - scan_at).total_seconds() < 2))
+        return {
+            "generated_at": _iso(now),
+            "engine": {
+                "power": power.value,
+                "autotrader": ("RUNNING"
+                               if power is state.Power.AUTOTRADER_RUNNING
+                               else "STOPPED"),
+                "paper_balance_micro_usdt": balance,
+                "paper_balance_text": web.format_micro_usdt(balance),
+            },
+            "feed": {
+                "status": feed_status,
+                "pulse": pulse,
+                "latency_ms": latency_ms,
+                "io": io_seq,
+            },
+            "ring": {
+                "btc_bars": ring_counts.get("BTCUSD", 0),
+                "eth_bars": ring_counts.get("ETHUSD", 0),
+                "capacity": regimes.MAX_BARS,
+                "warmup": "SATISFIED" if warmup else "PENDING",
+            },
+            "scan": {
+                "state": "EVALUATING" if evaluating else "IDLE",
+                "seconds_left": (-int(now.timestamp())) % regimes.BAR_SECONDS,
+                "regime_id": regime_id,
+            },
+            "caps": {
+                "open_positions": open_positions,
+                "open_positions_limit": self.sentinel_config.max_positions,
+                "daily_trades": daily_trades,
+                "daily_limit": pipeline.DAILY_CEILING,
+                "net_vega_micro_usdt": net_vega,
+                "net_vega_text": web.format_micro_usdt(net_vega),
+                "vega_cap_text": _cap_text(
+                    self.sentinel_config.vega_cap_micro_usdt),
+            },
+            "events": events,
+        }
+
+    def _net_vega_locked(self) -> Optional[int]:
+        """Signed vega across open parents, or ``None`` when vega is absent."""
+        rows = self.conn.execute(
+            "SELECT instrument_symbol, quantity, metadata_json"
+            " FROM positions WHERE status <> 'CLOSED'").fetchall()
+        tickers = dict(self.tickers)
+        total = 0
+        for row in rows:
+            try:
+                metadata = json.loads(row[2] or "{}")
+            except (TypeError, ValueError):
+                return None
+            side = metadata.get("side")
+            if side not in ("BUY", "SELL"):
+                return None
+            ticker = tickers.get(row[0])
+            if ticker is None or ticker.vega_micro_usdt is None:
+                return None
+            sign = 1 if side == "BUY" else -1
+            total += sign * int(ticker.vega_micro_usdt) * int(row[1])
+        return total
+
     def _start_workers(self) -> None:
         if self._feed_thread is not None or self._sweep_thread is not None:
             return
         self._running = True
         self.tickers.clear()
         self.order_books.clear()
+        with self._telemetry_lock:
+            self._feed_status = "RECONNECTING"
+            self._pulse = 0
+            self._io_seq = 0
+            self._last_latency_ms = None
+            self._last_scan_at = None
         self._sync_instruments()
         for symbol in self.symbols:
             self.rings.setdefault(
@@ -237,21 +457,50 @@ class Orchestrator:
             return
         end = int(_utc(self._clock(), "clock").timestamp())
         start = end - 7 * 24 * 3600
+        before = {
+            symbol: len(self.rings[symbol].bars())
+            if symbol in self.rings else 0
+            for symbol in self.symbols}
         for symbol in self.symbols:
             ring = self.rings.get(symbol)
-            if ring is None or len(ring.bars()) >= regimes.WARMUP_BARS:
+            if ring is None or len(ring.bars()) >= regimes.MAX_BARS:
                 continue
             try:
+                self._inc_io()
                 candles = self._client.fetch_candles(symbol, start, end)
             except Exception as exc:
                 self._log_hydration_failure(symbol, type(exc).__name__)
+                self._emit_event(
+                    "hydration", "amber",
+                    "Hydration Warning: Public REST retry in 30s ({0})".format(
+                        type(exc).__name__))
                 continue
-            for candle in sorted(candles, key=lambda item: item.candle_open_at):
-                if candle.bar_seconds == 300:
-                    ring.add(candle)
+            ring.backfill(candles)
             if len(ring.bars()) < regimes.WARMUP_BARS:
-                self._log_hydration_failure(
-                    symbol, "insufficient_bars:{0}".format(len(ring.bars())))
+                detail = "insufficient_bars:{0}".format(len(ring.bars()))
+                self._log_hydration_failure(symbol, detail)
+                self._emit_event(
+                    "hydration", "amber",
+                    "Hydration Warning: Public REST retry in 30s ({0})".format(
+                        detail))
+        if not self.symbols:
+            return
+        complete = all(
+            symbol in self.rings
+            and len(self.rings[symbol].bars()) >= regimes.WARMUP_BARS
+            for symbol in self.symbols)
+        already = all(before.get(symbol, 0) >= regimes.WARMUP_BARS
+                      for symbol in self.symbols)
+        if complete and not already:
+            total = sum(len(self.rings[symbol].bars())
+                        for symbol in self.symbols)
+            names = "/".join(
+                symbol[:-3] if symbol.endswith("USD") else symbol
+                for symbol in self.symbols)
+            self._emit_event(
+                "hydration", "cyan",
+                "Public Hydration: {0} five-minute bars ingested for {1}".format(
+                    total, names))
 
     def _log_hydration_failure(self, symbol: str, detail: str) -> None:
         try:
@@ -270,7 +519,9 @@ class Orchestrator:
         if self._client is None:
             return
         try:
+            self._inc_io()
             products = self._client.fetch_products()
+            self._inc_io()
             tickers = self._client.fetch_tickers()
         except Exception:
             return
@@ -355,6 +606,9 @@ class Orchestrator:
             self._feed.run()
         except Exception:
             pass
+        finally:
+            if self._running:
+                self._set_feed_status("RECONNECTING")
 
     def _stop_feed(self) -> None:
         if self._feed is None:
@@ -386,7 +640,12 @@ class Orchestrator:
         self.rings.clear()
         self.tickers.clear()
         self.order_books.clear()
+        self.market_views.clear()
         self.current_regime = None
+        with self._telemetry_lock:
+            self._scanning = False
+            self._last_scan_at = None
+        self._set_feed_status("OFFLINE")
 
     def start(self) -> None:
         self.sync_state(state.Power.POWER_ON)
@@ -416,6 +675,7 @@ class Orchestrator:
                 self._ensure_hydration()
             except Exception:
                 pass
+            self._notify()
             try:
                 self.run_horology_sweep()
             except Exception:
@@ -431,13 +691,15 @@ class Orchestrator:
                 self._backfill_candles()
                 return
 
-    def _nearest_expiry_hours(self) -> Optional[int]:
-        """Hours to the nearest future expiry of the primary underlying."""
+    def _nearest_expiry_hours(self, underlying: Optional[str] = None) -> Optional[int]:
+        """Hours to the nearest future expiry of the requested underlying."""
+        target = underlying or self._primary_underlying
         now = _utc(self._clock(), "clock")
-        row = self.conn.execute(
-            "SELECT MIN(expiry_at) FROM instruments WHERE is_active=1"
-            " AND underlying=? AND expiry_at IS NOT NULL AND expiry_at > ?",
-            (self._primary_underlying, _iso(now))).fetchone()
+        with self._db_lock:
+            row = self.conn.execute(
+                "SELECT MIN(expiry_at) FROM instruments WHERE is_active=1"
+                " AND underlying=? AND expiry_at IS NOT NULL AND expiry_at > ?",
+                (target, _iso(now))).fetchone()
         if row is None or not row[0]:
             return None
         try:
@@ -450,6 +712,7 @@ class Orchestrator:
     def handle_event(self, event: Any) -> None:
         if not self._running:
             return
+        self._note_feed_event(event)
         if isinstance(event, delta_client.Candle):
             if event.instrument_symbol not in self.symbols:
                 return
@@ -483,32 +746,82 @@ class Orchestrator:
         ring = self.rings.get(symbol)
         if ring is None:
             return
-        evaluation = regimes.evaluate_regime(ring.bars())
-        self._record_regime(symbol, ring, evaluation)
-        if symbol == self.primary_symbol:
-            self.current_regime = evaluation
-        self._notify()
-        if (symbol != self.primary_symbol
-                or not self._dispatch_enabled
-                or self._power is not state.Power.AUTOTRADER_RUNNING
-                or evaluation.regime_id is None
-                or self._pipeline is None):
-            return
+        self._mark_scan(True)
         try:
-            with self._db_lock:
-                oracle = self._oracle_provider()
-                portfolio = self._portfolio_provider()
-                if oracle is None or portfolio is None:
-                    self.last_pipeline_result = None
-                    return
-                view = signals.build_view(
+            evaluation = regimes.evaluate_regime(ring.bars())
+            self._record_regime(symbol, ring, evaluation)
+            if symbol == self.primary_symbol:
+                self.current_regime = evaluation
+            underlying = symbol[:-3] if symbol.endswith("USD") else symbol
+            try:
+                self.market_views[symbol] = signals.build_view(
                     ring.bars(), evaluation.regime_id,
-                    self._nearest_expiry_hours())
-                self.last_pipeline_result = self._pipeline.run_cycle(
-                    self._clock(), evaluation, self.order_books,
-                    oracle, portfolio, view)
-        except Exception:
-            self.last_pipeline_result = None
+                    self._nearest_expiry_hours(underlying))
+            except Exception:
+                self.market_views[symbol] = None
+            self._notify()
+            if (symbol != self.primary_symbol
+                    or not self._dispatch_enabled
+                    or self._power is not state.Power.AUTOTRADER_RUNNING
+                    or evaluation.regime_id is None
+                    or self._pipeline is None):
+                return
+            try:
+                with self._db_lock:
+                    oracle = self._oracle_provider()
+                    portfolio = self._portfolio_provider()
+                    if oracle is None or portfolio is None:
+                        self.last_pipeline_result = None
+                        return
+                    result = self._pipeline.run_cycle(
+                        self._clock(), evaluation, self.order_books,
+                        oracle, portfolio, self.market_views)
+                    self.last_pipeline_result = result
+                    self._emit_pipeline_events(result)
+            except Exception:
+                self.last_pipeline_result = None
+            self._notify()
+        finally:
+            self._mark_scan(False)
+
+    def _mark_scan(self, active: bool) -> None:
+        with self._telemetry_lock:
+            self._scanning = active
+            if active:
+                self._last_scan_at = _utc(self._clock(), "clock")
+
+    def _emit_pipeline_events(self, result: Any) -> None:
+        if result is None:
+            return
+        for item in getattr(result, "triggered_candidates", None) or []:
+            strategy_id = item.get("strategy_id") or "UNKNOWN"
+            self._emit_event(
+                "trigger", "cyan",
+                "Trigger Hit: {0} conditions satisfied on 5m MarketView".format(
+                    strategy_id))
+        for veto in getattr(result, "vetoed_candidates", None) or []:
+            gate = str(veto.get("gate_id") or "SYS")
+            if gate == "SYS":
+                continue
+            strategy_id = (veto.get("strategy_id")
+                           or str(veto.get("candidate_id") or "").split(":")[0]
+                           or "UNKNOWN")
+            reason = veto.get("reason") or "VETO"
+            self._emit_event(
+                "veto", "amber",
+                "Gate Veto: {0} blocked by Layer 4 ({1}: {2})".format(
+                    strategy_id, gate, reason))
+        for fill in getattr(result, "executed_trades", None) or []:
+            strategy_id = fill.get("strategy_id") or "UNKNOWN"
+            symbol = fill.get("instrument_symbol") or "—"
+            quantity = fill.get("quantity")
+            price = web.format_micro_usdt(fill.get("fill_price_micro_usdt"))
+            self._emit_event(
+                "entry", "emerald",
+                "Paper Entry: {0} | {1} | {2} @ {3} USDT".format(
+                    strategy_id, symbol,
+                    "—" if quantity is None else quantity,
+                    "—" if price is None else price))
 
     def _record_regime(self, symbol: str, ring: CandleRing,
                        evaluation: regimes.RegimeEvaluation) -> None:
@@ -541,6 +854,13 @@ class Orchestrator:
         except sqlite3.Error:
             return
         self._last_regime[symbol] = evaluation.regime_id
+        if (previous is not None and evaluation.regime_id is not None
+                and previous != evaluation.regime_id):
+            underlying = symbol[:-3] if symbol.endswith("USD") else symbol
+            self._emit_event(
+                "regime", "violet",
+                "Regime Shift: {0} transitioned to {1}".format(
+                    underlying, evaluation.regime_id))
 
     def _notify(self) -> None:
         if self._on_update is None:
@@ -655,6 +975,7 @@ class Orchestrator:
             try:
                 metadata = json.loads(trade_rows[0][5] or "{}")
                 strategy_id = metadata.get("strategy_id")
+                regime_id = metadata.get("regime_id")
                 expiry_raw = metadata.get("expiry_at")
                 if not strategy_id or not expiry_raw:
                     continue
@@ -677,10 +998,25 @@ class Orchestrator:
                     best_bid = max(level.price_micro_usdt for level in book.bids)
                     best_ask = min(level.price_micro_usdt for level in book.asks)
                     prices[row[1]] = best_bid if side == "BUY" else best_ask
-                matcher.settle_parent(
+                close = matcher.settle_parent(
                     self.conn, trade_id, prices, self.matcher_config,
                     underlying_marks_micro_usdt=self._underlying_marks())
                 closed += 1
+                pnl = web.format_micro_usdt(
+                    getattr(close, "net_realized_pnl_micro_usdt", None))
+                self._emit_event(
+                    "settlement", "gold",
+                    "Settled: {0} | P&L: {1} USDT ({2}R) → {3}".format(
+                        strategy_id, "—" if pnl is None else pnl,
+                        _r_text(getattr(close, "r_multiple", None)),
+                        getattr(close, "outcome", "SCRATCH")))
+                score_delta = getattr(close, "score_delta", 0) or 0
+                if score_delta:
+                    self._emit_event(
+                        "score",
+                        "emerald" if score_delta > 0 else "crimson",
+                        "Experience Update: {0} in {1} updated ({2:+d} pts)".format(
+                            strategy_id, regime_id or "—", score_delta))
             except Exception:
                 continue
         if closed:
@@ -689,6 +1025,6 @@ class Orchestrator:
 
 
 __all__ = [
-    "UTC", "MAX_BARS", "SWEEP_SECONDS", "CHANNELS", "CandleRing",
-    "Orchestrator",
+    "UTC", "MAX_BARS", "SWEEP_SECONDS", "CHANNELS", "EVENT_LIMIT",
+    "CandleRing", "Orchestrator",
 ]

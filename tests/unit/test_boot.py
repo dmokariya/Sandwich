@@ -114,6 +114,19 @@ class BootSequenceTests(unittest.TestCase):
         self.assertTrue(snap["integrity"]["ok"])
         self.assertEqual(audit, 1)
 
+    def test_boot_seeds_paper_account(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            ctx = create_app(settings_for(pathlib.Path(raw)))
+            try:
+                row = ctx.conn.execute(
+                    "SELECT balance_micro_usdt FROM account_balances"
+                    " WHERE account_id='PAPER_TRADING_MAIN'"
+                    " AND currency='USDT'").fetchone()
+            finally:
+                ctx.conn.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], 10_000_000_000)
+
     def test_shutdown_flag_starts_dirty(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             ctx = create_app(settings_for(pathlib.Path(raw)))

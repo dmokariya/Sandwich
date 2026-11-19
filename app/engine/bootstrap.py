@@ -19,7 +19,8 @@ from decimal import Decimal
 from typing import Dict, Mapping, Optional
 
 from app.adapters.delta_client import Ticker
-from app.domain.sentinel import OracleState, PortfolioState, SentinelError
+from app.domain.sentinel import (
+    OracleState, PortfolioState, SentinelError, normalize_delta)
 
 UTC = dt.timezone.utc
 PAPER_ACCOUNT_ID = "PAPER_TRADING_MAIN"
@@ -199,7 +200,7 @@ def build_portfolio(conn: sqlite3.Connection,
             underlying = str(row[3])
             net_delta[underlying] = (
                 net_delta.get(underlying, Decimal(0))
-                + sign * Decimal(ticker.delta) * quantity)
+                + sign * normalize_delta(ticker.delta, quantity, multiplier))
             net_vega += int(sign * ticker.vega_micro_usdt * quantity)
 
         risk = _trade_risk(conn, trade_ids)

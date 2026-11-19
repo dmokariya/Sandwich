@@ -36,6 +36,9 @@ is a skip or a Sentinel veto, never a fabricated quote or a forced trade.
 
 - Eligibility is `{S_i | R_j ∈ eligible_regimes(S_i)}` for the classified
   regime. Registry order, then underlying, is the deterministic dispatch order.
+- Each underlying has its own candle ring and its own synchronized `MarketView`.
+  BTC candidates evaluate against BTCUSD; ETH candidates evaluate against
+  ETHUSD.
 - Experience score, win rate, R-multiple, LCB, sample size, variance and standard
   deviation are **not** inputs to eligibility or ordering.
 - `MAX_PROPOSALS_PER_CYCLE = 200` and the daily ceiling of 50 are the only
@@ -54,7 +57,12 @@ The resolver (`app/engine/pipeline.py`) reads only persisted public state:
 
 - active `instruments` with a future expiry;
 - public `v2/ticker` marks, indexes, Greeks and implied volatility;
-- public L2 books.
+- public L2 books from the WebSocket `l2_updates` channel.
+
+The dead REST order-book route is not used by the execution path. When a
+WebSocket book is absent or thinner than the requested quantity, the resolver
+uses a one-level fallback from the ticker's best bid/ask; the matcher then
+applies the standard illiquidity step to any quantity beyond that level.
 
 For each eligible strategy it selects the nearest (or far) expiry, the ATM
 strike and the frozen strike offsets, then:
@@ -147,9 +155,12 @@ A failure rolls back every part.
 
 On `POWER_ON`, the orchestrator requests the preceding **seven calendar days**
 (168 hours) of BTC/ETH five-minute candles from the public REST adapter. The
-ring is hard-capped at 2,016 bars and the classifier needs 160.
+ring is hard-capped at 2,016 bars and the classifier needs 160. Hydration fills
+the ring to the cap when the public endpoint returns the full window and
+reloads only five-minute-aligned rows.
 
 - The request uses no API key, private header or authenticated endpoint.
+- Boot seeds the 10,000 USDT paper account before any worker starts.
 - A failed fetch writes a `WARNING` to `system_logs` and leaves the ring below
   160, so the classifier stays in `INSUFFICIENT_DATA` (`regime_id = NULL`).
 - The existing 30-second sweeper retries hydration on its next tick while the

@@ -18,7 +18,7 @@ from app import db, integrity, state, web
 from app.adapters.delta_client import DeltaPublicClient
 from app.config import ConfigError, Settings, load_settings
 from app.domain import sentinel
-from app.engine import matcher
+from app.engine import bootstrap, matcher
 from app.orchestrator import Orchestrator
 
 MARKET_SYMBOLS = ("BTCUSD", "ETHUSD")
@@ -41,6 +41,9 @@ def create_app(settings: Settings = None) -> web.Context:
 
     state.reconcile(conn)
     state.mark_shutdown(conn, clean=False)
+    # Seed the paper account at initialisation so the 10,000 USDT balance is
+    # present before any worker or candidate exists. The seed is idempotent.
+    bootstrap.ensure_account(conn)
 
     ctx = web.Context(conn, settings, report.as_dict())
     orchestrator = Orchestrator(

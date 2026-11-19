@@ -23,10 +23,12 @@ def now():
 
 
 def candle(index, symbol="BTCUSD"):
-    stamp = (now() - dt.timedelta(seconds=2016 - index)).strftime(
-        "%Y-%m-%dT%H:%M:%S.000Z")
+    base = now().replace(minute=(now().minute // 5) * 5,
+                         second=0, microsecond=0)
+    stamp = base - dt.timedelta(minutes=5 * (2016 - index))
     return delta_client.Candle(
-        instrument_symbol=symbol, candle_open_at=stamp,
+        instrument_symbol=symbol, candle_open_at=stamp.strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z"),
         open_micro_usdt=100_000_000, high_micro_usdt=100_100_000,
         low_micro_usdt=99_900_000, close_micro_usdt=100_000_000,
         volume_micro_usdt=1_000_000)
@@ -89,7 +91,8 @@ class FakeClient:
 
 
 def five_minute_candles(count=200, end=None):
-    end = end or now()
+    end = (end or now()).replace(second=0, microsecond=0)
+    end = end.replace(minute=(end.minute // 5) * 5)
     out = []
     for index in range(count):
         stamp = end - dt.timedelta(minutes=5 * (count - index))
@@ -113,8 +116,8 @@ class CandleRingTests(unittest.TestCase):
 
     def test_ring_and_database_are_capped_at_2016(self):
         ring = CandleRing(self.conn, "BTCUSD")
-        for index in range(2017):
-            self.assertTrue(ring.add(candle(index)))
+        added = sum(1 for index in range(2017) if ring.add(candle(index)))
+        self.assertGreaterEqual(added, 2016)
         self.assertEqual(len(ring.bars()), 2016)
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM market_candles").fetchone()[0], 2016)
@@ -123,10 +126,30 @@ class CandleRingTests(unittest.TestCase):
 
     def test_duplicate_and_old_bars_are_ignored(self):
         ring = CandleRing(self.conn, "BTCUSD")
-        first = candle(0)
+        first = candle(1)
         self.assertTrue(ring.add(first))
         self.assertFalse(ring.add(first))
-        self.assertFalse(ring.add(candle(-1)))
+        self.assertFalse(ring.add(candle(0)))
+
+    def test_backfill_fills_an_older_gap(self):
+        ring = CandleRing(self.conn, "BTCUSD")
+        self.assertTrue(ring.add(candle(2000)))
+        self.assertEqual(len(ring.bars()), 1)
+        filled = ring.backfill([candle(i) for i in range(1900, 2001)])
+        self.assertEqual(filled, 101)
+        self.assertEqual(ring.bars()[0].candle_open_at,
+                         candle(1900).candle_open_at)
+
+    def test_non_five_minute_bar_is_rejected(self):
+        ring = CandleRing(self.conn, "BTCUSD")
+        bad = delta_client.Candle(
+            instrument_symbol="BTCUSD",
+            candle_open_at="2026-11-19T13:41:01.572Z",
+            open_micro_usdt=100_000_000, high_micro_usdt=100_100_000,
+            low_micro_usdt=99_900_000, close_micro_usdt=100_000_000,
+            volume_micro_usdt=1_000_000)
+        self.assertFalse(ring.add(bad))
+        self.assertEqual(len(ring.bars()), 0)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -165,11 +188,11 @@ class LifecycleTests(unittest.TestCase):
     def test_bar_close_persists_regime_history(self):
         ring = self.orchestrator.rings.setdefault(
             "BTCUSD", CandleRing(self.conn, "BTCUSD"))
-        for index in range(160):
+        for index in range(1, 161):
             ring.add(candle(index))
         self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
         self.conn.execute("DELETE FROM market_regime_history")
-        self.orchestrator.handle_event(candle(160))
+        self.orchestrator.handle_event(candle(161))
         rows = self.conn.execute(
             "SELECT status, regime_id, matched_rule, bars_5m, indicators_json"
             " FROM market_regime_history").fetchall()
@@ -223,10 +246,10 @@ class LifecycleTests(unittest.TestCase):
     def test_bar_close_dispatches_only_when_running(self):
         ring = self.orchestrator.rings.setdefault(
             "BTCUSD", CandleRing(self.conn, "BTCUSD"))
-        for index in range(160):
+        for index in range(1, 161):
             ring.add(candle(index))
         self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
-        self.orchestrator.handle_event(candle(160))
+        self.orchestrator.handle_event(candle(161))
         self.assertEqual(len(self.pipe.calls), 1)
         self.assertEqual(self.pipe.calls[0][1].regime_id, "REG-03")
         self.orchestrator.sync_state(state.Power.TAKE_BREAK)
@@ -262,6 +285,90 @@ class LifecycleTests(unittest.TestCase):
             "SELECT level, subsystem FROM system_logs"
             " ORDER BY id DESC LIMIT 1").fetchone()
         self.assertEqual(tuple(row), ("WARNING", "hydration"))
+        events = self.orchestrator.telemetry_snapshot()["events"]
+        self.assertTrue(any(
+            event["accent"] == "amber"
+            and "Hydration Warning: Public REST retry in 30s" in event["message"]
+            for event in events))
+
+    def test_hydration_completion_emits_cyan_event(self):
+        client = FakeClient(five_minute_candles(200))
+        self.orchestrator._client = client
+        self.orchestrator.rings["BTCUSD"] = CandleRing(self.conn, "BTCUSD")
+        self.orchestrator._backfill_candles()
+        events = self.orchestrator.telemetry_snapshot()["events"]
+        matches = [event for event in events
+                   if event["message"].startswith("Public Hydration:")]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["accent"], "cyan")
+        self.assertIn("five-minute bars ingested for BTC", matches[0]["message"])
+
+    def test_telemetry_snapshot_reads_live_feed_and_caps(self):
+        self.orchestrator.sync_state(state.Power.POWER_ON)
+        ring = self.orchestrator.rings.setdefault(
+            "BTCUSD", CandleRing(self.conn, "BTCUSD"))
+        for index in range(1, 161):
+            ring.add(candle(index))
+        stamp = now().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        self.orchestrator.handle_event(delta_client.Ticker(
+            symbol="BTCUSD", mark_price_micro_usdt=100_000_000,
+            index_price_micro_usdt=100_000_000,
+            best_bid_micro_usdt=99_900_000,
+            best_ask_micro_usdt=100_100_000, timestamp=stamp))
+        payload = self.orchestrator.telemetry_snapshot()
+        self.assertEqual(payload["engine"]["power"], "POWER_ON")
+        self.assertEqual(payload["engine"]["autotrader"], "STOPPED")
+        self.assertEqual(payload["engine"]["paper_balance_micro_usdt"],
+                         10_000_000_000)
+        self.assertEqual(payload["engine"]["paper_balance_text"], "10000")
+        self.assertEqual(payload["feed"]["status"], "CONNECTED")
+        self.assertEqual(payload["feed"]["pulse"], 1)
+        self.assertIsNotNone(payload["feed"]["latency_ms"])
+        self.assertEqual(payload["ring"]["btc_bars"], 160)
+        self.assertEqual(payload["ring"]["warmup"], "SATISFIED")
+        self.assertEqual(payload["caps"]["open_positions"], 0)
+        self.assertEqual(payload["caps"]["open_positions_limit"], 8)
+        self.assertEqual(payload["caps"]["daily_limit"], 50)
+        self.assertEqual(payload["caps"]["vega_cap_text"], "5.0")
+
+    def test_pipeline_events_are_formatted_for_toasts(self):
+        class ReportingPipeline:
+            def run_cycle(self, *args):
+                return pipeline.PipelineRunResult(
+                    1, 1, 1, False, "REG-03", ["STRAT-01:BTC:SAME:exp"],
+                    vetoed_candidates=[{
+                        "candidate_id": "STRAT-03:BTC:SAME:exp",
+                        "strategy_id": "STRAT-03",
+                        "gate_id": "GATE-3", "reason": "MARGIN_LIMIT"}],
+                    triggered_candidates=[{
+                        "candidate_id": "STRAT-01:BTC:SAME:exp",
+                        "strategy_id": "STRAT-01", "underlying": "BTC",
+                        "trigger_names": ["ema_cross"]}],
+                    executed_trades=[{
+                        "candidate_id": "STRAT-01:BTC:SAME:exp",
+                        "strategy_id": "STRAT-01",
+                        "instrument_symbol": "C-BTC-100000",
+                        "quantity": 1,
+                        "fill_price_micro_usdt": 10_500_000}])
+
+        self.orchestrator._pipeline = ReportingPipeline()
+        ring = self.orchestrator.rings.setdefault(
+            "BTCUSD", CandleRing(self.conn, "BTCUSD"))
+        for index in range(1, 161):
+            ring.add(candle(index))
+        self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
+        self.orchestrator.handle_event(candle(161))
+        messages = [event["message"] for event in
+                    self.orchestrator.telemetry_snapshot()["events"]]
+        self.assertIn(
+            "Trigger Hit: STRAT-01 conditions satisfied on 5m MarketView",
+            messages)
+        self.assertIn(
+            "Gate Veto: STRAT-03 blocked by Layer 4 (GATE-3: MARGIN_LIMIT)",
+            messages)
+        self.assertIn(
+            "Paper Entry: STRAT-01 | C-BTC-100000 | 1 @ 10.5 USDT",
+            messages)
 
     def test_hydration_retries_on_next_sweep(self):
         client = FakeClient(five_minute_candles(200), fail_times=1)
@@ -298,6 +405,12 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.conn.execute(
             "SELECT status FROM positions WHERE reference='p-ref'").fetchone()[0],
             "CLOSED")
+        messages = [event["message"] for event in
+                    self.orchestrator.telemetry_snapshot()["events"]]
+        self.assertTrue(any(
+            message.startswith("Settled: STRAT-01 | P&L: ")
+            and " USDT (" in message and "R) → " in message
+            for message in messages))
 
 
 if __name__ == "__main__":

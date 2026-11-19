@@ -217,6 +217,8 @@ class CloseResult:
     exit_friction_micro_usdt: int = 0
     net_realized_pnl_micro_usdt: int = 0
     outcome: str = "SCRATCH"
+    r_multiple: Optional[Decimal] = None
+    score_delta: int = 0
 
 
 def _notional(price: int, quantity: int, multiplier_e8: int) -> int:
@@ -586,6 +588,8 @@ def settle_parent(conn: sqlite3.Connection,
         exit_friction_micro_usdt=exit_friction,
         net_realized_pnl_micro_usdt=net_realized,
         outcome=outcome.outcome.value,
+        r_multiple=outcome.r_multiple,
+        score_delta=outcome.score_delta,
     )
 
 

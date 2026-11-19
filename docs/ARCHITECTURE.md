@@ -330,8 +330,9 @@ A risk verdict is recorded before dependent execution.
 
 Candidate eligibility is structural: the strategies whose frozen
 `eligible_regimes` contains the classified regime. A candidate additionally
-requires a match from its frozen technical trigger set against one synchronized
-closed-bar `MarketView`. Dispatch order is deterministic (registry order, then
+requires a match from its frozen technical trigger set against the synchronized
+closed-bar `MarketView` for its own underlying. Dispatch order is deterministic
+(registry order, then
 underlying). Experience score, win rate, R-multiple, sample count, variance and
 LCB are observational only; they never add, remove, reorder or suppress a
 candidate. Negative scores never retire a strategy. ADR-011 removed statistical
@@ -360,7 +361,7 @@ Every candidate must pass every gate. One failure is a veto.
 3. **Margin utilisation** — projected ≤ 80.0%; at least 20.0% buffer remains.
 4. **Concurrent positions** — ≤ 8 portfolio; ≤ 2 per strategy. Live means
    `status <> 'CLOSED'`.
-5. **Net directional delta** — `|Σ delta × qty / contract_multiplier| ≤ 2.50`
+5. **Net directional delta** — `|Σ delta × qty × contract_multiplier| ≤ 2.50`
    normalised contracts per underlying, including the candidate and any perp
    hedge.
 6. **Aggregate tail risk** — `Σ R_contract` per underlying ≤ 35.0% of equity.

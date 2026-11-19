@@ -4,6 +4,72 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — OPERATIONAL TELEMETRY BAR AND TOAST ALERTS
+
+### Added
+
+- `app/static/app.js` + `app/static/style.css`: a native toast stack for
+  hydration, regime, trigger, veto, paper-entry, settlement and experience
+  events, plus a fixed 28px monospace status bar (engine, public feed, ring,
+  scanner, portfolio caps, I/O diode). No framework, CDN or client polling.
+- `app/web.py`: `Context.telemetry()` and read-only
+  `GET /api/telemetry/status`, and a `telemetry` block on the dashboard/SSE
+  payload. The fallback path reads only `system_state`, `account_balances`,
+  `positions` and `orders`; it never writes or fabricates a tick.
+- `app/orchestrator.py`: an in-memory, bounded event log and observational
+  counters (pulse, genuine ticker latency, I/O sequence, scan window, signed
+  net vega). Events are emitted only from real hydration, regime, pipeline,
+  settlement and scorecard results.
+- `app/engine/pipeline.py`: `PipelineRunResult` now carries read-only
+  `triggered_candidates` and `executed_trades` detail for telemetry. Eligibility,
+  ordering, Sentinel gating and dispatch are unchanged.
+- `app/engine/matcher.py`: `CloseResult` now carries the exact `r_multiple` and
+  `score_delta` already computed by the scorecard.
+
+### Changed
+
+- Money in the status bar and toasts is formatted from integer micro-USDT with
+  exact `Decimal`/string arithmetic; no floating-point monetary display.
+- The active-position segment reads `SentinelConfig.max_positions` (currently
+  8) rather than a hardcoded 5, so the bar cannot contradict frozen Gate 5.
+- The pinned UI assets (`app/static/app.js`, `app/static/style.css`,
+  `app/templates/index.html`) were amended by owner request and re-pinned.
+
+### Tests
+
+- Read-only telemetry endpoint, exact micro-USDT formatting and asset/CSP
+  checks.
+- Hydration success/failure toasts, live feed counters, ring/warm-up state,
+  pipeline trigger/veto/entry messages and settlement formatting.
+
+---
+
+## 2026-11-19 — OPERATIONAL CLOSURE: BOOT SEED, L2 FALLBACK, PER-UNDERLYING VIEWS
+
+### Changed
+
+- `app/main.py`: `create_app` calls `bootstrap.ensure_account(conn)` at boot,
+  so the 10,000 USDT paper balance exists before any worker or candidate.
+- `app/engine/pipeline.py`: each underlying now resolves against its own
+  `MarketView`; a missing L2 book falls back to a one-level ticker best bid/ask
+  book, with the matcher applying the normal illiquidity penalty beyond it.
+- `app/domain/sentinel.py`: Gate 4 uses `normalize_delta(delta, quantity,
+  contract_multiplier_e8)`, i.e. `delta × quantity × contract_multiplier` in
+  underlying units. The Gate 7 vega cap stays frozen at 5 USDT/vol point.
+- `app/orchestrator.py`: maintains independent views for BTC and ETH; hydration
+  fills the ring to the 2,016-bar cap and reloads only five-minute-aligned rows;
+  sub-minute candles are rejected.
+- `RISK_MANAGEMENT.md` and `EXECUTION_SPECIFICATION.md` updated to match.
+
+### Tests
+
+- Boot seeds the paper account.
+- Per-underlying view selection and ticker-quote fallback.
+- Gate 4 delta normalization across BTC and ETH multipliers.
+- Non-five-minute candle rejection and 168-hour hydration.
+
+---
+
 ## 2026-11-19 — SIGNAL ENGINE INTEGRATION AND R-MULTIPLE LOCK
 
 ### Changed

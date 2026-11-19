@@ -3,21 +3,21 @@
   "version": "4.7.0",
   "protected": {
     "docs/SANDWICH_CONSTITUTION.md": "425c73fdc996c3bd23e163f6c2ae40d9e6eee3b0f04305aa6dbe2dc19659fdc4",
-    "docs/PROJECT_OVERVIEW.md": "a897c4b61c879d34276813e9781868ca6b3ff8500a54a2039ebfc72fffdc4ba2",
+    "docs/PROJECT_OVERVIEW.md": "c8d6e4f032673264850dff16316d74e27da18a5917956028d26fbb4f2ea36eb7",
     "docs/LEARNING_ENGINE.md": "43184eb0d8871782afb7778da5769cc188e40d647206679f67a0476294d26167",
-    "docs/RISK_MANAGEMENT.md": "b79cbc7a877a4456fe11a4e60cd9276435ac0131a9bbd25fd6c02dbcda465000",
+    "docs/RISK_MANAGEMENT.md": "c2c98df697059226f61e1a76fcaa75e6eb469c2e1089894551927b1ca664cee1",
     "docs/MARKET_REGIMES.md": "495be56e9a3c705583f66cbaf07a90c4f72702bd8d0830ef3a0559b79fc1dd7b",
-    "docs/ARCHITECTURE.md": "7d354e019832e714da14512de4221b5b5f3f1694c435589a2b528fed1b144dcc",
+    "docs/ARCHITECTURE.md": "3e3f8f472a01f6411ecfcc7058a71a024f925ac9faf551a2241ab2d9c8f392a9",
     "docs/DECISIONS.md": "ffe25cef40745d8e47948c3294b509b0f97366bd0c26bb0aab690dbd7752945e",
     "docs/OPEN_QUESTIONS.md": "818579fce011e4065ad6dd6f61a06dcd64a618c175baa74e9d6c6ccab6433f54",
     "docs/DATABASE_SCHEMA.md": "4da4fc59f46197b4db93bf629121d38fbb22ff04c0e2dd07e54880977616fdd8",
-    "docs/AGENTS.md": "a4e07de4682fc7bb796f60a6a58fd8bc5581d290e8f2a291090dc2c062cfa9f1",
+    "docs/AGENTS.md": "ee71176d1842a243162a690260f7201ef00682e9ba8cc7311774d0441892c75d",
     "docs/STRATEGY_SPECIFICATION.md": "8b0f166f1138b4d67a653799ed6e422ae730546c403dfcc817ef34d6a0973380",
-    "docs/EXECUTION_SPECIFICATION.md": "a0769ed75d6dff87cc6e79fe7fb6dd18f30bf463368369a1226f64ff1474cee7",
+    "docs/EXECUTION_SPECIFICATION.md": "67aafbf020f039015bec1569d6a3f4030d51e0c32a63de677f4134b1cb4332d8",
     "app/static/favicon.svg": "dd39477830f739e817751585e89432e7acb499514a5ef4b27cd21c9717d39755",
     "app/static/logo.svg": "503b76ab1f487f2c6b954516a86c74ffc169521121541c4f265d2ace2e75e8fd",
-    "app/static/style.css": "db89ff1f0452a03f5921b6a0a5dae2d843afa10144d68f257d605f9f06d2c45e",
-    "app/static/app.js": "00b2adbebf6ac54d07586ec01268400a2f066dd3ea0f25b611ac0f79e897622f",
-    "app/templates/index.html": "df74629ac41c461b41c1eeb1bf22b24f8dc0c9e9766d028811dbcebd532f9583"
+    "app/static/style.css": "357a5510de71d2b916db7c9f26d5ba4a54f4ede2bcf4ff4f1dbe7cb8673bbde9",
+    "app/static/app.js": "1c61c01726d82d62db7a7dfc275de6c66c8a5d7ffd34379555fbef84f1c2901f",
+    "app/templates/index.html": "06665b928a13dfe8a27dd66b42cc99d88daebbe3e0ab315d72c4b5ac518c48d6"
   }
 }

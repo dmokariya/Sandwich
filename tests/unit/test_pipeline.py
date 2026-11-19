@@ -85,10 +85,11 @@ def proposal(strategy_id, candidate_id, margin=10_000_000):
 def resolve(resolver, regime_obj, books, ids):
     """Resolve structurally with a permissive trigger test double."""
     permissive = triggers.TriggerSpec(("test",), (lambda view: True,))
+    views = {"BTC": object(), "ETH": object()}
     with mock.patch.object(pipeline.triggers, "trigger_for",
                            return_value=permissive):
         return resolver.resolve_candidate_proposals(
-            regime_obj, books, oracle(), ids, market_view=object())
+            regime_obj, books, oracle(), ids, market_views=views)
 
 
 class PipelineTests(unittest.TestCase):
@@ -163,6 +164,16 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result.dispatched_candidates, ["allowed"])
         self.assertEqual(len(result.vetoed_candidates), 1)
         self.assertEqual(result.vetoed_candidates[0]["gate_id"], "GATE-3")
+        self.assertEqual(result.vetoed_candidates[0]["strategy_id"], "STRAT-01")
+        self.assertEqual(len(result.triggered_candidates), 2)
+        self.assertEqual(
+            [item["strategy_id"] for item in result.triggered_candidates],
+            ["STRAT-01", "STRAT-03"])
+        self.assertEqual(len(result.executed_trades), 1)
+        self.assertEqual(result.executed_trades[0]["strategy_id"], "STRAT-03")
+        self.assertEqual(
+            result.executed_trades[0]["instrument_symbol"],
+            "C-BTC-100000-261120")
 
     def test_insufficient_regime_yields_no_candidates(self):
         empty = regimes.RegimeEvaluation(
@@ -235,14 +246,60 @@ class StructuralAndResolverTests(unittest.TestCase):
         quantities = [leg.quantity for leg in proposals[0].parent_order.legs]
         self.assertEqual(quantities, [1, 2, 1])
 
-    def seed_instrument(self, symbol, strike):
+    def seed_instrument(self, symbol, strike, underlying="BTC"):
         self.conn.execute(
-            "INSERT INTO instruments (instrument_symbol, underlying,"
+            "INSERT OR REPLACE INTO instruments (instrument_symbol, underlying,"
             " instrument_type, settlement_currency, tick_size_micro_usdt,"
             " strike_price_micro_usdt, lot_size, contract_multiplier,"
             " expiry_at, is_active) VALUES (?,?,?,?,?,?,?,?,?,1)",
-            (symbol, "BTC", "CALL", "USDT", 100_000, strike, 1,
+            (symbol, underlying, "CALL", "USDT", 100_000, strike, 1,
              100_000, "2026-12-31T08:00:00.000Z"))
+
+    def test_resolver_uses_ticker_quote_when_l2_book_missing(self):
+        symbol = "C-BTC-100000-261231"
+        self.seed_instrument(symbol, 100_000_000)
+        self.seed_instrument("C-BTC-101000-261231", 101_000_000)
+        ticker = Ticker(
+            symbol, 1_000_000, 100_000_000, 9_900, 10_000,
+            "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"))
+        resolver = pipeline.ForwardProposalResolver(
+            self.conn, tickers={symbol: ticker})
+        resolver.current_time_utc = now()
+        proposals = resolve(resolver, regime(), {}, ["STRAT-01"])
+        self.assertEqual(len(proposals), 1)
+        book = proposals[0].parent_order.legs[0].book
+        self.assertEqual(book.bids[0].price_micro_usdt, 9_900)
+        self.assertEqual(book.asks[0].price_micro_usdt, 10_000)
+
+    def test_each_underlying_uses_its_own_market_view(self):
+        from types import SimpleNamespace
+        btc = "C-BTC-100000-261231"
+        eth = "C-ETH-100000-261231"
+        self.seed_instrument(btc, 100_000_000, "BTC")
+        self.seed_instrument("C-BTC-101000-261231", 101_000_000, "BTC")
+        self.seed_instrument(eth, 100_000_000, "ETH")
+        self.seed_instrument("C-ETH-101000-261231", 101_000_000, "ETH")
+        tickers = {name: Ticker(
+            name, 1_000_000, 100_000_000, 9_900, 10_000,
+            "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"))
+            for name in (btc, "C-BTC-101000-261231", eth,
+                         "C-ETH-101000-261231")}
+        books = {name: book(name) for name in tickers}
+        resolver = pipeline.ForwardProposalResolver(
+            self.conn, tickers=tickers)
+        resolver.current_time_utc = now()
+        eth_only = triggers.TriggerSpec(
+            ("eth",), (lambda view: getattr(view, "tag", None) == "ETH",))
+        with mock.patch.object(pipeline.triggers, "trigger_for",
+                               return_value=eth_only):
+            proposals = resolver.resolve_candidate_proposals(
+                regime(), books, oracle(), ["STRAT-01"],
+                market_views={"BTC": SimpleNamespace(tag="BTC"),
+                              "ETH": SimpleNamespace(tag="ETH")})
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0].snapshot.underlying, "ETH")
 
     def test_structural_resolver_builds_a_proposal(self):
         symbol = "C-BTC-100000-261231"

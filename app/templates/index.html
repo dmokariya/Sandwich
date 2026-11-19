@@ -142,6 +142,48 @@
   </footer>
 </div>
 
+<div class="toast-stack" id="toast-stack" aria-live="polite" aria-relevant="additions"></div>
+
+<div class="telemetry-bar" id="telemetry-bar" role="region" aria-label="Live engine telemetry">
+  <div class="tb-seg">
+    <span class="tb-k">POWER</span><span class="tb-v" id="tb-power">OFF</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">AUTOTRADER</span><span class="tb-v" id="tb-auto">STOPPED</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">PAPER BAL</span><span class="tb-v" id="tb-balance">—</span><span class="tb-u">USDT</span>
+  </div>
+  <div class="tb-seg">
+    <span class="tb-k">WS L2</span><span class="tb-v" id="tb-ws">OFFLINE</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">PULSE</span><span class="tb-v" id="tb-pulse">0</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">LATENCY</span><span class="tb-v" id="tb-latency">—</span><span class="tb-u">ms</span>
+  </div>
+  <div class="tb-seg">
+    <span class="tb-k">RING</span>
+    <span class="tb-v">BTC (<span id="tb-btc">0</span>/2016)</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-v">ETH (<span id="tb-eth">0</span>/2016)</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">WARM-UP</span><span class="tb-v" id="tb-warmup">PENDING</span>
+  </div>
+  <div class="tb-seg">
+    <span class="tb-k">SCAN</span><span class="tb-v" id="tb-scan">IDLE</span><span class="tb-v" id="tb-scan-left"> (—)</span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">REGIME</span><span class="tb-v" id="tb-regime">—</span>
+  </div>
+  <div class="tb-seg">
+    <span class="tb-k">ACTIVE</span><span class="tb-v"><span id="tb-active">0</span>/<span id="tb-active-limit">—</span></span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">DAILY HUNT</span><span class="tb-v"><span id="tb-daily">0</span>/<span id="tb-daily-limit">50</span></span>
+    <span class="tb-sep">•</span>
+    <span class="tb-k">TOTAL VEGA</span><span class="tb-v" id="tb-vega">—</span><span class="tb-u">/</span><span class="tb-v" id="tb-vega-cap">5.0</span>
+  </div>
+  <div class="tb-end">
+    <span class="tb-k">IO</span><span class="tb-diode" id="tb-diode" aria-hidden="true"></span>
+  </div>
+</div>
+
 <div class="modal" id="break-modal" role="dialog" aria-modal="true" aria-labelledby="break-title">
   <div class="modal-card">
     <div class="card-header">

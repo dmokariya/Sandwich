@@ -89,12 +89,24 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b'<link rel="icon" href="/favicon.svg"', body)
         self.assertIn(b'<img src="/logo.svg"', body)
         self.assertIn(b'<script src="/app.js" defer></script>', body)
+        self.assertIn(b'id="toast-stack"', body)
+        self.assertIn(b'id="telemetry-bar"', body)
+        self.assertIn(b'id="tb-diode"', body)
         self.assertNotIn(b"<script>", body)
         self.assertNotIn(b"http://", body)
         self.assertNotIn(b"https://", body)
         self.assertIn("default-src 'self'", csp)
         self.assertIn("script-src 'self'", csp)
         self.assertNotIn("unsafe-inline", csp)
+
+    def test_telemetry_assets_are_native_and_script_free(self):
+        with self.get("/app.js") as response:
+            script = response.read()
+        self.assertIn(b"renderTelemetry", script)
+        self.assertIn(b"showToast", script)
+        self.assertIn(b"drainEvents", script)
+        self.assertNotIn(b"setInterval(", script)
+        self.assertNotIn(b"innerHTML", script)
 
     def test_static_assets_are_served_with_expected_types(self):
         cases = {
@@ -122,6 +134,40 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(payload["positions"], [])
         self.assertEqual(payload["chain"]["status"], "LIVE")
         self.assertEqual(payload["chain"]["strikes"][0]["call_bid"], "10.5")
+        self.assertIn("telemetry", payload)
+        self.assertEqual(payload["telemetry"]["feed"]["status"], "OFFLINE")
+        self.assertEqual(payload["telemetry"]["events"], [])
+
+    def test_telemetry_status_is_read_only_and_exact(self):
+        from app.engine import bootstrap
+
+        bootstrap.ensure_account(self.conn)
+        before = tuple(self.conn.execute(
+            "SELECT balance_micro_usdt, updated_at FROM account_balances"
+            " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'"
+        ).fetchone())
+        with self.get("/api/telemetry/status") as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        after = tuple(self.conn.execute(
+            "SELECT balance_micro_usdt, updated_at FROM account_balances"
+            " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'"
+        ).fetchone())
+        self.assertEqual(before, after)
+        self.assertEqual(payload["engine"]["paper_balance_micro_usdt"],
+                         10_000_000_000)
+        self.assertEqual(payload["engine"]["paper_balance_text"], "10000")
+        self.assertEqual(payload["caps"]["daily_limit"], 50)
+        self.assertEqual(payload["caps"]["vega_cap_text"], "5.0")
+        self.assertEqual(payload["ring"]["capacity"], 2016)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM orders").fetchone()[0], 0)
+
+    def test_micro_usdt_formatting_never_uses_floats(self):
+        self.assertEqual(web.format_micro_usdt(10_000_000_000), "10000")
+        self.assertEqual(web.format_micro_usdt(10_500_000), "10.5")
+        self.assertEqual(web.format_micro_usdt(1), "0.000001")
+        self.assertEqual(web.format_micro_usdt(-5_000_000), "-5")
+        self.assertIsNone(web.format_micro_usdt(None))
 
     def test_chain_without_market_provider_reports_no_live_feed(self):
         with self.get("/api/chain") as response:

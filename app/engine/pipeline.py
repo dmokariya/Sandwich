@@ -12,7 +12,7 @@ import json
 import math
 import sqlite3
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -60,6 +60,10 @@ class PipelineRunResult:
     regime_id: Optional[str]
     dispatched_candidates: List[str]
     vetoed_candidates: List[Dict[str, Any]]
+    # Observational detail for the dashboard telemetry layer only. These
+    # fields never participate in eligibility, ordering or dispatch.
+    triggered_candidates: List[Dict[str, Any]] = field(default_factory=list)
+    executed_trades: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _utc(value: dt.datetime, field: str) -> dt.datetime:
@@ -173,11 +177,11 @@ class ForwardProposalResolver:
             order_books: Mapping[str, matcher.OrderBook],
             oracle_state: sentinel.OracleState,
             eligible_ids: List[str],
-            market_view: Optional[signals.MarketView] = None,
+            market_views: Optional[Mapping[str, signals.MarketView]] = None,
     ) -> List[CandidateProposal]:
         if current_regime is None or current_regime.regime_id is None:
             return []
-        if market_view is None:
+        if not market_views:
             return []
         now = self.current_time_utc or dt.datetime.now(UTC)
         now = _utc(now, "current_time_utc")
@@ -191,25 +195,45 @@ class ForwardProposalResolver:
             if current_regime.regime_id not in spec.eligible_regimes:
                 continue
             trigger = triggers.trigger_for(strategy_id)
-            if trigger is None or not trigger.triggered(market_view):
+            if trigger is None:
                 continue
-            direction = self.directions.get(strategy_id)
-            if spec.variants and not direction:
-                direction = (trigger.direction_for(market_view)
-                             if trigger.direction_for is not None else None)
-            if spec.variants and not direction:
-                continue
-            try:
-                resolved = spec.resolve(direction)
-            except strategies.StrategyError:
-                continue
+            direction_override = self.directions.get(strategy_id)
             for underlying, rows in grouped.items():
+                market_view = market_views.get(underlying)
+                if market_view is None or not trigger.triggered(market_view):
+                    continue
+                direction = direction_override
+                if spec.variants and not direction:
+                    direction = (trigger.direction_for(market_view)
+                                 if trigger.direction_for is not None else None)
+                if spec.variants and not direction:
+                    continue
+                try:
+                    resolved = spec.resolve(direction)
+                except strategies.StrategyError:
+                    continue
                 proposal = self._resolve_one(
                     spec, resolved, underlying, rows, order_books,
                     oracle_state, current_regime, now, trigger.names)
                 if proposal is not None:
                     proposals.append(proposal)
         return proposals
+
+    def _quote_book(self, ticker: Any) -> Optional[matcher.OrderBook]:
+        """One-level fallback from public ticker quotes when L2 is absent.
+
+        Depth matching always prefers the WebSocket ``l2_updates`` book. This
+        fallback is deliberately thin: the matcher applies the illiquidity step
+        to any quantity beyond the single quoted level.
+        """
+        bid = ticker.best_bid_micro_usdt
+        ask = ticker.best_ask_micro_usdt
+        if not bid or not ask or ask <= bid:
+            return None
+        return matcher.OrderBook(
+            ticker.symbol,
+            bids=(matcher.BookLevel(bid, 1),),
+            asks=(matcher.BookLevel(ask, 1),))
 
     def _resolve_one(self, spec, resolved, underlying, rows, order_books,
                      oracle_state, current_regime, now, trigger_names=()):
@@ -246,9 +270,13 @@ class ForwardProposalResolver:
             if row is None:
                 return None
             symbol = row[0]
-            book = order_books.get(symbol)
             ticker = self.tickers.get(symbol)
-            if book is None or ticker is None:
+            if ticker is None:
+                return None
+            book = order_books.get(symbol)
+            if book is None:
+                book = self._quote_book(ticker)
+            if book is None:
                 return None
             try:
                 book.validate()
@@ -323,7 +351,8 @@ class ForwardProposalResolver:
             if leg_delta is None or leg_vega is None:
                 return None
             sign = 1 if leg.side == "BUY" else -1
-            delta += sign * leg_delta
+            delta += sign * sentinel.normalize_delta(
+                leg_delta, leg.quantity, leg.contract_multiplier_e8)
             vega += sign * leg_vega
         snapshot = sentinel.CandidateSnapshot(
             candidate_id=parent_id, strategy_id=spec.strategy_id,
@@ -358,21 +387,21 @@ class ForwardExecutionPipeline:
         return eligible_strategy_ids(regime_id)
 
     def _proposals(self, current_time, current_regime, order_books,
-                   oracle_state, portfolio_state, eligible, market_view):
+                   oracle_state, portfolio_state, eligible, market_views):
         if self._provider is not None:
             return list(self._provider(
                 current_time, current_regime, order_books, oracle_state,
                 portfolio_state, eligible))
         self._resolver.current_time_utc = current_time
         return self._resolver.resolve_candidate_proposals(
-            current_regime, order_books, oracle_state, eligible, market_view)
+            current_regime, order_books, oracle_state, eligible, market_views)
 
     def run_cycle(self, current_time_utc: dt.datetime,
                   current_regime: regimes.RegimeEvaluation,
                   order_books: Dict[str, matcher.OrderBook],
                   oracle_state: sentinel.OracleState,
                   portfolio_state: sentinel.PortfolioState,
-                  market_view: Optional[signals.MarketView] = None
+                  market_views: Optional[Mapping[str, signals.MarketView]] = None
                   ) -> PipelineRunResult:
         current = _utc(current_time_utc, "current_time_utc")
         count = daily_trade_count(self.conn, current)
@@ -382,7 +411,7 @@ class ForwardExecutionPipeline:
                                      None, [], [])
         if count >= DAILY_CEILING:
             return PipelineRunResult(0, 0, count, True, regime_id, [], [])
-        if self._provider is None and market_view is None:
+        if self._provider is None and not market_views:
             return PipelineRunResult(0, 0, count, False, regime_id, [], [{
                 "candidate_id": "", "gate_id": "SYS",
                 "reason": "MARKET_VIEW_UNAVAILABLE"}])
@@ -390,7 +419,7 @@ class ForwardExecutionPipeline:
         try:
             proposals = self._proposals(
                 current, current_regime, order_books, oracle_state,
-                portfolio_state, eligible, market_view)
+                portfolio_state, eligible, market_views)
         except Exception as exc:  # fail closed
             return PipelineRunResult(0, 0, count, False, regime_id, [], [{
                 "candidate_id": "", "gate_id": "SYS",
@@ -403,17 +432,29 @@ class ForwardExecutionPipeline:
         evaluated = 0
         dispatched: List[str] = []
         vetoed: List[Dict[str, Any]] = []
+        triggered: List[Dict[str, Any]] = []
+        executed_trades: List[Dict[str, Any]] = []
         for proposal in proposals[:MAX_PROPOSALS_PER_CYCLE]:
             try:
                 proposal.validate()
             except PipelineError as exc:
-                vetoed.append({"candidate_id": proposal.snapshot.candidate_id,
-                               "reason": str(exc), "gate_id": "SYS"})
+                vetoed.append({
+                    "candidate_id": proposal.snapshot.candidate_id,
+                    "strategy_id": proposal.strategy_id,
+                    "reason": str(exc), "gate_id": "SYS"})
                 continue
             if proposal.regime_id != regime_id:
-                vetoed.append({"candidate_id": proposal.snapshot.candidate_id,
-                               "reason": "REGIME_MISMATCH", "gate_id": "SYS"})
+                vetoed.append({
+                    "candidate_id": proposal.snapshot.candidate_id,
+                    "strategy_id": proposal.strategy_id,
+                    "reason": "REGIME_MISMATCH", "gate_id": "SYS"})
                 continue
+            triggered.append({
+                "candidate_id": proposal.snapshot.candidate_id,
+                "strategy_id": proposal.strategy_id,
+                "underlying": proposal.snapshot.underlying,
+                "trigger_names": list(proposal.trigger_names),
+            })
             evaluated += 1
             decision = sentinel.evaluate_and_record(
                 self.conn, proposal.snapshot, portfolio_state, oracle_state,
@@ -421,15 +462,17 @@ class ForwardExecutionPipeline:
             if not decision.authorized:
                 vetoed.append({
                     "candidate_id": proposal.snapshot.candidate_id,
+                    "strategy_id": proposal.strategy_id,
                     "gate_id": decision.gate_id, "reason": decision.reason})
                 continue
             try:
-                matcher.execute_parent(
+                filled = matcher.execute_parent(
                     self.conn, proposal.parent_order, self.matcher_config)
             except Exception as exc:  # matcher rolls its own transaction back
                 reason = "MATCHER_FAILED: {0}".format(type(exc).__name__)
                 vetoed.append({
                     "candidate_id": proposal.snapshot.candidate_id,
+                    "strategy_id": proposal.strategy_id,
                     "gate_id": "SYS", "reason": reason})
                 try:
                     sentinel.record_decision(
@@ -442,6 +485,14 @@ class ForwardExecutionPipeline:
                 except Exception:
                     pass
                 continue
+            for fill in filled.fills:
+                executed_trades.append({
+                    "candidate_id": proposal.snapshot.candidate_id,
+                    "strategy_id": proposal.strategy_id,
+                    "instrument_symbol": fill.leg.instrument_symbol,
+                    "quantity": fill.leg.quantity,
+                    "fill_price_micro_usdt": fill.fill_price_micro_usdt,
+                })
             executed += 1
             count += 1
             dispatched.append(proposal.snapshot.candidate_id)
@@ -451,7 +502,8 @@ class ForwardExecutionPipeline:
             trades_executed=executed, trades_evaluated=evaluated,
             daily_trade_count=count, ceiling_reached=count >= DAILY_CEILING,
             regime_id=regime_id, dispatched_candidates=dispatched,
-            vetoed_candidates=vetoed)
+            vetoed_candidates=vetoed,
+            triggered_candidates=triggered, executed_trades=executed_trades)
 
 
 __all__ = [
