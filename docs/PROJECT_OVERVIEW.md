@@ -218,6 +218,7 @@ self-daemonize and never starts a second server.
 | Session horology | Implemented in Phase 4.3 |
 | Candidate dispatch pipeline | Implemented in Phase 4.4 |
 | Live orchestration | Implemented in Phase 5.1 |
+| Visual identity assets | Implemented in Phase 5.2 |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |
 | 120-bucket ledger, score events, candle horizon | Implemented in Phase 2 Step 1 |

@@ -24,6 +24,34 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.17.0-PHASE5-STEP2 — VISUAL IDENTITY
+
+### Added
+
+- `app/static/favicon.svg`: layered strata favicon with central live pulse.
+- `app/static/logo.svg`: horizontal SANDWICH lockup, strata monogram, live dot and
+  engine/port readout.
+- `app/static/style.css`: self-contained Obsidian terminal theme with emerald,
+  crimson, cyan and amber tokens; tabular monospace numerics; glass cards;
+  directional tick flashes; depth-bar transitions; regime pulses; bucket heatmap,
+  chain, gauge, PowerGate and break-modal styling.
+- The three assets are hash-pinned in the protected manifest.
+
+### Boundaries
+
+- No inline scripts, CDN imports, external font payloads or UI wiring.
+- No application/runtime logic changes or migration.
+
+### Verification
+
+- SVG XML parse validation passed.
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.16.0-PHASE5-STEP1 — LIVE ORCHESTRATION
 
 ### Added

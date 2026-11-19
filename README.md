@@ -63,6 +63,7 @@ make backup
 | Session horology | `app/engine/horology.py` | Implemented (Phase 4.3) |
 | Candidate dispatch pipeline | `app/engine/pipeline.py` | Implemented (Phase 4.4) |
 | Live orchestration | `app/orchestrator.py` | Implemented (Phase 5.1) |
+| Visual identity assets | `app/static/*.svg`, `style.css` | Implemented (Phase 5.2) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

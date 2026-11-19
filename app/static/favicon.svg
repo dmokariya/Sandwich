@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Sandwich strata mark">
+  <rect width="64" height="64" rx="12" fill="#080A0F"/>
+  <g shape-rendering="geometricPrecision">
+    <path d="M13 18 L51 13 L51 22 L13 27 Z" fill="#00F5A0" opacity="0.92"/>
+    <path d="M13 29 L51 26 L51 35 L13 38 Z" fill="#00D2FF" opacity="0.86"/>
+    <path d="M13 41 L51 39 L51 48 L13 52 Z" fill="#FF3B69" opacity="0.92"/>
+    <circle cx="32" cy="32" r="4.25" fill="#FFB800"/>
+    <circle cx="32" cy="32" r="7.5" fill="none" stroke="#FFB800" stroke-width="1.5" opacity="0.45"/>
+  </g>
+</svg>

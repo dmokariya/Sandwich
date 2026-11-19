@@ -46,6 +46,9 @@ These rules apply to every agent working in this repository.
   candle ring, regime dispatch and horology sweep. Workers must be registered in
   `ResourceRegistry` and torn down in `POWER_OFF`. Do not cut over port 6262
   until Step 5.4.
+- The authorized Phase 5.2 assets are `app/static/favicon.svg`,
+  `app/static/logo.svg` and `app/static/style.css`. They are self-contained and
+  contain no scripts, CDN imports or external font payloads.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;

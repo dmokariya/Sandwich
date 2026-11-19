@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 72" width="380" height="72" role="img" aria-label="Sandwich wordmark">
+  <rect width="380" height="72" rx="8" fill="#080A0F"/>
+  <g transform="translate(14 12)" shape-rendering="geometricPrecision">
+    <path d="M0 10 L38 5 L38 14 L0 19 Z" fill="#00F5A0"/>
+    <path d="M0 22 L38 19 L38 28 L0 31 Z" fill="#00D2FF" opacity="0.9"/>
+    <path d="M0 34 L38 31 L38 40 L0 43 Z" fill="#FF3B69"/>
+    <circle cx="19" cy="24" r="3.5" fill="#FFB800"/>
+    <circle cx="19" cy="24" r="6" fill="none" stroke="#FFB800" stroke-width="1.2" opacity="0.5"/>
+  </g>
+  <text x="68" y="47" fill="#E6EDF3" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="27" font-weight="800" letter-spacing="7">SANDWICH</text>
+  <circle cx="286" cy="37" r="4.5" fill="#00F5A0"/>
+  <text x="297" y="42" fill="#8B949E" font-family="JetBrains Mono, SF Mono, monospace" font-size="10" letter-spacing="1.2">LIVE</text>
+  <text x="286" y="56" fill="#4D5565" font-family="JetBrains Mono, SF Mono, monospace" font-size="9" letter-spacing="0.8">ENGINE / 6262</text>
+</svg>
