@@ -397,7 +397,8 @@ def normalize_orderbook(raw: Mapping[str, Any]) -> OrderBook:
 def normalize_candle(raw: Mapping[str, Any]) -> Candle:
     symbol = str(_pick(raw, "symbol", "instrument_symbol") or "")
     assert_symbol(symbol)
-    stamp = _pick(raw, "time", "timestamp", "candle_open_at", "open_time")
+    stamp = _pick(raw, "candle_start_time", "open_time", "candle_open_at",
+                  "time", "timestamp")
     candle = Candle(
         instrument_symbol=symbol,
         candle_open_at=_iso_timestamp(stamp),
@@ -412,6 +413,19 @@ def normalize_candle(raw: Mapping[str, Any]) -> Candle:
     if candle.low_micro_usdt > min(candle.open_micro_usdt, candle.close_micro_usdt):
         raise NormalizationError("NORMALIZATION_ERROR", "low above open/close")
     return candle
+
+
+def _is_closed(candle: Candle) -> bool:
+    """True when the bar's open time plus its duration is in the past."""
+    try:
+        text = candle.candle_open_at.replace("Z", "+00:00")
+        opened = datetime.fromisoformat(text)
+        if opened.tzinfo is None:
+            opened = opened.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        return opened.timestamp() + candle.bar_seconds <= now.timestamp()
+    except (TypeError, ValueError):
+        return False
 
 
 def _loads(text: Any) -> Any:
@@ -754,6 +768,10 @@ class DeltaWebSocketFeed:
         self._connector = connector or StdlibWebSocket.connect
         self._on_event = on_event
         self._running = False
+        # Candlestick updates arrive continuously. Hold the forming bar and
+        # emit it only when the next bar starts, so downstream evaluation sees
+        # closed five-minute bars only.
+        self._pending_candles: Dict[str, Candle] = {}
 
     def subscription(self) -> str:
         return build_subscription(self.channels, self.symbols)
@@ -774,7 +792,24 @@ class DeltaWebSocketFeed:
         if channel in ("l2_updates", "l2_orderbook", "orderbook"):
             return normalize_orderbook(data)
         if channel in ("candlestick_5m", "candlestick", "candle"):
-            return normalize_candle(data)
+            return self._closed_candle(normalize_candle(data))
+        return None
+
+    def _closed_candle(self, candle: Candle) -> Optional[Candle]:
+        """Buffer the forming bar and return a closed bar when available."""
+        symbol = candle.instrument_symbol
+        previous = self._pending_candles.get(symbol)
+        if previous is None:
+            if _is_closed(candle):
+                return candle
+            self._pending_candles[symbol] = candle
+            return None
+        if candle.candle_open_at > previous.candle_open_at:
+            self._pending_candles[symbol] = candle
+            return previous
+        if candle.candle_open_at == previous.candle_open_at:
+            # Keep the latest update for the currently forming bar.
+            self._pending_candles[symbol] = candle
         return None
 
     def run(self, max_messages: Optional[int] = None) -> int:
@@ -811,6 +846,7 @@ class DeltaWebSocketFeed:
     def close(self) -> None:
         """Stop the loop and close the socket so a blocked recv returns."""
         self._running = False
+        self._pending_candles.clear()
         connection, self._connection = self._connection, None
         if connection is not None:
             try:

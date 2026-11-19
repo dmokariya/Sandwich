@@ -154,6 +154,40 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(candle.volume_micro_usdt, 123_500_000)
         self.assertEqual(candle.bar_seconds, 300)
 
+    def test_candle_uses_bar_open_not_event_time(self):
+        raw = candle_payload()["result"][0].copy()
+        raw["timestamp"] = 1_763_568_300_000_000
+        raw["candle_start_time"] = 1_763_568_000_000_000
+        candle = dc.normalize_candle(raw)
+        self.assertEqual(candle.candle_open_at, "2025-11-19T16:00:00.000Z")
+
+    def test_feed_buffers_forming_bar_and_emits_closed_bar(self):
+        import time
+        now = int(time.time())
+        start = now - (now % 300)
+        base = {
+            "symbol": "BTCUSD",
+            "open": "90000", "high": "90100", "low": "89900",
+            "close": "90050", "volume": "123.5",
+        }
+        forming = dict(base, candle_start_time=start * 1_000_000)
+        update = dict(base, close="90060",
+                      candle_start_time=start * 1_000_000)
+        following = dict(base, candle_start_time=(start + 300) * 1_000_000)
+        feed = dc.DeltaWebSocketFeed(
+            ["candlestick_5m"], ["BTCUSD"])
+        self.assertIsNone(feed.handle_message(
+            json.dumps({"type": "candlestick_5m", "data": forming})))
+        self.assertIsNone(feed.handle_message(
+            json.dumps({"type": "candlestick_5m", "data": update})))
+        closed = feed.handle_message(
+            json.dumps({"type": "candlestick_5m", "data": following}))
+        self.assertIsInstance(closed, dc.Candle)
+        self.assertEqual(closed.close_micro_usdt, 90_060_000_000)
+        self.assertEqual(
+            closed.candle_open_at,
+            dc._iso_timestamp(start))
+
     def test_float_currency_is_rejected(self):
         raw = ticker_payload()["result"][0].copy()
         raw["mark_price"] = 90000.5

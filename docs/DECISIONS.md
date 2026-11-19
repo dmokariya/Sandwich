@@ -18,8 +18,10 @@ crypto-baseline ADR register with ten binding decisions.
 | ADR-006 | Crypto fees, funding and integer settlement | Accepted |
 | ADR-007 | Risk sentinel, holding horizons and fail-closed freeze | Accepted |
 | ADR-008 | PowerStation inbound state webhook | Accepted — implemented |
-| ADR-009 | R-multiple hurdle and tiered candidate priority | Accepted / locked |
+| ADR-009 | R-multiple hurdle and tiered candidate priority | Superseded by ADR-011 |
 | ADR-010 | Depth-aware synthetic slippage | Accepted / locked |
+| ADR-011 | Net-P&L outcomes and observational statistics | Classification superseded by ADR-012; observation/atomic-learning retained |
+| ADR-012 | Economic R-multiple classifier and technical triggers | Accepted / locked |
 
 ---
 
@@ -119,7 +121,8 @@ crypto-baseline ADR register with ten binding decisions.
 
 ## ADR-005 — PURE +10 / −5 EXPERIENCE SCORING
 
-**Status:** Accepted — clarified by ADR-009 (10-step mechanics unchanged)  
+**Status:** Accepted — clarified by ADR-009 (10-step mechanics unchanged);
+outcome classification superseded by ADR-011  
 **Supersedes:** all prior scoring notes
 
 ### Decision
@@ -262,6 +265,10 @@ Sandwich without bypassing the State Sentinel or the terminal-position guard.
 
 ## ADR-009 — R-MULTIPLE HURDLE AND TIERED CANDIDATE PRIORITY
 
+**Status:** Superseded by ADR-011 (2026-11-19). Retained for history only.
+The R-band classification and statistical dispatch tiers described below are
+**not** current behaviour.
+
 **Status:** Accepted / locked  
 **Date:** 2026-11-19  
 **Supersedes:** the proposed 5-step modulo and hard `score >= 0` gate
@@ -356,3 +363,116 @@ slippage_atomic = max(
 - The old `0.0010 × mark` floor and `impact_bps_e8` coefficient are retired.
 - `RISK_MANAGEMENT.md`, `ARCHITECTURE.md` and `LEARNING_ENGINE.md` are reconciled
   to this single formula.
+
+---
+
+## ADR-011 — NET-P&L OUTCOMES AND OBSERVATIONAL STATISTICS
+
+**Status:** Superseded by ADR-012 for outcome classification (2026-11-19).
+The observational-statistics, structural-eligibility and atomic-learning parts
+remain in force.
+
+### Context
+
+The Constitution's Article VI §6.4 already defined an exact scratch as net
+realized P&L equal to zero. Subsidiary documents had replaced that rule with an
+R-multiple band and had ranked strategies by score and LCB before dispatch. That
+made statistical diagnostics an autonomous trading control and allowed the
+learning loop to drift from the supreme document. The learning update was also
+not wired to any settlement path.
+
+### Decision
+
+1. **Outcome rule** — classify a closed parent trade from net realized P&L after
+   every applicable cost:
+
+   ```text
+   net > 0   → WIN
+   net < 0   → LOSS
+   net == 0  → SCRATCH
+   ```
+
+   No R threshold, band or epsilon participates.
+
+2. **R is diagnostic** — `R_i = net / R_plan` is stored as a nullable diagnostic.
+   A missing or unusable `R_plan` never blocks classification.
+
+3. **No statistical priority** — eligibility is the frozen structural set
+   `{S_i | R_j ∈ eligible_regimes(S_i)}`. Dispatch order is registry order, then
+   underlying. Score, sample count, LCB, win rate, variance and standard
+   deviation never add, remove, reorder or suppress a candidate.
+
+4. **Atomic learning** — `matcher.settle_parent` computes net realized P&L and
+   updates the entry `(strategy, regime)` bucket plus one `score_events` row in
+   the same transaction as the position close. `positions.metadata_json` stores
+   the entry regime and optional `R_plan`.
+
+5. **Fixed sizing** — one baseline structure per parent trade. Structural leg
+   ratios declared by a strategy contract are part of that structure, not size
+   scaling.
+
+### Consequences
+
+- The Constitution, `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md`,
+  `ARCHITECTURE.md`, `PROJECT_OVERVIEW.md` and executable behaviour now agree.
+- Fee-dragged micro-profits and micro-losses are counted honestly by sign.
+- Negative buckets remain fully eligible and cannot be starved by ranking.
+- The 10-win `+10` / 10-loss `−5` arithmetic and the 120-bucket isolation are
+  unchanged.
+
+---
+
+## ADR-012 — ECONOMIC R-MULTIPLE CLASSIFIER AND TECHNICAL TRIGGERS
+
+**Status:** Accepted / locked (2026-11-19)  
+**Supersedes:** ADR-011 for outcome classification only.
+
+### Context
+
+ADR-011 classified a closed trade by the sign of net realized P&L. The owner
+determined that sign-only classification lets exchange fees, GST, slippage and
+micro-paisa/micro-cent drift trigger a +10 or −5 score event, which is not an
+economic edge. The owner also directed that the frozen twenty structural
+strategies be activated by technical entry triggers evaluated on one
+synchronized five-minute snapshot.
+
+### Decision
+
+1. **R-multiple classifier** — a closed parent trade is classified from
+   `R_i = net_realized_PnL / R_plan` with exact Decimal arithmetic:
+
+   ```text
+   WIN      if R_i >= +0.35
+   SCRATCH  if -0.10 <= R_i < +0.35
+   LOSS     if R_i < -0.10
+   ```
+
+   A missing or non-positive `R_plan` fails closed. The +10/−5 arithmetic,
+   120-bucket isolation, no-retirement rule and observational status of
+   win rate/LCB/sample size/variance are unchanged.
+
+2. **Technical triggers** — `app/domain/triggers.py` maps every frozen strategy
+   to a declarative trigger set adapted to 24/7 crypto. `app/domain/signals.py`
+   builds one `MarketView` per closed five-minute bar from the 2,016-bar ring.
+   A candidate requires **both** a trigger match and the frozen structural
+   contract, then the seven Layer 4 gates.
+
+3. **Crypto adaptations** — no IST session window or cash square-off; the
+   synthetic day is 00:00 UTC; "0DTE" means nearest expiry within 24 hours; the
+   epoch-open scalp uses 00:00–00:30 UTC; directional variants derive CALL/PUT
+   from the frozen trigger only when no explicit direction is configured.
+
+4. **Hydration** — on `POWER_ON`, fetch seven calendar days of BTC/ETH
+   five-minute candles from the public REST adapter, hard-capped at 2,016 bars.
+   Failure logs a warning, leaves the classifier in `INSUFFICIENT_DATA`, and
+   retries on the next sweeper tick. No API key, private header or authenticated
+   endpoint is used.
+
+### Consequences
+
+- Fee noise no longer promotes or demotes a bucket.
+- The structural register and 120 buckets are preserved; only the trigger layer
+  is added.
+- The signal catalogue is pure and deterministic; it contains no backtesting,
+  walk-forward or curve-fitting path.
+- Article VI is re-pinned at `1.2.0-LOCKED`.

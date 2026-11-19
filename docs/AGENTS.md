@@ -31,17 +31,27 @@ These rules apply to every agent working in this repository.
   validation.
 - The authorized Phase 3.3 module is `app/domain/sentinel.py`: the air-gapped
   seven-gate Layer 4 Sentinel and append-only `risk_events` audit wrapper.
-- The authorized Phase 4.1 module is `app/engine/scorecard.py`: R-multiple
-  classification, atomic 10-step score updates and observational Welford/LCB
+- The authorized Phase 4.1 module is `app/engine/scorecard.py`: post-cost
+  R-multiple classification (WIN `>= +0.35`, SCRATCH `[-0.10, +0.35)`, LOSS
+  `< -0.10`), atomic 10-step score updates and observational Welford/LCB
   diagnostics.
 - The authorized Phase 4.2 module is `app/engine/matcher.py`: depth-aware
   synthetic fills, atomic order/position writes and fee/TDS tracking.
 - The authorized Phase 4.3 module is `app/engine/horology.py`: family holding
   horizons, expiry-buffer exits and calendar front-leg checks.
 - The authorized Phase 4.4 modules are `app/engine/pipeline.py` (50-trade
-  ceiling, Tier 1/2/3 dispatch, Sentinel interception and matcher handoff) and
-  its structural resolver. Ticker Greeks/IV and variant directions must be
-  supplied; missing inputs are skipped, not invented.
+  ceiling, structural eligibility, Sentinel interception and matcher handoff)
+  and its structural resolver. Statistical metrics never order or gate
+  dispatch. Ticker Greeks/IV and variant directions must be supplied or derived
+  from the frozen trigger set; missing inputs are skipped, not invented.
+- The authorized Phase 4.5 modules are `app/domain/signals.py` (one synchronized
+  closed-bar `MarketView` and its Decimal indicators) and
+  `app/domain/triggers.py` (the frozen twenty technical trigger sets). A
+  candidate requires both a trigger match and the frozen structural contract.
+- Warm-up hydration is public REST only: seven calendar days of BTC/ETH
+  five-minute candles on POWER_ON, hard-capped at 2,016 bars, retried on the
+  next sweep and fail-closed. No API key, private header or authenticated
+  endpoint is permitted.
 - The authorized Phase 5.1 module is `app/orchestrator.py`: lifecycle-gated feed,
   candle ring, regime dispatch and horology sweep. Workers must be registered in
   `ResourceRegistry` and torn down in `POWER_OFF`. Do not cut over port 6262

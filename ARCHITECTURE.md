@@ -328,11 +328,24 @@ visible. `trade_id` is unique and idempotent. Position transitions are guarded.
 Layer 4 never reads Layer 1 for permission. Layers 1–3 never mutate risk limits.
 A risk verdict is recorded before dependent execution.
 
-Candidate dispatch follows ADR-009: Tier 1 (`experience_score > 0`, `n >= 5`, `LCB > 0`),
-Tier 2 discovery/neutral, Tier 3 recovery/weak expectancy. Score and LCB rank
-candidates; they are never hard execution vetoes. Tier 3 remains eligible when
-higher tiers have no matching setup, subject to every Layer 4 gate. Negative
-scores never retire a strategy.
+Candidate eligibility is structural: the strategies whose frozen
+`eligible_regimes` contains the classified regime. A candidate additionally
+requires a match from its frozen technical trigger set against one synchronized
+closed-bar `MarketView`. Dispatch order is deterministic (registry order, then
+underlying). Experience score, win rate, R-multiple, sample count, variance and
+LCB are observational only; they never add, remove, reorder or suppress a
+candidate. Negative scores never retire a strategy. ADR-011 removed statistical
+tiering; ADR-012 restored the R-multiple classifier.
+
+Closed-trade learning is wired into settlement: `matcher.settle_parent` closes
+every leg, computes net realized P&L after all costs, derives the post-cost
+R-multiple, updates the entry `(strategy, regime)` bucket and appends one
+`score_events` row in the same transaction.
+
+Warm-up hydration runs on `POWER_ON` through the public REST adapter: seven
+calendar days of BTC/ETH five-minute candles, capped at 2,016 bars, with a
+retry on the next sweeper tick. A failed fetch leaves the classifier in
+`INSUFFICIENT_DATA`; no private credential is used.
 
 ---
 

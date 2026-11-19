@@ -3,10 +3,14 @@
 Atomic implementation of Article VI over ``strategy_regime_matrix`` and
 ``score_events``:
 
-* R-multiple outcome classification;
-* 10-step integer win/loss counters and +10/−5 score events;
+* R-multiple economic outcome classification (WIN/SCRATCH/LOSS);
+* 10-step integer win/loss counters and +10/-5 score events;
 * one transaction per closed parent trade;
 * observational Welford mean/variance and one-sided 95% LCB.
+
+The R-multiple is the authoritative classifier under the owner amendment of
+2026-11-19. It is computed with exact Decimal arithmetic from integer atomic
+P&L and the planned risk denominator.
 """
 from __future__ import annotations
 
@@ -16,8 +20,6 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
 from typing import List, Optional, Sequence, Tuple
-
-from app import db
 
 R_WIN = Decimal("0.35")
 R_LOSS = Decimal("-0.10")
@@ -46,7 +48,7 @@ def now_iso() -> str:
         "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def _integer(value: object, field: str, *, positive: bool = False) -> int:
+def _integer(value: object, field: str) -> int:
     if isinstance(value, bool) or isinstance(value, float):
         raise ScorecardError("{0} must be an integer".format(field))
     try:
@@ -55,33 +57,41 @@ def _integer(value: object, field: str, *, positive: bool = False) -> int:
         raise ScorecardError("{0} must be an integer".format(field)) from exc
     if result != value:
         raise ScorecardError("{0} must be an integer".format(field))
-    if positive and result <= 0:
-        raise ScorecardError("{0} must be positive".format(field))
     return result
 
 
 def classify_outcome(net_pnl_micro_usdt: int, r_plan_atomic: int
                      ) -> Tuple[Outcome, Decimal]:
-    """Classify a closed trade using exact R-multiple thresholds."""
+    """Classify a closed trade from its post-cost R-multiple.
+
+    ``WIN`` at ``R >= +0.35``, ``SCRATCH`` in ``[-0.10, +0.35)`` and ``LOSS``
+    below ``-0.10``. The comparison is exact Decimal arithmetic. A missing or
+    non-positive risk denominator fails closed.
+    """
     net = _integer(net_pnl_micro_usdt, "net_pnl_micro_usdt")
-    risk = _integer(r_plan_atomic, "r_plan_atomic", positive=True)
+    risk = _integer(r_plan_atomic, "r_plan_atomic")
+    if risk <= 0:
+        raise ScorecardError("r_plan_atomic must be positive")
     try:
-        r_multiple = Decimal(net) / Decimal(risk)
+        value = Decimal(net) / Decimal(risk)
     except (InvalidOperation, ZeroDivisionError) as exc:
         raise ScorecardError("invalid R multiple") from exc
-    if not r_multiple.is_finite():
+    if not value.is_finite():
         raise ScorecardError("R multiple must be finite")
-    if r_multiple >= R_WIN:
-        outcome = Outcome.WIN
-    elif r_multiple >= R_LOSS:
-        outcome = Outcome.SCRATCH
-    else:
-        outcome = Outcome.LOSS
-    return outcome, r_multiple
+    if value >= R_WIN:
+        return Outcome.WIN, value
+    if value >= R_LOSS:
+        return Outcome.SCRATCH, value
+    return Outcome.LOSS, value
 
 
-def _r_x10000(r_multiple: Decimal) -> int:
-    return int((r_multiple * Decimal(10000)).quantize(
+def r_multiple(net_pnl_micro_usdt: int, r_plan_atomic: int) -> Decimal:
+    """Return the exact R-multiple used by classification."""
+    return classify_outcome(net_pnl_micro_usdt, r_plan_atomic)[1]
+
+
+def _r_x10000(value: Decimal) -> int:
+    return int((value * Decimal(10000)).quantize(
         Decimal("1"), rounding=ROUND_HALF_UP))
 
 
@@ -171,78 +181,101 @@ def _bucket(conn: sqlite3.Connection, strategy_id: str, regime_id: str):
     return score, wins, losses, promotions, demotions
 
 
-def record_trade(conn: sqlite3.Connection, trade_id: str, strategy_id: str,
-                 regime_id: str, net_pnl_micro_usdt: int,
-                 r_plan_atomic: int) -> ScorecardResult:
-    """Atomically classify one closed parent trade and update its bucket."""
+def apply_trade_locked(conn: sqlite3.Connection, trade_id: str,
+                       strategy_id: str, regime_id: str,
+                       net_pnl_micro_usdt: int,
+                       r_plan_atomic: int) -> ScorecardResult:
+    """Apply one closed trade inside the caller's transaction.
+
+    The settlement path calls this after every leg is closed so the parent
+    close, the bucket update and the ``score_events`` row commit together.
+    """
     if not isinstance(trade_id, str) or not trade_id.strip():
         raise ScorecardError("trade_id is required")
     if not isinstance(strategy_id, str) or not strategy_id:
         raise ScorecardError("strategy_id is required")
     if not isinstance(regime_id, str) or not regime_id:
         raise ScorecardError("regime_id is required")
-    outcome, r_multiple = classify_outcome(net_pnl_micro_usdt, r_plan_atomic)
+    if not conn.in_transaction:
+        raise ScorecardError("apply_trade_locked requires an open transaction")
 
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        score, wins, losses, promotions, demotions = _bucket(
-            conn, strategy_id, regime_id)
-        score_delta = 0
-        new_wins, new_losses = wins, losses
-        if outcome is Outcome.WIN:
-            new_wins = (wins + 1) % 10
-            if wins == 9:
-                score_delta = 10
-                promotions += 1
-                score += 10
-        elif outcome is Outcome.LOSS:
-            new_losses = (losses + 1) % 10
-            if losses == 9:
-                score_delta = -5
-                demotions += 1
-                score -= 5
+    net = _integer(net_pnl_micro_usdt, "net_pnl_micro_usdt")
+    outcome, diagnostic = classify_outcome(net, r_plan_atomic)
 
-        conn.execute(
-            "UPDATE strategy_regime_matrix SET experience_score = ?,"
-            " wins_counter = ?, losses_counter = ?, total_promotions = ?,"
-            " total_demotions = ?, updated_at = ?"
-            " WHERE strategy_id = ? AND regime_id = ?",
-            (score, new_wins, new_losses, promotions, demotions, now_iso(),
-             strategy_id, regime_id))
-        conn.execute(
-            "INSERT INTO score_events"
-            " (trade_id, strategy_id, regime_id, outcome, score_delta,"
-            " net_pnl_micro_usdt, r_multiple_x10000)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (trade_id, strategy_id, regime_id, outcome.value, score_delta,
-             int(net_pnl_micro_usdt), _r_x10000(r_multiple)))
-        diagnostics = diagnostics_for(conn, strategy_id, regime_id)
-        conn.execute("COMMIT")
-    except sqlite3.IntegrityError as exc:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise ScorecardError("duplicate trade_id or invalid score event") from exc
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
+    score, wins, losses, promotions, demotions = _bucket(
+        conn, strategy_id, regime_id)
+    score_delta = 0
+    new_wins, new_losses = wins, losses
+    if outcome is Outcome.WIN:
+        new_wins = (wins + 1) % 10
+        if wins == 9:
+            score_delta = 10
+            promotions += 1
+            score += 10
+    elif outcome is Outcome.LOSS:
+        new_losses = (losses + 1) % 10
+        if losses == 9:
+            score_delta = -5
+            demotions += 1
+            score -= 5
+
+    conn.execute(
+        "UPDATE strategy_regime_matrix SET experience_score = ?,"
+        " wins_counter = ?, losses_counter = ?, total_promotions = ?,"
+        " total_demotions = ?, updated_at = ?"
+        " WHERE strategy_id = ? AND regime_id = ?",
+        (score, new_wins, new_losses, promotions, demotions, now_iso(),
+         strategy_id, regime_id))
+    conn.execute(
+        "INSERT INTO score_events"
+        " (trade_id, strategy_id, regime_id, outcome, score_delta,"
+        " net_pnl_micro_usdt, r_multiple_x10000)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (trade_id, strategy_id, regime_id, outcome.value, score_delta, net,
+         _r_x10000(diagnostic)))
 
     return ScorecardResult(
         trade_id=trade_id,
         outcome=outcome,
-        r_multiple=r_multiple,
+        r_multiple=diagnostic,
         score_delta=score_delta,
         wins_counter=new_wins,
         losses_counter=new_losses,
         experience_score=score,
         total_promotions=promotions,
         total_demotions=demotions,
-        diagnostics=diagnostics,
+        diagnostics=diagnostics_for(conn, strategy_id, regime_id),
     )
 
 
+def record_trade(conn: sqlite3.Connection, trade_id: str, strategy_id: str,
+                 regime_id: str, net_pnl_micro_usdt: int,
+                 r_plan_atomic: int) -> ScorecardResult:
+    """Atomically classify one closed parent trade and update its bucket."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute(
+                "SELECT 1 FROM score_events WHERE trade_id = ? LIMIT 1",
+                (trade_id,)).fetchone() is not None:
+            raise ScorecardError("duplicate trade_id")
+        result = apply_trade_locked(
+            conn, trade_id, strategy_id, regime_id, net_pnl_micro_usdt,
+            r_plan_atomic)
+        conn.execute("COMMIT")
+    except sqlite3.IntegrityError as exc:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise ScorecardError(
+            "duplicate trade_id or invalid score event") from exc
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return result
+
+
 __all__ = [
-    "R_WIN", "R_LOSS", "ScorecardError", "Outcome", "Diagnostics",
-    "ScorecardResult", "classify_outcome", "welford_diagnostics",
-    "diagnostics_for", "record_trade",
+    "ScorecardError", "Outcome", "Diagnostics", "ScorecardResult",
+    "classify_outcome", "r_multiple", "welford_diagnostics",
+    "diagnostics_for", "apply_trade_locked", "record_trade",
 ]

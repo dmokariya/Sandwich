@@ -12,7 +12,7 @@ from decimal import Decimal
 from app import db, state
 from app.adapters import delta_client
 from app.domain import sentinel
-from app.engine import matcher, pipeline
+from app.engine import bootstrap, matcher, pipeline
 from app.orchestrator import CandleRing, Orchestrator
 
 UTC = dt.timezone.utc
@@ -74,6 +74,34 @@ class FakePipeline:
             0, 0, 0, False, args[1].regime_id, [], [])
 
 
+class FakeClient:
+    def __init__(self, candles=(), fail_times=0):
+        self.candles = tuple(candles)
+        self.fail_times = fail_times
+        self.calls = []
+
+    def fetch_candles(self, symbol, start, end):
+        self.calls.append((symbol, start, end))
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise RuntimeError("public network unavailable")
+        return self.candles
+
+
+def five_minute_candles(count=200, end=None):
+    end = end or now()
+    out = []
+    for index in range(count):
+        stamp = end - dt.timedelta(minutes=5 * (count - index))
+        out.append(delta_client.Candle(
+            instrument_symbol="BTCUSD",
+            candle_open_at=stamp.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            open_micro_usdt=100_000_000, high_micro_usdt=100_100_000,
+            low_micro_usdt=99_900_000, close_micro_usdt=100_000_000,
+            volume_micro_usdt=1_000_000))
+    return out
+
+
 class CandleRingTests(unittest.TestCase):
     def setUp(self):
         self._raw = tempfile.TemporaryDirectory()
@@ -105,6 +133,7 @@ class LifecycleTests(unittest.TestCase):
     def setUp(self):
         self._raw = tempfile.TemporaryDirectory()
         self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        bootstrap.ensure_account(self.conn)
         self.feed = FakeFeed()
         self.pipe = FakePipeline()
         self.orchestrator = Orchestrator(
@@ -210,6 +239,42 @@ class LifecycleTests(unittest.TestCase):
         self.assertGreaterEqual(self.orchestrator.worker_count, 2)
         self.assertFalse(self.orchestrator._dispatch_enabled)
 
+    def test_backfill_requests_exactly_seven_days(self):
+        client = FakeClient(five_minute_candles(200))
+        self.orchestrator._client = client
+        self.orchestrator.rings["BTCUSD"] = CandleRing(self.conn, "BTCUSD")
+        self.orchestrator._backfill_candles()
+        self.assertEqual(len(client.calls), 1)
+        _symbol, start, end = client.calls[0]
+        self.assertEqual(end - start, 7 * 24 * 3600)
+        self.assertGreaterEqual(
+            len(self.orchestrator.rings["BTCUSD"].bars()), 160)
+        self.assertLessEqual(
+            len(self.orchestrator.rings["BTCUSD"].bars()), 2016)
+
+    def test_hydration_failure_logs_and_stays_insufficient(self):
+        client = FakeClient(fail_times=1)
+        self.orchestrator._client = client
+        self.orchestrator.rings["BTCUSD"] = CandleRing(self.conn, "BTCUSD")
+        self.orchestrator._backfill_candles()
+        self.assertEqual(len(self.orchestrator.rings["BTCUSD"].bars()), 0)
+        row = self.conn.execute(
+            "SELECT level, subsystem FROM system_logs"
+            " ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(tuple(row), ("WARNING", "hydration"))
+
+    def test_hydration_retries_on_next_sweep(self):
+        client = FakeClient(five_minute_candles(200), fail_times=1)
+        self.orchestrator._client = client
+        self.orchestrator._running = True
+        self.orchestrator.rings["BTCUSD"] = CandleRing(self.conn, "BTCUSD")
+        self.orchestrator._ensure_hydration()
+        self.assertEqual(len(self.orchestrator.rings["BTCUSD"].bars()), 0)
+        self.orchestrator._ensure_hydration()
+        self.assertGreaterEqual(
+            len(self.orchestrator.rings["BTCUSD"].bars()), 160)
+        self.assertEqual(len(client.calls), 2)
+
     def test_horology_sweep_closes_expired_position(self):
         self.conn.execute(
             "INSERT INTO positions (reference, trade_id, instrument_symbol,"
@@ -220,8 +285,11 @@ class LifecycleTests(unittest.TestCase):
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ("p-ref", "p-trade", "BTCUSD", "BTC", "CALL", "USDT",
              100_000_000, 100_000, 1, "OPEN", 1, 100_000, 100_000, 0, 0,
-             '{"strategy_id":"STRAT-01","expiry_at":"2026-11-20T08:00:00.000Z",'
-             '"side":"BUY","option_type":"CALL"}',
+             '{"strategy_id":"STRAT-01","regime_id":"REG-01",'
+             '"expiry_at":"2026-11-20T08:00:00.000Z",'
+             '"side":"BUY","option_type":"CALL",'
+             '"underlying_mark_micro_usdt":100000000,'
+             '"entry_gst_micro_usdt":0,"r_plan_micro_usdt":1000000}',
              (now() - dt.timedelta(hours=5)).strftime(
                  "%Y-%m-%dT%H:%M:%S.000Z")))
         self.orchestrator.order_books["BTCUSD"] = book("BTCUSD")

@@ -41,6 +41,7 @@ used to fit or optimise a strategy.
 | Strategy matrix | Exactly 20 strategies × 6 regimes = 120 buckets |
 | Lookback | 7 calendar days; ≤ 2,016 five-minute bars |
 | Warm-up | 160 five-minute bars (≈ 13 h 20 min) |
+| Hydration | Public REST 7-day fetch on POWER_ON; retry on the next sweep; failure leaves `INSUFFICIENT_DATA` |
 | Currency scales | paise (INR), micro-USDT (USDT), satoshi (BTC base) |
 | Runtime | `http://localhost:6262` / `127.0.0.1:6262` only |
 
@@ -95,12 +96,18 @@ The experience score is deliberately decoupled from money:
 - every `(strategy, regime)` pair is an isolated bucket;
 - ten wins produce `+10` score points and reset the win counter;
 - ten losses produce `-5` score points and reset the loss counter;
-- outcome classification uses the R-multiple hurdle: WIN at `R_i >= +0.35`,
+- outcome classification uses the post-cost R-multiple: WIN at `R_i >= +0.35`,
   SCRATCH in `[-0.10, +0.35)`, LOSS below `-0.10`;
+- a missing or non-positive `R_plan` fails closed;
 - scratches touch neither counter nor score;
-- a negative score never retires a strategy; Tier 3 recovery remains eligible
-  when higher-priority setups are absent;
-- candidate dispatch is Tier 1 → Tier 2 → Tier 3, never a hard score veto.
+- a negative score never retires a strategy and never changes its dispatch
+  position;
+- candidate eligibility and order are structural (registry order), never
+  statistical;
+- win rate, R-multiple, LCB, sample size, variance and standard deviation are
+  observational only;
+- technical triggers are evaluated on one synchronized closed-bar MarketView;
+  a candidate needs both the trigger and the frozen structural contract.
 
 The score measures operational repeatability, not profitability. It is not a
 return forecast and it never grants risk permission.

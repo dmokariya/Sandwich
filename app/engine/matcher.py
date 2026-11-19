@@ -16,6 +16,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Mapping, Optional, Sequence, Tuple
 
+from app.engine import scorecard
+
 UNDERLYINGS = frozenset({"BTC", "ETH"})
 OPTION_TYPES = frozenset({"CALL", "PUT"})
 MULTIPLIER_SCALE = 100_000_000
@@ -160,6 +162,7 @@ class ParentOrder:
     legs: Tuple[OrderLeg, ...]
     margin_required_micro_usdt: int = 0
     r_contract_micro_usdt: int = 0
+    r_plan_micro_usdt: int = 0
 
     def validate(self) -> None:
         if not self.parent_trade_id or not self.strategy_id or not self.regime_id:
@@ -176,6 +179,7 @@ class ParentOrder:
                  "margin_required_micro_usdt", minimum=0)
         _integer(self.r_contract_micro_usdt,
                  "r_contract_micro_usdt", minimum=0)
+        _integer(self.r_plan_micro_usdt, "r_plan_micro_usdt", minimum=1)
         for leg in self.legs:
             leg.validate()
 
@@ -209,6 +213,10 @@ class CloseResult:
     gross_settlement_micro_usdt: int
     tds_reserve_micro_usdt: int
     closed_positions: int
+    entry_friction_micro_usdt: int = 0
+    exit_friction_micro_usdt: int = 0
+    net_realized_pnl_micro_usdt: int = 0
+    outcome: str = "SCRATCH"
 
 
 def _notional(price: int, quantity: int, multiplier_e8: int) -> int:
@@ -261,11 +269,17 @@ def calculate_slippage(book: OrderBook, side: OrderSide, quantity: int,
 
 
 def _fee(leg: OrderLeg, fill_price: int, config: MatcherConfig) -> Tuple[int, int]:
-    premium = _notional(
-        fill_price, leg.quantity, leg.contract_multiplier_e8)
-    underlying_notional = _notional(
-        leg.underlying_mark_micro_usdt, leg.quantity,
-        leg.contract_multiplier_e8)
+    return _fee_components(
+        fill_price, leg.quantity, leg.contract_multiplier_e8,
+        leg.underlying_mark_micro_usdt, config)
+
+
+def _fee_components(price: int, quantity: int, multiplier_e8: int,
+                    underlying_mark: int,
+                    config: MatcherConfig) -> Tuple[int, int]:
+    """Return ``(premium, exchange_fee)`` for one option leg."""
+    premium = _notional(price, quantity, multiplier_e8)
+    underlying_notional = _notional(underlying_mark, quantity, multiplier_e8)
     raw = _ceil_ratio(
         underlying_notional * config.taker_rate_e8, MULTIPLIER_SCALE)
     cap = _ceil_ratio(premium * config.premium_cap_e8, MULTIPLIER_SCALE)
@@ -297,18 +311,31 @@ def _fills(request: ParentOrder, config: MatcherConfig) -> Tuple[Fill, ...]:
     return tuple(fills)
 
 
-def _metadata(leg: OrderLeg, fill: Fill, strategy_id: str) -> str:
+def _metadata(leg: OrderLeg, fill: Fill, strategy_id: str, regime_id: str,
+              r_plan_micro_usdt: int, entry_gst_micro_usdt: int) -> str:
     return json.dumps({
         "strategy_id": strategy_id,
+        "regime_id": regime_id,
+        "r_plan_micro_usdt": r_plan_micro_usdt,
         "expiry_at": leg.expiry_at,
         "side": leg.side,
         "option_type": leg.option_type,
         "contract_multiplier_e8": leg.contract_multiplier_e8,
         "contract_multiplier": str(
             Decimal(leg.contract_multiplier_e8) / Decimal(MULTIPLIER_SCALE)),
+        "underlying_mark_micro_usdt": leg.underlying_mark_micro_usdt,
+        "entry_gst_micro_usdt": entry_gst_micro_usdt,
         "slippage_micro_usdt": fill.slippage_micro_usdt,
         "top_price_micro_usdt": fill.top_price_micro_usdt,
     }, sort_keys=True)
+
+
+def _require_paper_account(conn: sqlite3.Connection) -> None:
+    row = conn.execute(
+        "SELECT 1 FROM account_balances WHERE account_id = 'PAPER_TRADING_MAIN'"
+        " AND currency = 'USDT'").fetchone()
+    if row is None:
+        raise MatcherError("paper account is not seeded")
 
 
 def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
@@ -320,10 +347,17 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
     fills = _fills(request, cfg)
     net_premium = sum(fill.signed_premium_micro_usdt for fill in fills)
     exchange_fee = sum(fill.exchange_fee_micro_usdt for fill in fills)
-    gst = _ceil_ratio(exchange_fee * cfg.gst_rate_e8, MULTIPLIER_SCALE)
+    # GST is attributed per leg so the close path can reconstruct exact net
+    # P&L for each position instead of guessing a parent-level share.
+    leg_gst = tuple(
+        _ceil_ratio(fill.exchange_fee_micro_usdt * cfg.gst_rate_e8,
+                    MULTIPLIER_SCALE)
+        for fill in fills)
+    gst = sum(leg_gst)
 
     conn.execute("BEGIN IMMEDIATE")
     try:
+        _require_paper_account(conn)
         if conn.execute(
                 "SELECT 1 FROM orders WHERE trade_id = ? LIMIT 1",
                 (request.parent_trade_id,)).fetchone() is not None:
@@ -357,7 +391,10 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
                  leg.strike_price_micro_usdt, leg.contract_multiplier_e8,
                  leg.lot_size, btc_satoshi, "OPEN", leg.quantity,
                  fill.fill_price_micro_usdt, fill.premium_micro_usdt,
-                 fill.exchange_fee_micro_usdt, 0, _metadata(leg, fill, request.strategy_id)))
+                 fill.exchange_fee_micro_usdt, 0,
+                 _metadata(leg, fill, request.strategy_id,
+                           request.regime_id, request.r_plan_micro_usdt,
+                           leg_gst[index])))
         conn.execute(
             "INSERT INTO trade_risk (trade_id, margin_requirement_micro_usdt,"
             " r_contract_micro_usdt, created_at) VALUES (?,?,?,?)",
@@ -399,8 +436,18 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
 def settle_parent(conn: sqlite3.Connection,
                   parent_trade_id: str,
                   exit_prices_micro_usdt: Mapping[str, int],
-                  config: Optional[MatcherConfig] = None) -> CloseResult:
-    """Close every open position of a parent and reserve TDS on positive P&L."""
+                  config: Optional[MatcherConfig] = None,
+                  underlying_marks_micro_usdt: Optional[Mapping[str, int]] = None
+                  ) -> CloseResult:
+    """Close every open position and update the entry bucket atomically.
+
+    Net realized P&L is reconstructed from every applicable cost:
+
+    ``gross - entry fees - entry GST - exit fees - exit GST - TDS reserve``
+
+    The parent close, both position updates, the TDS reserve, the bucket
+    counters and the ``score_events`` row commit in one transaction.
+    """
     cfg = config or MatcherConfig()
     cfg.validate()
     if not parent_trade_id:
@@ -410,15 +457,23 @@ def settle_parent(conn: sqlite3.Connection,
 
     conn.execute("BEGIN IMMEDIATE")
     try:
+        _require_paper_account(conn)
         rows = conn.execute(
             "SELECT id, reference, quantity, contract_multiplier,"
-            " entry_price_micro_usdt, metadata_json"
+            " entry_price_micro_usdt, metadata_json, fees_micro_usdt,"
+            " underlying"
             " FROM positions WHERE trade_id = ? AND status <> 'CLOSED'"
             " ORDER BY id", (parent_trade_id,)).fetchall()
         if not rows:
             raise MatcherError("no open positions for parent")
         gross = 0
+        entry_friction = 0
+        exit_friction = 0
+        net_before_tds = 0
         closed = 0
+        strategy_ids = set()
+        regime_ids = set()
+        r_plans = set()
         for row in rows:
             reference = row[1]
             if reference not in exit_prices_micro_usdt:
@@ -433,17 +488,61 @@ def settle_parent(conn: sqlite3.Connection,
             side = metadata.get("side")
             if side not in (OrderSide.BUY.value, OrderSide.SELL.value):
                 raise MatcherError("position metadata has no valid side")
+            strategy_id = metadata.get("strategy_id")
+            regime_id = metadata.get("regime_id")
+            underlying_mark = _integer(
+                metadata.get("underlying_mark_micro_usdt"),
+                "underlying mark", minimum=1)
+            exit_mark = underlying_mark
+            if underlying_marks_micro_usdt:
+                observed = underlying_marks_micro_usdt.get(row[7])
+                if (isinstance(observed, int) and not isinstance(observed, bool)
+                        and observed > 0):
+                    exit_mark = observed
+            entry_gst = _integer(
+                metadata.get("entry_gst_micro_usdt", 0),
+                "entry GST", minimum=0)
+            r_plan = metadata.get("r_plan_micro_usdt") or 0
+            if not isinstance(strategy_id, str) or not strategy_id:
+                raise MatcherError("position metadata has no strategy_id")
+            if not isinstance(regime_id, str) or not regime_id:
+                raise MatcherError("position metadata has no regime_id")
+            strategy_ids.add(strategy_id)
+            regime_ids.add(regime_id)
+            if isinstance(r_plan, int) and not isinstance(r_plan, bool):
+                r_plans.add(r_plan)
+
             delta = (exit_price - entry if side == OrderSide.BUY.value
                      else entry - exit_price)
-            pnl = _round_signed(
+            leg_gross = _round_signed(
                 delta * quantity * multiplier_e8, MULTIPLIER_SCALE)
-            gross += pnl
+            _premium, exit_fee = _fee_components(
+                exit_price, quantity, multiplier_e8, exit_mark, cfg)
+            exit_gst = _ceil_ratio(
+                exit_fee * cfg.gst_rate_e8, MULTIPLIER_SCALE)
+            entry_fee = _integer(
+                row[6] or 0, "entry fee", minimum=0)
+            leg_net = (leg_gross - entry_fee - entry_gst
+                       - exit_fee - exit_gst)
+            gross += leg_gross
+            entry_friction += entry_fee + entry_gst
+            exit_friction += exit_fee + exit_gst
+            net_before_tds += leg_net
             conn.execute(
                 "UPDATE positions SET status='CLOSED',"
                 " exit_price_micro_usdt=?, closed_at=?, pnl_micro_usdt=?"
                 " WHERE id=?",
-                (exit_price, _now_iso(), pnl, row[0]))
+                (exit_price, _now_iso(), leg_net, row[0]))
             closed += 1
+
+        if len(strategy_ids) != 1 or len(regime_ids) != 1:
+            raise MatcherError("parent legs disagree on strategy or regime")
+        if not r_plans or max(r_plans) <= 0:
+            raise MatcherError("R_plan is required for R-multiple classification")
+        strategy_id = next(iter(strategy_ids))
+        regime_id = next(iter(regime_ids))
+        r_plan = max(r_plans)
+
         tds = (_ceil_ratio(gross * cfg.tds_rate_e8, MULTIPLIER_SCALE)
                if gross > 0 else 0)
         if tds > 0:
@@ -452,12 +551,18 @@ def settle_parent(conn: sqlite3.Connection,
                 " (trade_id, currency, amount_micro_usdt, rate_e8, basis)"
                 " VALUES (?,?,?,?,?)",
                 (parent_trade_id, SETTLEMENT, tds, cfg.tds_rate_e8, "TDS_194S"))
-        net_settlement = gross - tds
+        net_realized = net_before_tds - tds
+        # Entry friction was debited at execute_parent; the close credits the
+        # gross settlement less exit friction and the TDS reserve.
+        balance_delta = gross - exit_friction - tds
         conn.execute(
             "UPDATE account_balances SET balance_micro_usdt ="
             " balance_micro_usdt + ?, updated_at = ?"
             " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
-            (net_settlement, _now_iso()))
+            (balance_delta, _now_iso()))
+        outcome = scorecard.apply_trade_locked(
+            conn, parent_trade_id, strategy_id, regime_id,
+            net_realized, r_plan)
         conn.execute("COMMIT")
     except MatcherError:
         if conn.in_transaction:
@@ -477,6 +582,10 @@ def settle_parent(conn: sqlite3.Connection,
         gross_settlement_micro_usdt=gross,
         tds_reserve_micro_usdt=tds,
         closed_positions=closed,
+        entry_friction_micro_usdt=entry_friction,
+        exit_friction_micro_usdt=exit_friction,
+        net_realized_pnl_micro_usdt=net_realized,
+        outcome=outcome.outcome.value,
     )
 
 

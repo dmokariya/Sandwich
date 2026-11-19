@@ -1,9 +1,9 @@
 # SANDWICH — CONSTITUTION
 
 **Document ID:** `DOC-SW-CONST-001`  
-**Version:** `1.0.3-LOCKED`  
+**Version:** `1.2.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
-**Phase:** `0.3.0-INIT — MATHEMATICAL & ARCHITECTURAL FREEZE`
+**Phase:** `0.3.2-INIT — ECONOMIC R-MULTIPLE AMENDMENT`
 
 This document is the supreme law of Sandwich. It is permanent and inviolable.
 No developer, sub-agent, configuration flag or future module may override,
@@ -118,6 +118,22 @@ waterfall rule wins.
 
 ## ARTICLE VI — PURE +10 / −5 EXPERIENCE SCORING ENGINE
 
+**6.0** A closed parent trade is classified exclusively from its **post-cost
+R-multiple**, computed with exact Decimal arithmetic:
+
+```text
+R_i = net_realized_PnL_atomic / R_plan_atomic
+WIN      if R_i >= +0.35
+SCRATCH  if -0.10 <= R_i < +0.35
+LOSS     if R_i < -0.10
+```
+
+Net realized P&L includes exchange fees, GST, slippage applied in the fill,
+funding and the TDS reserve. The economic R-band prevents fee noise and
+micro-paisa/micro-cent drift from triggering a score event. A missing or
+non-positive `R_plan` fails closed. R-multiples are the authoritative
+classifier; the raw P&L sign is not.
+
 **6.1** Each bucket maintains:
 
 - `wins_counter` in `0…9`;
@@ -131,14 +147,21 @@ waterfall rule wins.
 **6.3** Ten losses: `losses_counter` reaches 10; score decreases by `−5`;
 `losses_counter` resets to 0; `wins_counter` is untouched.
 
-**6.4** Exact scratch: net realized P&L `== 0`; neither counter increments and
-the score is unchanged.
+**6.4** SCRATCH band: `-0.10 <= R_i < +0.35`; neither counter increments and
+the score is unchanged. Exact zero is a subset of this band. A micro-profit or
+micro-loss inside the band is economically neutral.
 
 **6.5** Negative scores, even −500, never cull, expire or eliminate a strategy.
 The loop runs indefinitely.
 
 **6.6** The update is one atomic SQL transaction on a terminal parent-trade exit,
 with one idempotent `score_events` row per `trade_id`.
+
+**6.7** Win rate, R-multiple, LCB, sample size, variance, standard deviation and
+experience score are observational diagnostics. No statistical metric may
+autonomously change position size, lot size, stop-loss rules, risk limits,
+Sentinel limits, strategy eligibility, strategy survival or dispatch order. No
+statistical metric may override a constitutional rule or a Layer 4 veto.
 
 ---
 
@@ -265,4 +288,13 @@ wins and the subsidiary document must be amended.
 
 Only an explicit owner amendment may change this document. It must include a
 recorded rationale, mirrored byte-identical `docs/` copies, `make pin`, and
-passing `make verify` and `make test`. Until then `1.0.0-LOCKED` is absolute.
+passing `make verify` and `make test`.
+
+**Amendment 1.2.0 (2026-11-19).** Article VI §6.0/§6.4 restore the post-cost
+R-multiple economic classifier: WIN at `R_i >= +0.35`, SCRATCH in
+`[-0.10, +0.35)`, LOSS below `-0.10`, using exact Decimal arithmetic. This
+supersedes the raw P&L sign rule of amendment 1.1.0. The owner determined that
+sign-only classification lets fee noise and micro-paisa/micro-cent drift trigger
+score increments. The +10/−5 arithmetic, 120-bucket isolation, observational
+statistics and no-retirement rule are unchanged. `1.2.0-LOCKED` is absolute
+until the next owner amendment.

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from app import db
-from app.engine import matcher as mt
+from app.engine import bootstrap, matcher as mt
 
 
 def book(ask=10_000, bid=9_900, size=1_000_000,
@@ -42,7 +42,8 @@ def leg(side="BUY", ask=10_000, bid=9_900, size=1_000_000,
 def parent(*legs):
     return mt.ParentOrder(
         parent_trade_id="parent-1", strategy_id="STRAT-03",
-        regime_id="REG-01", settlement_currency="USDT", legs=tuple(legs))
+        regime_id="REG-01", settlement_currency="USDT", legs=tuple(legs),
+        r_plan_micro_usdt=20_000)
 
 
 class SlippageTests(unittest.TestCase):
@@ -92,6 +93,7 @@ class MatcherTests(unittest.TestCase):
     def setUp(self):
         self._raw = tempfile.TemporaryDirectory()
         self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        bootstrap.ensure_account(self.conn)
 
     def tearDown(self):
         self.conn.close()
@@ -128,7 +130,7 @@ class MatcherTests(unittest.TestCase):
             parent_trade_id="parent-balance", strategy_id="STRAT-03",
             regime_id="REG-01", settlement_currency="USDT",
             legs=(leg("BUY"),), margin_required_micro_usdt=2_000_000,
-            r_contract_micro_usdt=4_000_000)
+            r_contract_micro_usdt=4_000_000, r_plan_micro_usdt=20_000)
         result = mt.execute_parent(
             self.conn, request,
             mt.MatcherConfig(illiquidity_step_bps_e8=0))
@@ -151,7 +153,60 @@ class MatcherTests(unittest.TestCase):
         self.assertEqual(
             after_close,
             after_entry + close.gross_settlement_micro_usdt
+            - close.exit_friction_micro_usdt
             - close.tds_reserve_micro_usdt)
+        self.assertEqual(
+            close.net_realized_pnl_micro_usdt,
+            close.gross_settlement_micro_usdt
+            - close.entry_friction_micro_usdt
+            - close.exit_friction_micro_usdt
+            - close.tds_reserve_micro_usdt)
+
+    def test_close_writes_one_score_event_from_net_pnl(self):
+        from app.engine import bootstrap
+        bootstrap.ensure_account(self.conn)
+        request = mt.ParentOrder(
+            parent_trade_id="parent-score", strategy_id="STRAT-03",
+            regime_id="REG-01", settlement_currency="USDT",
+            legs=(leg("BUY"),), margin_required_micro_usdt=2_000_000,
+            r_contract_micro_usdt=4_000_000, r_plan_micro_usdt=20_000)
+        mt.execute_parent(
+            self.conn, request,
+            mt.MatcherConfig(illiquidity_step_bps_e8=0))
+        close = mt.settle_parent(
+            self.conn, "parent-score", {"parent-score-P0": 50_000})
+        self.assertEqual(close.outcome, "WIN")
+        event = self.conn.execute(
+            "SELECT outcome, net_pnl_micro_usdt FROM score_events"
+            " WHERE trade_id='parent-score'").fetchone()
+        self.assertEqual(tuple(event),
+                         ("WIN", close.net_realized_pnl_micro_usdt))
+        bucket = self.conn.execute(
+            "SELECT wins_counter FROM strategy_regime_matrix"
+            " WHERE strategy_id='STRAT-03' AND regime_id='REG-01'").fetchone()
+        self.assertEqual(bucket[0], 1)
+        with self.assertRaises(mt.MatcherError):
+            mt.settle_parent(
+                self.conn, "parent-score", {"parent-score-P0": 50_000})
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM score_events").fetchone()[0], 1)
+
+    def test_costs_can_turn_positive_gross_into_a_loss(self):
+        from app.engine import bootstrap
+        bootstrap.ensure_account(self.conn)
+        request = mt.ParentOrder(
+            parent_trade_id="parent-cost", strategy_id="STRAT-03",
+            regime_id="REG-01", settlement_currency="USDT",
+            legs=(leg("BUY"),), margin_required_micro_usdt=2_000_000,
+            r_contract_micro_usdt=4_000_000, r_plan_micro_usdt=20_000)
+        mt.execute_parent(
+            self.conn, request,
+            mt.MatcherConfig(illiquidity_step_bps_e8=0))
+        close = mt.settle_parent(
+            self.conn, "parent-cost", {"parent-cost-P0": 12_001})
+        self.assertGreaterEqual(close.gross_settlement_micro_usdt, 0)
+        self.assertLess(close.net_realized_pnl_micro_usdt, 0)
+        self.assertEqual(close.outcome, "LOSS")
 
     def test_fee_cap_and_gst(self):
         cfg = mt.MatcherConfig(floor_bps_e8=0, illiquidity_step_bps_e8=0)
@@ -200,6 +255,14 @@ class MatcherTests(unittest.TestCase):
             "SELECT COUNT(*) FROM orders").fetchone()), before)
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM positions").fetchone()[0], 1)
+
+    def test_unseeded_account_fails_closed(self):
+        self.conn.execute("DELETE FROM account_balances")
+        with self.assertRaises(mt.MatcherError):
+            mt.execute_parent(self.conn, parent(leg("BUY")),
+                              mt.MatcherConfig(illiquidity_step_bps_e8=0))
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM orders").fetchone()[0], 0)
 
     def test_invalid_quantity_and_depth_do_not_write(self):
         with self.assertRaises(mt.MatcherError):

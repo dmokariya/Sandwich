@@ -4,6 +4,94 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — SIGNAL ENGINE INTEGRATION AND R-MULTIPLE LOCK
+
+### Changed
+
+- `app/engine/scorecard.py`: outcome classification restored to the post-cost
+  R-multiple under owner amendment 1.2.0 — WIN `R >= +0.35`, SCRATCH
+  `[-0.10, +0.35)`, LOSS `R < -0.10`, exact Decimal arithmetic, missing
+  `R_plan` fails closed. The +10/−5 and 120-bucket rules are unchanged.
+- `app/engine/matcher.py`: settlement now requires a positive `R_plan` and
+  passes the post-cost R-multiple to the bucket update.
+- `SANDWICH_CONSTITUTION.md` → `1.2.0-LOCKED`; `LEARNING_ENGINE.md` →
+  `1.6.0-LOCKED`; `RISK_MANAGEMENT.md` → `1.7.0-LOCKED`.
+- `DECISIONS.md`: ADR-012 supersedes ADR-011 for classification; statistical
+  tiering remains removed by ADR-011.
+- `STRATEGY_SPECIFICATION.md` → `1.1.0-LOCKED`;
+  `EXECUTION_SPECIFICATION.md` → `1.1.0-LOCKED`.
+
+### Added
+
+- `app/domain/signals.py`: deterministic `MarketView` and Decimal indicators
+  (EMA9/20/50, RSI14, ATR, ADX/DI, Bollinger, BBW rank, Keltner, MACD,
+  Supertrend, VWAP, Parkinson RV, day/3-day/swing ranges).
+- `app/domain/triggers.py`: frozen technical trigger sets for all twenty
+  strategies, crypto-adapted to 24/7 bars, 00:00 UTC days and nearest-expiry
+  0DTE. Variant directions derive from the trigger when no explicit direction is
+  configured.
+- `app/engine/pipeline.py`: a candidate now requires both a trigger match and
+  the frozen structural contract; a missing `MarketView` fails closed.
+- `app/orchestrator.py`: builds one view per closed primary bar; public REST
+  hydration now requests exactly 168 hours, retries on the next sweeper tick,
+  and logs a warning on failure.
+- `app/adapters/delta_client.py`: candle normalization uses
+  `candle_start_time`; the WebSocket feed buffers the forming bar and emits only
+  the previous closed bar.
+
+### Tests
+
+- R-multiple boundary and missing-R fail-closed tests.
+- MarketView completeness, determinism and indicator-bound tests.
+- All-twenty trigger catalogue and directional-variant tests.
+- Closed-bar feed buffering and `candle_start_time` tests.
+- 168-hour hydration, failure logging and retry tests.
+
+---
+
+## 2026-11-19 — CONSTITUTIONAL ALIGNMENT: NET-P&L OUTCOMES
+
+### Changed
+
+- `app/engine/scorecard.py`: trade classification is now the **sign of net
+  realized P&L** (`>0` WIN, `<0` LOSS, `==0` SCRATCH). R-multiples are optional,
+  nullable diagnostics and can no longer classify or gate a bucket.
+- `app/engine/pipeline.py`: removed `bucket_priority` and all statistical
+  dispatch tiers. Eligibility is the frozen structural set; dispatch order is
+  registry order, then underlying. Structural leg ratios (`×1`, `×2`) are now
+  applied by the resolver.
+- `app/engine/matcher.py`: settlement now charges exit fees and GST, attributes
+  entry GST per leg, records the entry regime and optional `R_plan`, computes
+  net realized P&L, and updates the `(strategy, regime)` bucket plus one
+  `score_events` row in the settlement transaction.
+- `SANDWICH_CONSTITUTION.md` Article VI now states the net-P&L rule and the
+  observational-only status of every statistical metric. Amended to
+  `1.1.0-LOCKED`.
+- `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md`, `ARCHITECTURE.md`,
+  `PROJECT_OVERVIEW.md` and `DECISIONS.md` reconciled to ADR-011. ADR-009 is
+  marked superseded.
+- Added `STRATEGY_SPECIFICATION.md` and `EXECUTION_SPECIFICATION.md`, mirrored
+  into `docs/` and pinned in `protected.manifest.json`.
+
+### Fixed
+
+- The learning loop had no runtime caller; closed trades now update their entry
+  bucket atomically.
+- Position metadata now carries `regime_id`, `r_plan_micro_usdt`,
+  `underlying_mark_micro_usdt` and `entry_gst_micro_usdt` so net settlement is
+  reproducible.
+- Ratio structures are no longer executed 1×1.
+
+### Tests
+
+- Added sign-based classification, cost-sensitive classification, optional-R,
+  bucket independence, restart persistence and duplicate-settlement tests.
+- Added constitutional regression tests: statistics cannot size, rank, cull or
+  override the Sentinel; sizing stays one baseline structure; 20/6/120 holds;
+  open positions block `POWER_OFF`; no live execution path exists.
+
+---
+
 ## 2026-11-19 — POWERSTATION LIFECYCLE WIRING (NO CODE)
 
 ### Recorded

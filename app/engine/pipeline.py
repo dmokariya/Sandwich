@@ -16,8 +16,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from app.domain import regimes, sentinel, strategies
-from app.engine import matcher, scorecard
+from app.domain import regimes, sentinel, strategies, triggers
+from app.domain import signals
+from app.engine import matcher
 
 UTC = dt.timezone.utc
 DAILY_CEILING = 50
@@ -30,16 +31,18 @@ class PipelineError(ValueError):
 
 @dataclass(frozen=True)
 class CandidateProposal:
+    """One structurally eligible candidate.
+
+    Experience score, win rate, sample size, variance and LCB are deliberately
+    absent: they are observational diagnostics, never dispatch inputs.
+    """
     strategy_id: str
     regime_id: str
-    tier: int
-    priority_score: int
     snapshot: sentinel.CandidateSnapshot
     parent_order: matcher.ParentOrder
+    trigger_names: Tuple[str, ...] = ()
 
     def validate(self) -> None:
-        if self.tier not in (1, 2, 3):
-            raise PipelineError("candidate tier must be 1, 2 or 3")
         if self.snapshot.strategy_id != self.strategy_id:
             raise PipelineError("snapshot strategy mismatch")
         if self.parent_order.strategy_id != self.strategy_id:
@@ -83,22 +86,14 @@ def daily_trade_count(conn: sqlite3.Connection,
     return int(row[0]) if row else 0
 
 
-def bucket_priority(conn: sqlite3.Connection, strategy_id: str,
-                    regime_id: str) -> Tuple[int, int, int, Optional[Decimal]]:
-    row = conn.execute(
-        "SELECT experience_score FROM strategy_regime_matrix"
-        " WHERE strategy_id=? AND regime_id=?",
-        (strategy_id, regime_id)).fetchone()
-    if row is None:
-        raise PipelineError("bucket missing")
-    score = int(row[0])
-    diag = scorecard.diagnostics_for(conn, strategy_id, regime_id)
-    lcb = diag.lcb_95
-    if score > 0 and diag.n >= 5 and lcb is not None and lcb > 0:
-        return 1, score, diag.n, lcb
-    if score < 0 or (diag.n >= 5 and (lcb is None or lcb <= 0)):
-        return 3, score, diag.n, lcb
-    return 2, score, diag.n, lcb
+def eligible_strategy_ids(regime_id: str) -> List[str]:
+    """Return every strategy eligible for the regime, in registry order.
+
+    This is a pure structural filter. No score, sample count, LCB, win rate or
+    variance contributes to membership or ordering.
+    """
+    return [spec.strategy_id for spec in strategies.STRATEGIES
+            if regime_id in spec.eligible_regimes]
 
 
 class ForwardProposalResolver:
@@ -177,40 +172,47 @@ class ForwardProposalResolver:
             current_regime: regimes.RegimeEvaluation,
             order_books: Mapping[str, matcher.OrderBook],
             oracle_state: sentinel.OracleState,
-            prioritized_strategy_ids: List[str],
+            eligible_ids: List[str],
+            market_view: Optional[signals.MarketView] = None,
     ) -> List[CandidateProposal]:
         if current_regime is None or current_regime.regime_id is None:
+            return []
+        if market_view is None:
             return []
         now = self.current_time_utc or dt.datetime.now(UTC)
         now = _utc(now, "current_time_utc")
         grouped = self._instruments(now)
         proposals: List[CandidateProposal] = []
-        for strategy_id in prioritized_strategy_ids:
+        for strategy_id in eligible_ids:
             try:
                 spec = strategies.get_strategy(strategy_id)
             except strategies.StrategyError:
                 continue
             if current_regime.regime_id not in spec.eligible_regimes:
                 continue
+            trigger = triggers.trigger_for(strategy_id)
+            if trigger is None or not trigger.triggered(market_view):
+                continue
             direction = self.directions.get(strategy_id)
+            if spec.variants and not direction:
+                direction = (trigger.direction_for(market_view)
+                             if trigger.direction_for is not None else None)
             if spec.variants and not direction:
                 continue
             try:
                 resolved = spec.resolve(direction)
-                tier, score, _, _ = bucket_priority(
-                    self.conn, strategy_id, current_regime.regime_id)
-            except (strategies.StrategyError, PipelineError):
+            except strategies.StrategyError:
                 continue
             for underlying, rows in grouped.items():
                 proposal = self._resolve_one(
                     spec, resolved, underlying, rows, order_books,
-                    oracle_state, current_regime, tier, score, now)
+                    oracle_state, current_regime, now, trigger.names)
                 if proposal is not None:
                     proposals.append(proposal)
         return proposals
 
     def _resolve_one(self, spec, resolved, underlying, rows, order_books,
-                     oracle_state, current_regime, tier, score, now):
+                     oracle_state, current_regime, now, trigger_names=()):
         expiries = {}
         for leg in resolved.legs:
             expiry = self._expiry(rows, now, leg.expiry)
@@ -258,7 +260,7 @@ class ForwardProposalResolver:
                     instrument_symbol=symbol, underlying=underlying,
                     option_type=leg.option_type, side=(
                         "BUY" if leg.side == "LONG" else "SELL"),
-                    quantity=1, contract_multiplier_e8=multiplier_e8,
+                    quantity=leg.ratio, contract_multiplier_e8=multiplier_e8,
                     strike_price_micro_usdt=strike, lot_size=lot_size,
                     book=book, ltp_micro_usdt=ticker.mark_price_micro_usdt,
                     underlying_mark_micro_usdt=ticker.index_price_micro_usdt,
@@ -272,11 +274,11 @@ class ForwardProposalResolver:
             spec.strategy_id, underlying, resolved.direction or "SAME", chosen)
         buy = sum(self._premium(
             min(level.price_micro_usdt for level in leg.book.asks),
-            1, leg.contract_multiplier_e8)
+            leg.quantity, leg.contract_multiplier_e8)
             for leg in legs if leg.side == "BUY")
         sell = sum(self._premium(
             max(level.price_micro_usdt for level in leg.book.bids),
-            1, leg.contract_multiplier_e8)
+            leg.quantity, leg.contract_multiplier_e8)
             for leg in legs if leg.side == "SELL")
         net_debit = max(0, buy - sell)
         net_credit = max(0, sell - buy)
@@ -303,7 +305,8 @@ class ForwardProposalResolver:
             regime_id=current_regime.regime_id, settlement_currency="USDT",
             legs=tuple(legs),
             margin_required_micro_usdt=bounds.r_contract_atomic,
-            r_contract_micro_usdt=bounds.r_contract_atomic)
+            r_contract_micro_usdt=bounds.r_contract_atomic,
+            r_plan_micro_usdt=stop)
         try:
             parent.validate()
         except matcher.MatcherError:
@@ -331,8 +334,8 @@ class ForwardProposalResolver:
             r_contract_atomic=bounds.r_contract_atomic)
         return CandidateProposal(
             strategy_id=spec.strategy_id, regime_id=current_regime.regime_id,
-            tier=tier, priority_score=score, snapshot=snapshot,
-            parent_order=parent)
+            snapshot=snapshot, parent_order=parent,
+            trigger_names=tuple(trigger_names))
 
 
 class ForwardExecutionPipeline:
@@ -350,34 +353,27 @@ class ForwardExecutionPipeline:
         self._resolver = ForwardProposalResolver(
             db_conn, tickers, directions, planned_stop_micro_usdt)
 
-    def prioritized_strategy_ids(self, regime_id: str) -> List[str]:
-        ranked = []
-        for spec in strategies.STRATEGIES:
-            if regime_id not in spec.eligible_regimes:
-                continue
-            try:
-                tier, score, _, _ = bucket_priority(
-                    self.conn, spec.strategy_id, regime_id)
-            except PipelineError:
-                continue
-            ranked.append((tier, -score, spec.strategy_id))
-        return [item[2] for item in sorted(ranked)]
+    def eligible_strategy_ids(self, regime_id: str) -> List[str]:
+        """Structural eligibility only; diagnostics never reorder trades."""
+        return eligible_strategy_ids(regime_id)
 
     def _proposals(self, current_time, current_regime, order_books,
-                   oracle_state, portfolio_state, prioritized):
+                   oracle_state, portfolio_state, eligible, market_view):
         if self._provider is not None:
             return list(self._provider(
                 current_time, current_regime, order_books, oracle_state,
-                portfolio_state, prioritized))
+                portfolio_state, eligible))
         self._resolver.current_time_utc = current_time
         return self._resolver.resolve_candidate_proposals(
-            current_regime, order_books, oracle_state, prioritized)
+            current_regime, order_books, oracle_state, eligible, market_view)
 
     def run_cycle(self, current_time_utc: dt.datetime,
                   current_regime: regimes.RegimeEvaluation,
                   order_books: Dict[str, matcher.OrderBook],
                   oracle_state: sentinel.OracleState,
-                  portfolio_state: sentinel.PortfolioState) -> PipelineRunResult:
+                  portfolio_state: sentinel.PortfolioState,
+                  market_view: Optional[signals.MarketView] = None
+                  ) -> PipelineRunResult:
         current = _utc(current_time_utc, "current_time_utc")
         count = daily_trade_count(self.conn, current)
         regime_id = current_regime.regime_id if current_regime else None
@@ -386,18 +382,23 @@ class ForwardExecutionPipeline:
                                      None, [], [])
         if count >= DAILY_CEILING:
             return PipelineRunResult(0, 0, count, True, regime_id, [], [])
-        prioritized = self.prioritized_strategy_ids(regime_id)
+        if self._provider is None and market_view is None:
+            return PipelineRunResult(0, 0, count, False, regime_id, [], [{
+                "candidate_id": "", "gate_id": "SYS",
+                "reason": "MARKET_VIEW_UNAVAILABLE"}])
+        eligible = self.eligible_strategy_ids(regime_id)
         try:
             proposals = self._proposals(
                 current, current_regime, order_books, oracle_state,
-                portfolio_state, prioritized)
+                portfolio_state, eligible, market_view)
         except Exception as exc:  # fail closed
             return PipelineRunResult(0, 0, count, False, regime_id, [], [{
                 "candidate_id": "", "gate_id": "SYS",
                 "reason": "PROPOSAL_RESOLUTION_FAILED: {0}".format(
                     type(exc).__name__)}])
         proposals = [p for p in proposals if isinstance(p, CandidateProposal)]
-        proposals.sort(key=lambda p: (p.tier, -p.priority_score, p.strategy_id))
+        # Deterministic structural order: strategy id, then underlying.
+        proposals.sort(key=lambda p: (p.strategy_id, p.snapshot.underlying))
         executed = 0
         evaluated = 0
         dispatched: List[str] = []
@@ -456,5 +457,6 @@ class ForwardExecutionPipeline:
 __all__ = [
     "UTC", "DAILY_CEILING", "MAX_PROPOSALS_PER_CYCLE", "PipelineError",
     "CandidateProposal", "PipelineRunResult", "daily_trade_count",
-    "bucket_priority", "ForwardProposalResolver", "ForwardExecutionPipeline",
+    "eligible_strategy_ids", "ForwardProposalResolver",
+    "ForwardExecutionPipeline",
 ]

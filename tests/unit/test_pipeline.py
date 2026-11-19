@@ -6,11 +6,12 @@ import pathlib
 import tempfile
 import unittest
 from decimal import Decimal
+from unittest import mock
 
 from app import db
 from app.adapters.delta_client import Ticker
-from app.domain import regimes, sentinel
-from app.engine import matcher, pipeline, scorecard
+from app.domain import regimes, sentinel, strategies, triggers
+from app.engine import bootstrap, matcher, pipeline, scorecard
 
 
 UTC = dt.timezone.utc
@@ -58,7 +59,7 @@ def book(symbol):
         asks=(matcher.BookLevel(10_000, 1_000),))
 
 
-def proposal(strategy_id, tier, candidate_id, margin=10_000_000):
+def proposal(strategy_id, candidate_id, margin=10_000_000):
     symbol = "C-BTC-100000-261120"
     parent_id = candidate_id
     order = matcher.ParentOrder(
@@ -69,20 +70,32 @@ def proposal(strategy_id, tier, candidate_id, margin=10_000_000):
             side="BUY", quantity=1, contract_multiplier_e8=100_000,
             strike_price_micro_usdt=100_000, lot_size=1,
             book=book(symbol), ltp_micro_usdt=1_000_000,
-            underlying_mark_micro_usdt=100_000_000),))
+            underlying_mark_micro_usdt=100_000_000),),
+        margin_required_micro_usdt=margin,
+        r_contract_micro_usdt=margin, r_plan_micro_usdt=margin)
     snapshot = sentinel.CandidateSnapshot(
         candidate_id=parent_id, strategy_id=strategy_id, underlying="BTC",
         margin_required_atomic=margin, delta_candidate=Decimal("0.5"),
-        vega_candidate_micro_usdt=1_000_000, r_contract_atomic=10_000_000)
+        vega_candidate_micro_usdt=1_000_000, r_contract_atomic=margin)
     return pipeline.CandidateProposal(
-        strategy_id=strategy_id, regime_id="REG-01", tier=tier,
-        priority_score=0, snapshot=snapshot, parent_order=order)
+        strategy_id=strategy_id, regime_id="REG-01",
+        snapshot=snapshot, parent_order=order)
+
+
+def resolve(resolver, regime_obj, books, ids):
+    """Resolve structurally with a permissive trigger test double."""
+    permissive = triggers.TriggerSpec(("test",), (lambda view: True,))
+    with mock.patch.object(pipeline.triggers, "trigger_for",
+                           return_value=permissive):
+        return resolver.resolve_candidate_proposals(
+            regime_obj, books, oracle(), ids, market_view=object())
 
 
 class PipelineTests(unittest.TestCase):
     def setUp(self):
         self._raw = tempfile.TemporaryDirectory()
         self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        bootstrap.ensure_account(self.conn)
         self.pipe = pipeline.ForwardExecutionPipeline(
             self.conn, sentinel.SentinelConfig(),
             matcher.MatcherConfig(illiquidity_step_bps_e8=0),
@@ -109,12 +122,12 @@ class PipelineTests(unittest.TestCase):
 
     def test_fifty_trade_ceiling_executes_and_blocks_next(self):
         self.seed_orders(49, now().strftime("%Y-%m-%dT%H:%M:%S.000Z"))
-        self.proposals = [proposal("STRAT-01", 1, "c50")]
+        self.proposals = [proposal("STRAT-01", "c50")]
         first = self.run_cycle()
         self.assertEqual(first.trades_executed, 1)
         self.assertEqual(first.daily_trade_count, 50)
         self.assertTrue(first.ceiling_reached)
-        self.proposals = [proposal("STRAT-01", 1, "c51")]
+        self.proposals = [proposal("STRAT-01", "c51")]
         second = self.run_cycle()
         self.assertEqual(second.trades_executed, 0)
         self.assertTrue(second.ceiling_reached)
@@ -124,26 +137,26 @@ class PipelineTests(unittest.TestCase):
         yesterday = (now() - dt.timedelta(days=1)).strftime(
             "%Y-%m-%dT%H:%M:%S.000Z")
         self.seed_orders(50, yesterday, prefix="old")
-        self.proposals = [proposal("STRAT-01", 1, "today")]
+        self.proposals = [proposal("STRAT-01", "today")]
         result = self.run_cycle()
         self.assertEqual(result.daily_trade_count, 1)
         self.assertEqual(result.trades_executed, 1)
 
-    def test_tier_one_preferred_then_two_then_three(self):
+    def test_dispatch_order_is_deterministic_not_statistical(self):
         self.proposals = [
-            proposal("STRAT-05", 3, "tier3"),
-            proposal("STRAT-03", 2, "tier2"),
-            proposal("STRAT-01", 1, "tier1"),
+            proposal("STRAT-05", "s05"),
+            proposal("STRAT-03", "s03"),
+            proposal("STRAT-01", "s01"),
         ]
         result = self.run_cycle()
         self.assertEqual(result.dispatched_candidates,
-                         ["tier1", "tier2", "tier3"])
+                         ["s01", "s03", "s05"])
         self.assertEqual(result.trades_executed, 3)
 
     def test_sentinel_veto_does_not_stop_other_candidates(self):
         self.proposals = [
-            proposal("STRAT-01", 1, "vetoed", margin=90_000_000),
-            proposal("STRAT-03", 1, "allowed"),
+            proposal("STRAT-01", "vetoed", margin=90_000_000),
+            proposal("STRAT-03", "allowed"),
         ]
         result = self.run_cycle()
         self.assertEqual(result.trades_executed, 1)
@@ -162,14 +175,22 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result.trades_evaluated, 0)
         self.assertIsNone(result.regime_id)
 
-    def test_tier_three_is_eligible_when_alone(self):
-        self.proposals = [proposal("STRAT-05", 3, "recovery")]
+    def test_negative_bucket_is_never_removed_from_eligibility(self):
+        for index in range(10):
+            scorecard.record_trade(
+                self.conn, "loss-{0}".format(index), "STRAT-05", "REG-01",
+                -500_000, 1_000_000)
+        self.assertEqual(
+            pipeline.eligible_strategy_ids("REG-01"),
+            [spec.strategy_id for spec in strategies.STRATEGIES
+             if "REG-01" in spec.eligible_regimes])
+        self.proposals = [proposal("STRAT-05", "recovery")]
         result = self.run_cycle()
         self.assertEqual(result.dispatched_candidates, ["recovery"])
         self.assertEqual(result.trades_executed, 1)
 
 
-class TierAndResolverTests(unittest.TestCase):
+class StructuralAndResolverTests(unittest.TestCase):
     def setUp(self):
         self._raw = tempfile.TemporaryDirectory()
         self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
@@ -178,7 +199,7 @@ class TierAndResolverTests(unittest.TestCase):
         self.conn.close()
         self._raw.cleanup()
 
-    def test_bucket_tiers_use_score_and_lcb(self):
+    def test_eligibility_ignores_score_lcb_and_win_rate(self):
         for index in range(10):
             scorecard.record_trade(
                 self.conn, "w{0}".format(index), "STRAT-01", "REG-01",
@@ -187,12 +208,32 @@ class TierAndResolverTests(unittest.TestCase):
             scorecard.record_trade(
                 self.conn, "l{0}".format(index), "STRAT-03", "REG-01",
                 -500_000, 1_000_000)
-        self.assertEqual(pipeline.bucket_priority(
-            self.conn, "STRAT-01", "REG-01")[0], 1)
-        self.assertEqual(pipeline.bucket_priority(
-            self.conn, "STRAT-05", "REG-01")[0], 2)
-        self.assertEqual(pipeline.bucket_priority(
-            self.conn, "STRAT-03", "REG-01")[0], 3)
+        baseline = pipeline.eligible_strategy_ids("REG-01")
+        self.assertEqual(
+            baseline,
+            [spec.strategy_id for spec in strategies.STRATEGIES
+             if "REG-01" in spec.eligible_regimes])
+        self.assertIn("STRAT-03", baseline)
+        self.assertIn("STRAT-01", baseline)
+
+    def test_structural_ratios_are_preserved_in_execution_legs(self):
+        names = ["C-BTC-{0}-261231".format(k) for k in
+                 (100000, 101000, 102000, 103000)]
+        for index, name in enumerate(names):
+            self.seed_instrument(name, (100 + index * 1) * 1_000_000)
+        tickers = {name: Ticker(
+            name, 1_000_000, 100_000_000, 9_900, 10_000,
+            "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5")) for name in names}
+        books = {name: book(name) for name in names}
+        resolver = pipeline.ForwardProposalResolver(
+            self.conn, tickers=tickers)
+        resolver.current_time_utc = now()
+        proposals = resolve(
+            resolver, regime("REG-03"), books, ["STRAT-11"])
+        self.assertEqual(len(proposals), 1)
+        quantities = [leg.quantity for leg in proposals[0].parent_order.legs]
+        self.assertEqual(quantities, [1, 2, 1])
 
     def seed_instrument(self, symbol, strike):
         self.conn.execute(
@@ -215,14 +256,23 @@ class TierAndResolverTests(unittest.TestCase):
         resolver = pipeline.ForwardProposalResolver(
             self.conn, tickers={symbol: ticker})
         resolver.current_time_utc = now()
-        proposals = resolver.resolve_candidate_proposals(
-            regime(), books, oracle(), ["STRAT-01"])
+        proposals = resolve(
+            resolver, regime(), books, ["STRAT-01"])
         self.assertEqual(len(proposals), 1)
         self.assertEqual(proposals[0].strategy_id, "STRAT-01")
         self.assertEqual(proposals[0].parent_order.legs[0].book.instrument_symbol,
                          symbol)
 
     def test_structural_resolver_skips_missing_ticker(self):
+        symbol = "C-BTC-100000-261231"
+        self.seed_instrument(symbol, 100_000_000)
+        self.seed_instrument("C-BTC-101000-261231", 101_000_000)
+        resolver = pipeline.ForwardProposalResolver(self.conn)
+        resolver.current_time_utc = now()
+        self.assertEqual(resolve(
+            resolver, regime(), {symbol: book(symbol)}, ["STRAT-01"]), [])
+
+    def test_resolver_fails_closed_without_market_view(self):
         symbol = "C-BTC-100000-261231"
         self.seed_instrument(symbol, 100_000_000)
         self.seed_instrument("C-BTC-101000-261231", 101_000_000)

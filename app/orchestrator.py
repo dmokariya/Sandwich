@@ -19,7 +19,7 @@ from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional
 
 from app import state, web
 from app.adapters import delta_client
-from app.domain import regimes, sentinel, strategies
+from app.domain import regimes, sentinel, strategies, signals
 from app.engine import bootstrap, horology, matcher, pipeline
 
 UTC = dt.timezone.utc
@@ -227,22 +227,43 @@ class Orchestrator:
         self._sweep_thread.start()
 
     def _backfill_candles(self) -> None:
-        """Fill the warm-up window once; the live feed owns increments after."""
+        """Fill the warm-up window once; the live feed owns increments after.
+
+        The window is exactly seven calendar days (168 hours), hard-capped by
+        the 2,016-bar ring. The fetch is public and read-only; a failure leaves
+        the ring below 160 and the classifier in ``INSUFFICIENT_DATA``.
+        """
         if self._client is None:
             return
         end = int(_utc(self._clock(), "clock").timestamp())
-        start = end - 6 * 24 * 3600 - 23 * 3600
+        start = end - 7 * 24 * 3600
         for symbol in self.symbols:
             ring = self.rings.get(symbol)
-            if ring is None or len(ring.bars()) >= 160:
+            if ring is None or len(ring.bars()) >= regimes.WARMUP_BARS:
                 continue
             try:
                 candles = self._client.fetch_candles(symbol, start, end)
-            except Exception:
+            except Exception as exc:
+                self._log_hydration_failure(symbol, type(exc).__name__)
                 continue
             for candle in sorted(candles, key=lambda item: item.candle_open_at):
                 if candle.bar_seconds == 300:
                     ring.add(candle)
+            if len(ring.bars()) < regimes.WARMUP_BARS:
+                self._log_hydration_failure(
+                    symbol, "insufficient_bars:{0}".format(len(ring.bars())))
+
+    def _log_hydration_failure(self, symbol: str, detail: str) -> None:
+        try:
+            with self._db_lock:
+                self.conn.execute(
+                    "INSERT INTO system_logs (level, subsystem, message,"
+                    " metadata_json) VALUES ('WARNING','hydration',?,?)",
+                    ("public candle hydration incomplete for {0}".format(symbol),
+                     json.dumps({"symbol": symbol, "detail": detail},
+                                sort_keys=True)))
+        except Exception:
+            pass
 
     def _sync_instruments(self) -> None:
         """Best-effort public product sync plus a bounded option subscription."""
@@ -392,9 +413,39 @@ class Orchestrator:
     def _sweep_loop(self) -> None:
         while not self._sweep_stop.wait(SWEEP_SECONDS):
             try:
+                self._ensure_hydration()
+            except Exception:
+                pass
+            try:
                 self.run_horology_sweep()
             except Exception:
                 continue
+
+    def _ensure_hydration(self) -> None:
+        """Retry the public 7-day warm-up while the ring is below 160 bars."""
+        if self._client is None or not self._running:
+            return
+        for symbol in self.symbols:
+            ring = self.rings.get(symbol)
+            if ring is not None and len(ring.bars()) < regimes.WARMUP_BARS:
+                self._backfill_candles()
+                return
+
+    def _nearest_expiry_hours(self) -> Optional[int]:
+        """Hours to the nearest future expiry of the primary underlying."""
+        now = _utc(self._clock(), "clock")
+        row = self.conn.execute(
+            "SELECT MIN(expiry_at) FROM instruments WHERE is_active=1"
+            " AND underlying=? AND expiry_at IS NOT NULL AND expiry_at > ?",
+            (self._primary_underlying, _iso(now))).fetchone()
+        if row is None or not row[0]:
+            return None
+        try:
+            expiry = _utc(dt.datetime.fromisoformat(
+                row[0].replace("Z", "+00:00")), "expiry_at")
+        except (TypeError, ValueError):
+            return None
+        return max(0, int((expiry - now).total_seconds() // 3600))
 
     def handle_event(self, event: Any) -> None:
         if not self._running:
@@ -450,9 +501,12 @@ class Orchestrator:
                 if oracle is None or portfolio is None:
                     self.last_pipeline_result = None
                     return
+                view = signals.build_view(
+                    ring.bars(), evaluation.regime_id,
+                    self._nearest_expiry_hours())
                 self.last_pipeline_result = self._pipeline.run_cycle(
                     self._clock(), evaluation, self.order_books,
-                    oracle, portfolio)
+                    oracle, portfolio, view)
         except Exception:
             self.last_pipeline_result = None
 
@@ -571,6 +625,16 @@ class Orchestrator:
             return None, None, 0, 0
         return ticker.best_bid_micro_usdt, ticker.best_ask_micro_usdt, 0, 0
 
+    def _underlying_marks(self) -> Dict[str, int]:
+        """Current public index marks for exit-fee accuracy."""
+        marks: Dict[str, int] = {}
+        for underlying in ("BTC", "ETH"):
+            ticker = (self.tickers.get(underlying + "USD")
+                      or self.tickers.get(underlying))
+            if ticker is not None and ticker.index_price_micro_usdt > 0:
+                marks[underlying] = ticker.index_price_micro_usdt
+        return marks
+
     def run_horology_sweep(self,
                            current_time_utc: Optional[dt.datetime] = None) -> int:
         with self._db_lock:
@@ -614,7 +678,8 @@ class Orchestrator:
                     best_ask = min(level.price_micro_usdt for level in book.asks)
                     prices[row[1]] = best_bid if side == "BUY" else best_ask
                 matcher.settle_parent(
-                    self.conn, trade_id, prices, self.matcher_config)
+                    self.conn, trade_id, prices, self.matcher_config,
+                    underlying_marks_micro_usdt=self._underlying_marks())
                 closed += 1
             except Exception:
                 continue

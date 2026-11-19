@@ -1,7 +1,7 @@
 # SANDWICH — LEARNING ENGINE
 
 **Document ID:** `DOC-SW-MATH-001`  
-**Version:** `1.4.0-LOCKED`  
+**Version:** `1.6.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layers 1, 2 and 3. Layer 4 is in `RISK_MANAGEMENT.md`.
 
@@ -42,7 +42,7 @@ outcome. Layer 1 mutates one bucket.
   atomic P&L; it never feeds a monetary column and is never compared as a binary
   float.
 - Scratch classification is the R band `-0.10 <= R_i < +0.35`; exact zero is a
-  subset.
+  subset. A missing or non-positive `R_plan` fails closed.
 - Owner E1 baseline: **micro-USDT is the primary contract ledger unit**. INR
   values use `_paise`; a currency conversion is recorded explicitly in an
   optional `fx_conversions` ledger and never applied implicitly.
@@ -81,8 +81,8 @@ metadata and never reassigns the bucket.
 
 #### 3.3.1 R-multiple outcome classification
 
-A closed parent trade is classified from its post-cost R-multiple, not from raw
-net P&L:
+A closed parent trade is classified from its post-cost R-multiple, not from the
+raw P&L sign:
 
 ```text
 R_i = net_pnl_atomic / R_plan_atomic
@@ -94,8 +94,8 @@ SCRATCH  if -0.10 <= R_i < +0.35
 LOSS     if R_i < -0.10
 ```
 
-- The numerator includes all exchange fees, GST, slippage-in-fill, funding and
-  the 1% TDS reserve.
+- The numerator includes all exchange fees, GST, slippage applied in the fill,
+  funding and the 1% TDS reserve.
 - The thresholds are compared as exact decimal values, never binary floats.
 - A trade between −0.10R and +0.35R is economically neutral: neither counter
   moves and no score changes.
@@ -150,8 +150,8 @@ WHERE strategy_id = :strategy_id
 → write one score_event with outcome SCRATCH
 ```
 
-Exact zero is a subset of this neutral band. A fee-decayed micro-profit or
-micro-loss does not trigger a promotion or demotion.
+Exact zero is a subset of this band. A fee-decayed micro-profit or micro-loss
+inside the band does not trigger a promotion or demotion.
 
 ### 3.7 Idempotency and atomicity
 
@@ -166,44 +166,39 @@ micro-loss does not trigger a promotion or demotion.
 A score of −500 is legal. No strategy is culled, expired, disabled or removed.
 The 20 × 6 matrix is permanent.
 
-Score and LCB are **ranking inputs, never hard execution vetoes**. A negative
-bucket remains eligible for Tier 3 dispatch so it can earn its way back. A hard
-`score >= 0` gate is prohibited because it would create an unrecoverable
-absorbing state and violate Article VI.
+Score and LCB are **observational diagnostics**. They are never execution
+vetoes, dispatch inputs, eligibility filters or survival conditions. A negative
+bucket remains fully eligible so it can earn its way back. A hard `score >= 0`
+gate is prohibited because it would create an unrecoverable absorbing state and
+violate Article VI.
 
-### 3.9 Tiered candidate priority
+### 3.9 Structural candidate eligibility — no statistical priority
 
-Every eligible candidate is ranked after its R-multiple, score and sample count
-are known:
+Every strategy is evaluated independently. For a classified regime, the
+eligible set is exactly the registry strategies whose frozen
+`eligible_regimes` contains that regime:
 
-| Tier | Condition | Dispatch |
-|---|---|---|
-| **Tier 1 — Proven edge** | `experience_score > 0` AND `n >= 5` AND `LCB_0.95 > 0` | First call on available concurrency |
-| **Tier 3 — Recovery / weak expectancy** | `experience_score < 0` OR (`n >= 5` AND `LCB_0.95 <= 0`) | Only after higher tiers have no matching setup |
-| **Tier 2 — Discovery / neutral** | Everything remaining (`experience_score == 0`, or `n < 5` with `experience_score >= 0`) | Fills remaining capacity after Tier 1 |
+```text
+Eligible(R_j) = { S_i | R_j ∈ eligible_regimes(S_i) }
+```
 
-Classification precedence is Tier 1 → Tier 3 → Tier 2. This resolves the
-boundary where `score == 0` and `LCB <= 0` by classifying it as Tier 3.
+Eligibility and ordering are structural only:
 
-Dispatch precedence is Tier 1 → Tier 2 → Tier 3:
-
-1. Fill available risk/concurrency capacity with Tier 1 candidates first.
-2. If no Tier 1 setup matches the tape, admit Tier 2.
-3. If neither Tier 1 nor Tier 2 matches, permit Tier 3, still subject to every
-   Layer 4 gate.
-4. A negative bucket is never removed and can recover through Tier 3 wins.
-5. Ranking never overrides Layer 4.
+- registry order is used, then underlying; the order is deterministic;
+- experience score, sample count, LCB, win rate, variance and standard
+  deviation do not add, remove or reorder a strategy;
+- a negative bucket is never removed and is never placed last;
+- the 50-trade ceiling is a ceiling, never a quota and never a tie-breaker;
+- Layer 4 remains the only execution veto.
 
 ### 3.10 Selection interlock
 
-- **Experience score** is an integer ranking signal, not a hard gate.
-- **LCB** is computed for `n >= 2`; it is used for Tier 1/Tier 3 ranking when
-  `n >= 5`. For `n < 5` the bucket is Tier 2 discovery and Layer 3 remains
-  observational.
+- **Experience score** is recorded and reported, never read for permission.
+- **LCB** is computed for `n >= 2` and is purely descriptive; no sample-count
+  rule changes eligibility.
 - **Layer 4** remains the only execution veto.
-- A Tier 1 candidate can still be vetoed by risk; a Tier 3 candidate can still
-  execute if risk approves and higher tiers are empty. This is the zero-retirement
-  recovery guarantee.
+- Any eligible candidate may execute if risk approves, subject to the daily
+  ceiling and available concurrency. No statistical metric may suppress it.
 
 ---
 
@@ -224,13 +219,15 @@ Both are computed at candidate construction, stored immutably, and must satisfy:
 
 If the inequality fails, the candidate is rejected before execution.
 
-### 4.2 Realized R-multiple
+### 4.2 Realized R-multiple (classifier)
 
 ```text
 R_i = NetRealizedPnL_atomic / R_plan_atomic
 ```
 
-Reported to four decimal places. `R_i` is a diagnostic scalar, never money.
+Reported to four decimal places. `R_i` is the authoritative economic classifier
+in §3.3.1 and is also a diagnostic scalar, never money. A missing or unusable
+`R_plan` fails closed.
 
 ### 4.3 Net settlement
 
@@ -340,8 +337,9 @@ LCB_0.95 = mean − t_0.95,n−1 × s / sqrt(n)
 - `2 ≤ n ≤ 30` → Student's one-sided 95% t value at `df = n − 1`.
 - `n > 30` → `1.645`.
 
-Layer 3 is observational. LCB is a Tier 1 ranking condition when `n >= 5`; it is
-never a hard execution veto and never changes position size.
+Layer 3 is observational. LCB is reported for every bucket with `n >= 2`; it is
+never a hard execution veto, never changes position size, never changes
+eligibility and never orders dispatch.
 
 ### 5.4 Student's t lookup (one-sided 95%)
 
@@ -422,6 +420,7 @@ Primary key: `(strategy_id, regime_id)`.
 
 `UPDATE` and `DELETE` are prohibited. `outcome` is classified by the R-multiple
 thresholds in §3.3.1; `score_delta` remains the integer `+10`, `−5` or `0`.
+`r_multiple_x10000` is the classifier scalar and is required for a new event.
 
 ### 6.3 `trades`
 

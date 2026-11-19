@@ -1,7 +1,7 @@
 # SANDWICH — RISK MANAGEMENT
 
 **Document ID:** `DOC-SW-RISK-001`  
-**Version:** `1.5.0-LOCKED`  
+**Version:** `1.7.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layer 4, out-of-band risk authorization.
 
@@ -125,48 +125,49 @@ No gate is advisory. No gate can be disabled by configuration.
 
 ---
 
-## 2A. LAYER 1/2 CANDIDATE PRIORITY (NO HARD SCORE GATE)
+## 2A. LAYER 1/2 OBSERVATION (NO HARD SCORE GATE, NO STATISTICAL PRIORITY)
 
-The R-multiple, experience score and LCB are selection inputs, not execution
-vetoes. The only execution veto is Layer 4.
+The experience score, win rate, R-multiple and LCB are observations. They are
+never execution vetoes and never dispatch controls. The only execution veto is
+Layer 4.
 
-### 2A.1 Outcome hurdle
+### 2A.1 Outcome rule
 
-A closed trade is classified after all fees, GST, slippage-in-fill, funding and
-the 1% TDS reserve:
+A closed trade is classified after all fees, GST, slippage applied in the fill,
+funding and the 1% TDS reserve:
 
 ```text
+R_i = net_realized_paper_capital / R_plan
 WIN      if R_i >= +0.35
 SCRATCH  if -0.10 <= R_i < +0.35
 LOSS     if R_i < -0.10
 ```
 
-Only WIN/LOSS move the integer Article VI counters. The scratch band protects the
-score from fee decay and spread noise.
+Only WIN/LOSS move the integer Article VI counters. The economic R-band absorbs
+fee noise and micro-paisa/micro-cent drift. A missing or non-positive `R_plan`
+fails closed.
 
-### 2A.2 Priority queue
+### 2A.2 No statistical priority queue
 
-| Tier | Condition | Dispatch |
-|---|---|---|
-| Tier 1 | `experience_score > 0` AND `n >= 5` AND `LCB_0.95 > 0` | First |
-| Tier 3 | `experience_score < 0` OR (`n >= 5` AND `LCB_0.95 <= 0`) | Last |
-| Tier 2 | Remaining (`experience_score == 0`, or `n < 5` with `experience_score >= 0`) | Second |
+Strategy eligibility is the frozen structural set:
 
-Classification precedence is Tier 1 → Tier 3 → Tier 2. Dispatch precedence is
-Tier 1 → Tier 2 → Tier 3. If higher tiers have no matching setup, Tier 3
-candidates may execute, subject to all seven Layer 4 gates.
+```text
+Eligible(R_j) = { S_i | R_j ∈ eligible_regimes(S_i) }
+```
 
-A negative bucket is never culled. Tier 3 is its recovery path; a hard
-`score >= 0` gate is prohibited because it creates an unrecoverable absorbing
-state.
+Dispatch order is deterministic (registry order, then underlying). No score,
+sample count, LCB, win rate, variance or standard deviation may add, remove,
+reorder or suppress a candidate. A negative bucket is never culled and is never
+placed last.
 
 ### 2A.3 Layer separation
 
-- Layer 1/2 rank candidates; they cannot approve execution.
-- Layer 3 LCB is observational and only ranks Tier 1 when `n >= 5`; `n < 5` is
-  Tier 2 discovery.
-- Layer 4 can veto any tier. Ranking never overrides risk.
+- Layer 1/2 record outcomes; they cannot approve, rank or suppress execution.
+- Layer 3 LCB is observational for every `n >= 2`.
+- Layer 4 can veto any candidate. Observation never overrides risk.
 - The 10-win `+10` / 10-loss `−5` integer score is unchanged.
+- Sizing remains one baseline structure per parent trade; structural leg ratios
+  are fixed by the strategy contract and are not size scaling.
 
 ## 3. FAIL-CLOSED PROTOCOL
 
@@ -279,7 +280,8 @@ net_realized_paper_capital =
     gross_pnl − exchange_fee − GST − funding − tds_reserve
 ```
 
-`0` is an exact scratch: `>0` WIN, `<0` LOSS.
+`R_i` is classified by the thresholds in §2A.1: `>= +0.35` WIN,
+`[-0.10, +0.35)` SCRATCH, `< -0.10` LOSS. A missing `R_plan` is a veto.
 
 ### 5.4 Contract multipliers
 
