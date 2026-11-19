@@ -752,6 +752,7 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 | Strategy signal evaluators | PENDING |
 | Layer 4 crypto sentinel | IMPLEMENTED (Phase 3.3) |
 | Experience scorecard | IMPLEMENTED (Phase 4.1) |
+| Depth-aware paper matcher | IMPLEMENTED (Phase 4.2) |
 | Fee/tax/funding engine | PENDING |
 | Multi-leg paper execution | PENDING |
 | 002 crypto ledger migration (120 buckets, score/candle/risk tables) | IMPLEMENTED |

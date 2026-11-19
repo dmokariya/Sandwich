@@ -224,7 +224,9 @@ def check_identity():
         for token in LEGACY_IDENTITY:
             if token in text:
                 hits.append("{0}:{1}".format(relative, token))
-        if LEGACY_PORT in text:
+        if LEGACY_PORT in text and relative != "protected.manifest.json":
+            # The protected manifest contains opaque hashes; a hash may contain
+            # the legacy digits by chance. It is not prose or configuration.
             hits.append("{0}:legacy-port".format(relative))
         for pattern in LEGACY_VENUE_PATTERNS:
             if pattern.search(text):

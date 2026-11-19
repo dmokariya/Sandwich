@@ -1,7 +1,7 @@
 # SANDWICH — RISK MANAGEMENT
 
 **Document ID:** `DOC-SW-RISK-001`  
-**Version:** `1.2.0-LOCKED`  
+**Version:** `1.3.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layer 4, out-of-band risk authorization.
 
@@ -239,18 +239,25 @@ option_premium      = option_price × contract_multiplier × quantity
 Each component is rounded `ROUND_HALF_UP` to the settlement atomic unit before
 summation. `cost_model_version` is stored on every order, position and trade.
 
-### 5.2 Slippage
+### 5.2 Slippage (depth-aware, ADR-010)
 
 Applied once, inside the fill:
 
 ```text
 slippage_atomic = max(
-    ceil(0.25 × bid_ask_spread_atomic),
-    ceil(0.0020 × ltp_atomic)
+    ceil(0.5 × spread_atomic),
+    ceil(impact_bps_e8 × notional_atomic / depth_atomic / 10^8),
+    ceil(0.0010 × mark_price_atomic)
 )
 ```
 
-Slippage is never a friction line.
+- `spread_atomic` is the L2 top-of-book ask minus bid.
+- `depth_atomic` is the executable top-of-book notional depth.
+- `impact_bps_e8` is a versioned integer calibration coefficient.
+- `mark_price_atomic` is the venue mark price.
+- The half-spread, depth-impact and mark-floor terms are all integer atomic
+  units. The maximum is applied once, inside the fill.
+- Slippage is never a friction line and is never added twice.
 
 ### 5.3 TDS reserve and net paper capital
 

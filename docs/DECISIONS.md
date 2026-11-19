@@ -1,12 +1,12 @@
 # SANDWICH — DECISIONS
 
 **Document ID:** `DOC-SW-DEC-001`  
-**Version:** `5.0.0-LOCKED`  
+**Version:** `5.1.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.3.0-INIT`
 
 Architectural Decision Records are append-only. This freeze replaces the prior
-crypto-baseline ADR register with nine binding decisions.
+crypto-baseline ADR register with ten binding decisions.
 
 | ADR | Title | Status |
 |---|---|---|
@@ -19,6 +19,7 @@ crypto-baseline ADR register with nine binding decisions.
 | ADR-007 | Risk sentinel, holding horizons and fail-closed freeze | Accepted |
 | ADR-008 | PowerStation inbound state webhook | Accepted — implemented |
 | ADR-009 | R-multiple hurdle and tiered candidate priority | Accepted / locked |
+| ADR-010 | Depth-aware synthetic slippage | Accepted / locked |
 
 ---
 
@@ -313,3 +314,42 @@ buckets.
 - The 10-win / 10-loss constitutional trajectory is preserved exactly.
 - No schema or code mutation is required by this ADR.
 - Negative buckets can recover through forward Tier 3 trades.
+
+
+---
+
+## ADR-010 — DEPTH-AWARE SYNTHETIC SLIPPAGE
+
+**Status:** Accepted / locked  
+**Date:** 2026-11-19  
+**Supersedes:** the simple spread/LTP slippage formula
+
+### Context
+
+Crypto option books can be thin at non-ATM strikes. A static fraction of the
+spread or LTP does not penalize walking into a hollow L2 book.
+
+### Decision
+
+Use the frozen `ARCHITECTURE.md` §9.2 formula in the matcher and risk model:
+
+```text
+slippage_atomic = max(
+    ceil(0.5 × spread_atomic),
+    ceil(impact_bps_e8 × notional_atomic / depth_atomic / 10^8),
+    ceil(0.0010 × mark_price_atomic)
+)
+```
+
+- All inputs and the result are integer settlement atomic units.
+- `impact_bps_e8` is a versioned calibration coefficient, not a hard-coded
+  market constant.
+- The matcher applies the result once, inside the fill price:
+  buy = ask + slippage; sell = bid − slippage.
+- The result is not also added to the friction line.
+
+### Consequences
+
+- Thin books produce a larger synthetic fill penalty.
+- The simple `0.25 × spread` / `0.0020 × LTP` formula is retired.
+- `RISK_MANAGEMENT.md` and the Phase 4 roadmap must use this formula.

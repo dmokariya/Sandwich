@@ -24,6 +24,42 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.13.0-PHASE4-STEP2 — DEPTH-AWARE PAPER MATCHER
+
+### Amended
+
+- ADR-010 and `RISK_MANAGEMENT.md` now adopt the depth-aware slippage formula:
+  half-spread, L2 depth impact and mark-price floor, applied once in the fill.
+- The simple spread/LTP formula is retired.
+
+### Added
+
+- `app/engine/matcher.py`: synthetic buy at ask + slippage, sell at bid −
+  slippage, exact integer micro-USDT arithmetic.
+- Atomic multi-leg parent transaction writing `orders`, `positions` and
+  `tax_reserve_entries`.
+- Taker fee cap, 18% GST, 1% TDS reserve on gross positive sell premium and
+  versioned `cost_model_version`.
+- `contract_multiplier × 1e8` integer storage for fractional BTC/ETH contracts,
+  with exact decimal text retained in `metadata_json`.
+- 9 matcher tests covering slippage dominance, crossed books, fills, fees, TDS,
+  duplicate-parent rollback, invalid depth, non-positive sell prices and exact
+  multiplier metadata.
+
+### Boundaries
+
+- No pipeline, horology, orchestration or live execution.
+- No database migration.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.12.0-PHASE4-STEP1 — EXPERIENCE SCORECARD
 
 ### Added

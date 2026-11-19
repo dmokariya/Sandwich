@@ -147,7 +147,8 @@ class IdentityTests(unittest.TestCase):
             for token in LEGACY_IDENTITY:
                 if token in text:
                     hits.append(str(path.relative_to(ROOT)))
-            if LEGACY_PORT in text:
+            if (LEGACY_PORT in text
+                    and path.name != "protected.manifest.json"):
                 hits.append(str(path.relative_to(ROOT)) + ":legacy-port")
             for pattern in LEGACY_VENUE_PATTERNS:
                 if pattern.search(text):

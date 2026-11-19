@@ -214,6 +214,7 @@ self-daemonize and never starts a second server.
 | PowerStation state webhook | Implemented in Phase 2 Step 3 |
 | Layer 4 Sentinel | Implemented in Phase 3.3 |
 | Experience scorecard | Implemented in Phase 4.1 |
+| Synthetic paper matcher | Implemented in Phase 4.2 |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |
 | 120-bucket ledger, score events, candle horizon | Implemented in Phase 2 Step 1 |

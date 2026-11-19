@@ -33,7 +33,10 @@ These rules apply to every agent working in this repository.
   seven-gate Layer 4 Sentinel and append-only `risk_events` audit wrapper.
 - The authorized Phase 4.1 module is `app/engine/scorecard.py`: R-multiple
   classification, atomic 10-step score updates and observational Welford/LCB
-  diagnostics. Do not add matcher, pipeline or horology until authorized.
+  diagnostics.
+- The authorized Phase 4.2 module is `app/engine/matcher.py`: depth-aware
+  synthetic fills, atomic order/position writes and fee/TDS tracking. Do not add
+  pipeline or horology until authorized.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;
