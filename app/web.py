@@ -1,8 +1,9 @@
 """Loopback HTTP shell bound to 127.0.0.1:6262.
 
 Stdlib only. The server handles a request in a short-lived thread and then
-returns to ``accept``. It starts no timers, pollers or worker loops, so
-``POWER_OFF`` is genuinely idle.
+returns to ``accept``. The only loop is one SSE response bound to a single
+client connection, which closes in ``POWER_OFF``. No timers, pollers or worker
+loops are started, so ``POWER_OFF`` is genuinely idle.
 """
 from __future__ import annotations
 
@@ -11,17 +12,27 @@ import errno
 import ipaddress
 import json
 import pathlib
+import queue
 import sqlite3
 import threading
+import urllib.parse
+from decimal import Decimal
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional, Tuple
 
 from app import db, state
 from app.config import Settings
+from app.engine import scorecard
 
 MAX_BODY_BYTES = 4096
 POWERSTATION_TARGETS = frozenset({"POWER_ON", "POWER_OFF"})
+STATIC_ASSETS = {
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/logo.svg": ("logo.svg", "image/svg+xml"),
+}
 
 
 class PortInUseError(RuntimeError):
@@ -37,6 +48,15 @@ def is_loopback_address(host: str) -> bool:
         return ipaddress.ip_address(str(host)).is_loopback
     except ValueError:
         return False
+
+
+def is_loopback_origin(origin: str) -> bool:
+    """Accept same-origin browser control only; machine callers omit Origin."""
+    try:
+        host = urllib.parse.urlsplit(origin).hostname or ""
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
 
 
 def _utc_timestamp(value: object) -> str:
@@ -98,9 +118,20 @@ class Context:
         self.settings = settings
         self.integrity = integrity
         # The HTTP server is threaded and shares one SQLite connection. Reads
-        # and writes are serialized so a transition can never interleave.
-        self.lock = threading.Lock()
+        # and writes are serialized so a transition can never interleave. The
+        # lock is re-entrant so it can also be handed to the orchestrator.
+        self.lock = threading.RLock()
         self.resources = ResourceRegistry()
+        self.events: "queue.Queue[Dict[str, object]]" = queue.Queue(maxsize=64)
+        self.market: Optional[object] = None
+
+    def attach_market(self, market: object) -> None:
+        """Attach the live market owner (orchestrator); optional by design."""
+        self.market = market
+
+    def current_power(self) -> state.Power:
+        with self.lock:
+            return state.load(self.conn)
 
     def snapshot(self) -> Dict[str, object]:
         with self.lock:
@@ -117,12 +148,123 @@ class Context:
             "state": {
                 "app_power_state": current.value,
                 "workers_allowed": state.background_workers_allowed(current),
+                "workers": getattr(self.market, "worker_count", 0),
             },
             "counts": db.counts(self.conn),
             "pragmas": db.pragma_state(self.conn),
             "integrity": self.integrity,
             "backup_dir": str(self.settings.backup_dir),
+            "regime": self.latest_regime(),
         }
+
+    def latest_regime(self) -> Dict[str, object]:
+        row = self.conn.execute(
+            "SELECT status, regime_id, indicators_json, evaluated_at"
+            " FROM market_regime_history ORDER BY evaluated_at DESC, id DESC"
+            " LIMIT 1").fetchone()
+        if row is None:
+            return {"status": "INSUFFICIENT_DATA", "regime_id": None,
+                    "adx": None, "bbw_percentile": None}
+        try:
+            indicators = json.loads(row[2] or "{}")
+        except ValueError:
+            indicators = {}
+        return {
+            "status": row[0], "regime_id": row[1],
+            "adx": indicators.get("adx"),
+            "bbw_percentile": indicators.get("bbw_percentile"),
+            "evaluated_at": row[3],
+        }
+
+    def buckets(self) -> Dict[str, object]:
+        with self.lock:
+            return self._buckets_unlocked()
+
+    def _buckets_unlocked(self) -> Dict[str, object]:
+        rows = self.conn.execute(
+            "SELECT strategy_id, regime_id, experience_score, wins_counter,"
+            " losses_counter, total_promotions, total_demotions, updated_at"
+            " FROM strategy_regime_matrix ORDER BY strategy_id, regime_id"
+        ).fetchall()
+        result = []
+        for row in rows:
+            n = self.conn.execute(
+                "SELECT COUNT(*) FROM score_events WHERE strategy_id=?"
+                " AND regime_id=?", (row[0], row[1])).fetchone()[0]
+            last = self.conn.execute(
+                "SELECT r_multiple_x10000 FROM score_events WHERE strategy_id=?"
+                " AND regime_id=? ORDER BY id DESC LIMIT 1",
+                (row[0], row[1])).fetchone()
+            diag = scorecard.diagnostics_for(self.conn, row[0], row[1])
+            result.append({
+                "strategy_id": row[0], "regime_id": row[1],
+                "score": row[2], "wins": row[3], "losses": row[4],
+                "promotions": row[5], "demotions": row[6],
+                "updated_at": row[7], "n": n,
+                "lcb": None if diag.lcb_95 is None else str(diag.lcb_95),
+                "last_r": (None if last is None or last[0] is None
+                           else str(Decimal(last[0]) / Decimal(10000))),
+            })
+        return {"buckets": result}
+
+    def positions(self) -> Dict[str, object]:
+        with self.lock:
+            return self._positions_unlocked()
+
+    def _positions_unlocked(self) -> Dict[str, object]:
+        rows = self.conn.execute(
+            "SELECT reference, trade_id, instrument_symbol, underlying,"
+            " instrument_type, status, quantity, entry_price_micro_usdt,"
+            " metadata_json, opened_at FROM positions WHERE status <> 'CLOSED'"
+            " ORDER BY id DESC").fetchall()
+        result = []
+        for row in rows:
+            try:
+                metadata = json.loads(row[8] or "{}")
+            except ValueError:
+                metadata = {}
+            result.append({
+                "reference": row[0], "trade_id": row[1],
+                "instrument_symbol": row[2], "underlying": row[3],
+                "option_type": row[4], "status": row[5],
+                "quantity": row[6], "entry_price_micro_usdt": row[7],
+                "strategy_id": metadata.get("strategy_id", ""),
+                "opened_at": row[9],
+            })
+        return {"positions": result}
+
+    def chain(self) -> Dict[str, object]:
+        with self.lock:
+            return self._chain_unlocked()
+
+    def _chain_unlocked(self) -> Dict[str, object]:
+        if self.market is None:
+            return {"status": "NO_LIVE_FEED", "expiry_at": None,
+                    "strikes": []}
+        try:
+            return self.market.chain_snapshot()
+        except Exception:
+            return {"status": "NO_LIVE_FEED", "expiry_at": None,
+                    "strikes": []}
+
+    def dashboard(self) -> Dict[str, object]:
+        """One coherent payload for SSE pushes and first paint."""
+        with self.lock:
+            return {
+                "snapshot": self._snapshot_unlocked(),
+                "buckets": self._buckets_unlocked()["buckets"],
+                "positions": self._positions_unlocked()["positions"],
+                "chain": self._chain_unlocked(),
+            }
+
+    def publish(self, payload: Dict[str, object]) -> None:
+        try:
+            self.events.put_nowait(payload)
+        except queue.Full:
+            pass
+
+    def publish_dashboard(self) -> None:
+        self.publish(self.dashboard())
 
     def set_state(self, target: str, audit_context: str = "") -> Dict[str, object]:
         with self.lock:
@@ -136,7 +278,8 @@ class Context:
             result["resources_torn_down"] = (
                 new is state.Power.POWER_OFF and not failures)
             result["resource_failures"] = failures
-            return result
+        self.publish_dashboard()
+        return result
 
     def register_resource(self, name: str, closer: Callable[[], None]) -> None:
         self.resources.register(name, closer)
@@ -146,6 +289,7 @@ def _handler_for(ctx: Context, index_html: bytes):
     class Handler(BaseHTTPRequestHandler):
         server_version = "Sandwich/0.1"
         sys_version = ""
+        protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):
             return  # keep the console quiet; logs belong in SQLite
@@ -169,8 +313,76 @@ def _handler_for(ctx: Context, index_html: bytes):
                 raise ValueError("body must be an object")
             return data
 
+        def _static(self, path: str) -> bool:
+            asset = STATIC_ASSETS.get(path)
+            if asset is None:
+                return False
+            filename, content_type = asset
+            target = pathlib.Path(ctx.settings.static_dir) / filename
+            if not target.exists():
+                self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                return True
+            body = target.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
+        def _sse(self, event: str, payload: Dict[str, object]) -> None:
+            body = ("event: {0}\ndata: {1}\n\n".format(
+                event, json.dumps(payload, default=str))).encode("utf-8")
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        def _telemetry(self) -> None:
+            is_off = ctx.current_power() is state.Power.POWER_OFF
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                self._sse("dashboard", ctx.dashboard())
+                while not is_off:
+                    try:
+                        event = ctx.events.get(timeout=15)
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        is_off = ctx.current_power() is state.Power.POWER_OFF
+                        continue
+                    self._sse("dashboard", event)
+                    is_off = ctx.current_power() is state.Power.POWER_OFF
+                self._sse("close", {"reason": "POWER_OFF"})
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                self.close_connection = True
+
         def do_GET(self):  # noqa: N802
             path = self.path.split("?", 1)[0]
+            if self._static(path):
+                return
+            if path == "/api/telemetry":
+                self._telemetry()
+                return
+            if path == "/api/dashboard":
+                self._json(HTTPStatus.OK, ctx.dashboard())
+                return
+            if path == "/api/buckets":
+                self._json(HTTPStatus.OK, ctx.buckets())
+                return
+            if path == "/api/positions":
+                self._json(HTTPStatus.OK, ctx.positions())
+                return
+            if path == "/api/chain":
+                self._json(HTTPStatus.OK, ctx.chain())
+                return
             if path in ("/", "/index.html"):
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -179,8 +391,9 @@ def _handler_for(ctx: Context, index_html: bytes):
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header(
                     "Content-Security-Policy",
-                    "default-src 'self'; style-src 'unsafe-inline'; "
-                    "script-src 'unsafe-inline'")
+                    "default-src 'self'; style-src 'self'; "
+                    "script-src 'self'; img-src 'self' data:; "
+                    "connect-src 'self'")
                 self.end_headers()
                 self.wfile.write(index_html)
                 return
@@ -265,6 +478,12 @@ def _handler_for(ctx: Context, index_html: bytes):
             if path != "/api/state":
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
                 return
+            host = self.client_address[0] if self.client_address else ""
+            origin = self.headers.get("Origin", "")
+            if not is_loopback_address(host) or (origin and not is_loopback_origin(origin)):
+                self._json(HTTPStatus.FORBIDDEN, {
+                    "error": "forbidden", "detail": "loopback same-origin only"})
+                return
             try:
                 body = self._body()
                 target = str(body.get("target", ""))
@@ -283,7 +502,9 @@ def _handler_for(ctx: Context, index_html: bytes):
 
 
 def build_server(settings: Settings, ctx: Context) -> ThreadingHTTPServer:
-    index_path = pathlib.Path(settings.static_dir) / "index.html"
+    template_path = pathlib.Path(settings.static_dir).parent / "templates" / "index.html"
+    index_path = template_path if template_path.exists() else (
+        pathlib.Path(settings.static_dir) / "index.html")
     index_html = index_path.read_bytes()
     try:
         server = ThreadingHTTPServer(

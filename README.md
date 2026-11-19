@@ -64,6 +64,7 @@ make backup
 | Candidate dispatch pipeline | `app/engine/pipeline.py` | Implemented (Phase 4.4) |
 | Live orchestration | `app/orchestrator.py` | Implemented (Phase 5.1) |
 | Visual identity assets | `app/static/*.svg`, `style.css` | Implemented (Phase 5.2) |
+| Reactive dashboard | `app/templates/index.html`, `app/static/app.js` | Implemented (Phase 5.3) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

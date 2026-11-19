@@ -49,6 +49,10 @@ These rules apply to every agent working in this repository.
 - The authorized Phase 5.2 assets are `app/static/favicon.svg`,
   `app/static/logo.svg` and `app/static/style.css`. They are self-contained and
   contain no scripts, CDN imports or external font payloads.
+- The authorized Phase 5.3 surface is `app/templates/index.html`,
+  `app/static/app.js` and the read-only `Context` endpoints in `app/web.py`.
+  The dashboard may only display genuine engine state; it must not fabricate
+  ticks, chains or positions, and it adds no polling loop.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;

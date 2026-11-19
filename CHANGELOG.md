@@ -24,6 +24,46 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.18.0-PHASE5-STEP3 — REACTIVE TERMINAL
+
+### Added
+
+- `app/templates/index.html`: served dashboard shell with local favicon, wordmark,
+  stylesheet and deferred `app.js`; tabbed overview, chain, 120-bucket matrix,
+  positions, risk and system views. It replaces the stale `app/static/index.html`.
+- `app/static/app.js`: one-shot read on load, `EventSource` telemetry, PowerGate
+  controls, regime gauges, bucket heatmap, position ledger, depth-bar option
+  chain and the `TAKE_BREAK` disposition modal. No timers, polling loops or
+  third-party scripts.
+- Read-only `GET /api/dashboard`, `/api/buckets`, `/api/positions`,
+  `/api/chain` and `/api/telemetry`; strict `self`-only CSP.
+- `/api/state` is loopback and same-origin only; foreign `Origin` headers are
+  refused before any transition.
+- SSE sends one coherent dashboard payload, pushes on state transitions and
+  closes immediately when `POWER_OFF` is reached.
+- `app/orchestrator.py` now persists `market_regime_history` rows and builds the
+  option chain from real `instruments`, L2 books and ticker quotes.
+- `app/web.py` gains an optional `attach_market()` seam and lock-serialized reads.
+- Orchestrator ingestion and web transitions share a re-entrant SQLite lock seam
+  for Step 5.4 wiring.
+- 8 dashboard integration tests and 2 additional orchestrator tests, including
+  cross-origin control refusal.
+
+### Boundaries
+
+- No port-6262 cutover; legacy PID `89295` remains untouched.
+- No disposition persistence (decision E11 remains open); the modal is advisory.
+- No new migration, no live venue writes and no synthetic prices.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: 217 tests pass; the two live 6262 smoke tests still skip.
+
+---
+
+---
+
 ## 2026-11-19 — 0.17.0-PHASE5-STEP2 — VISUAL IDENTITY
 
 ### Added

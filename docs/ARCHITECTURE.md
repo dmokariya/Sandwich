@@ -758,6 +758,7 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 | Candidate dispatch pipeline | IMPLEMENTED (Phase 4.4) |
 | Live orchestration | IMPLEMENTED (Phase 5.1) |
 | Visual identity assets | IMPLEMENTED (Phase 5.2) |
+| Reactive dashboard | IMPLEMENTED (Phase 5.3) |
 | Fee/tax/funding engine | PENDING |
 | Multi-leg paper execution | PENDING |
 | 002 crypto ledger migration (120 buckets, score/candle/risk tables) | IMPLEMENTED |

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import pathlib
 import tempfile
 import threading
@@ -128,6 +129,63 @@ class LifecycleTests(unittest.TestCase):
         self.orchestrator.sync_state(state.Power.POWER_OFF)
         self.assertEqual(self.orchestrator.worker_count, 0)
         self.assertTrue(self.feed.stopped.is_set())
+
+    def test_bar_close_persists_regime_history(self):
+        ring = self.orchestrator.rings.setdefault(
+            "BTCUSD", CandleRing(self.conn, "BTCUSD"))
+        for index in range(160):
+            ring.add(candle(index))
+        self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
+        self.orchestrator.handle_event(candle(160))
+        rows = self.conn.execute(
+            "SELECT status, regime_id, matched_rule, bars_5m, indicators_json"
+            " FROM market_regime_history").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "CLASSIFIED")
+        self.assertEqual(rows[0][1], "REG-03")
+        self.assertEqual(rows[0][3], 161)
+        self.assertIn("adx", json.loads(rows[0][4]))
+
+    def test_chain_snapshot_uses_real_instruments_books_and_tickers(self):
+        expiry = (now() + dt.timedelta(hours=12)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        for symbol, option_type, strike in (
+                ("C-BTC-100000", "CALL", 100_000_000),
+                ("P-BTC-100000", "PUT", 100_000_000),
+                ("C-BTC-102000", "CALL", 102_000_000),
+                ("P-BTC-102000", "PUT", 102_000_000)):
+            self.conn.execute(
+                "INSERT INTO instruments (instrument_symbol, underlying,"
+                " instrument_type, settlement_currency, tick_size_micro_usdt,"
+                " strike_price_micro_usdt, lot_size, contract_multiplier,"
+                " expiry_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (symbol, "BTC", option_type, "USDT", 1000, strike, 1,
+                 100_000_000, expiry))
+        self.orchestrator.order_books["C-BTC-100000"] = matcher.OrderBook(
+            "C-BTC-100000",
+            bids=(matcher.BookLevel(10_500_000, 4),),
+            asks=(matcher.BookLevel(11_000_000, 6),))
+        self.orchestrator.tickers["P-BTC-100000"] = delta_client.Ticker(
+            symbol="P-BTC-100000", mark_price_micro_usdt=9_800_000,
+            index_price_micro_usdt=100_000_000,
+            best_bid_micro_usdt=9_500_000, best_ask_micro_usdt=10_000_000,
+            timestamp=expiry)
+        self.orchestrator.tickers["BTC"] = delta_client.Ticker(
+            symbol="BTC", mark_price_micro_usdt=100_000_000,
+            index_price_micro_usdt=100_000_000,
+            best_bid_micro_usdt=None, best_ask_micro_usdt=None,
+            timestamp=expiry)
+
+        payload = self.orchestrator.chain_snapshot()
+        self.assertEqual(payload["status"], "LIVE")
+        self.assertEqual(payload["expiry_at"], expiry)
+        self.assertEqual(len(payload["strikes"]), 2)
+        first = payload["strikes"][0]
+        self.assertEqual(first["strike"], "100")
+        self.assertEqual(first["call_bid"], "10.5")
+        self.assertEqual(first["call_ask"], "11")
+        self.assertEqual(first["call_bid_size"], 4)
+        self.assertEqual(first["put_bid"], "9.5")
 
     def test_bar_close_dispatches_only_when_running(self):
         ring = self.orchestrator.rings.setdefault(

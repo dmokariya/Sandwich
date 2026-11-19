@@ -1,0 +1,181 @@
+"""Integration tests for the read-only dashboard shell, APIs and SSE stream."""
+from __future__ import annotations
+
+import json
+import pathlib
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+from app import db, state, web
+from app.config import Settings
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+TEMPLATE = (ROOT / "app" / "templates" / "index.html").read_bytes()
+
+
+class FakeMarket:
+    worker_count = 2
+
+    def chain_snapshot(self):
+        return {
+            "status": "LIVE",
+            "expiry_at": "2026-11-20T08:00:00.000Z",
+            "underlying": "BTC",
+            "strikes": [{
+                "strike": "100000", "call_bid": "10.5", "call_ask": "11",
+                "call_bid_size": 4, "call_ask_size": 6,
+                "put_bid": "9.5", "put_ask": "10",
+                "put_bid_size": 3, "put_ask_size": 2,
+            }],
+        }
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._raw = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self._raw.name)
+        self.settings = Settings(
+            host="127.0.0.1", port=6262,
+            db_path=self.tmp / "sandwich.db",
+            manifest_path=ROOT / "protected.manifest.json",
+            static_dir=ROOT / "app" / "static",
+            backup_dir=self.tmp / "backups", environment={})
+        self.conn = db.initialise(self.settings.db_path)
+        self.ctx = web.Context(self.conn, self.settings, {"ok": True})
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), web._handler_for(self.ctx, TEMPLATE))
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}))
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.ctx.resources.teardown()
+        state.mark_shutdown(self.conn, clean=True)
+        self.conn.close()
+        self.thread.join(5)
+        self._raw.cleanup()
+
+    def get(self, path):
+        request = urllib.request.Request(
+            "http://127.0.0.1:{0}{1}".format(self.port, path))
+        return self._opener.open(request, timeout=5)
+
+    def post_state(self, target):
+        request = urllib.request.Request(
+            "http://127.0.0.1:{0}/api/state".format(self.port),
+            data=json.dumps({"target": target}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with self._opener.open(request, timeout=5) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_shell_links_local_assets_and_has_strict_csp(self):
+        with self.get("/") as response:
+            body = response.read()
+            csp = response.headers["Content-Security-Policy"]
+        self.assertIn(b'<link rel="stylesheet" href="/style.css">', body)
+        self.assertIn(b'<link rel="icon" href="/favicon.svg"', body)
+        self.assertIn(b'<img src="/logo.svg"', body)
+        self.assertIn(b'<script src="/app.js" defer></script>', body)
+        self.assertNotIn(b"<script>", body)
+        self.assertNotIn(b"http://", body)
+        self.assertNotIn(b"https://", body)
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("script-src 'self'", csp)
+        self.assertNotIn("unsafe-inline", csp)
+
+    def test_static_assets_are_served_with_expected_types(self):
+        cases = {
+            "/style.css": "text/css; charset=utf-8",
+            "/app.js": "application/javascript; charset=utf-8",
+            "/favicon.svg": "image/svg+xml",
+            "/logo.svg": "image/svg+xml",
+        }
+        for path, content_type in cases.items():
+            with self.subTest(path=path):
+                with self.get(path) as response:
+                    body = response.read()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers["Content-Type"], content_type)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    self.assertGreater(len(body), 100)
+
+    def test_dashboard_payload_has_snapshot_buckets_positions_and_chain(self):
+        self.ctx.attach_market(FakeMarket())
+        with self.get("/api/dashboard") as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["snapshot"]["state"]["app_power_state"], "POWER_OFF")
+        self.assertEqual(payload["snapshot"]["state"]["workers"], 2)
+        self.assertEqual(len(payload["buckets"]), 120)
+        self.assertEqual(payload["positions"], [])
+        self.assertEqual(payload["chain"]["status"], "LIVE")
+        self.assertEqual(payload["chain"]["strikes"][0]["call_bid"], "10.5")
+
+    def test_chain_without_market_provider_reports_no_live_feed(self):
+        with self.get("/api/chain") as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["status"], "NO_LIVE_FEED")
+        self.assertEqual(payload["strikes"], [])
+
+    def test_telemetry_is_one_shot_in_power_off(self):
+        with self.get("/api/telemetry") as response:
+            body = response.read().decode("utf-8")
+        self.assertIn("event: dashboard", body)
+        self.assertIn("event: close", body)
+        self.assertIn("POWER_OFF", body)
+
+    def test_telemetry_pushes_state_change_then_closes(self):
+        self.assertEqual(self.post_state("POWER_ON")[0], 200)
+        response = self.get("/api/telemetry")
+        buffer = b""
+        while b"\n\n" not in buffer:
+            chunk = response.read(1)
+            if not chunk:
+                self.fail("stream ended before the first dashboard event")
+            buffer += chunk
+        self.assertIn(b"event: dashboard", buffer)
+        self.assertEqual(self.post_state("POWER_OFF")[0], 200)
+        rest = response.read().decode("utf-8")
+        response.close()
+        self.assertIn("event: dashboard", rest)
+        self.assertIn("event: close", rest)
+        self.assertIn("POWER_OFF", rest)
+
+    def test_cross_origin_dashboard_control_is_refused(self):
+        request = urllib.request.Request(
+            "http://127.0.0.1:{0}/api/state".format(self.port),
+            data=json.dumps({"target": "POWER_ON"}).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "Origin": "https://example.invalid"},
+            method="POST")
+        try:
+            with self._opener.open(request, timeout=5) as response:
+                self.fail("cross-origin control must be refused")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 403)
+            self.assertIn("loopback", exc.read().decode("utf-8"))
+        self.assertIs(state.load(self.conn), state.Power.POWER_OFF)
+
+    def test_dashboard_refuses_invalid_target_and_illegal_edge(self):
+        status, body = self.post_state("BOGUS")
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "bad_request")
+        status, body = self.post_state("AUTOTRADER_RUNNING")
+        self.assertEqual(status, 409)
+        self.assertEqual(body["error"], "transition_refused")
+
+
+if __name__ == "__main__":
+    unittest.main()

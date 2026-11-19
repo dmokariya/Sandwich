@@ -176,6 +176,14 @@ button {
   border-bottom-color: var(--cyan);
 }
 
+.tab {
+  display: none;
+}
+
+.tab.active {
+  display: block;
+}
+
 .main {
   padding: 16px 18px 28px;
   max-width: 1600px;
@@ -456,6 +464,14 @@ tbody tr:hover {
   font-variant-numeric: tabular-nums;
 }
 
+.chain .quote.bid .px {
+  color: var(--emerald);
+}
+
+.chain .quote.ask .px {
+  color: var(--crimson);
+}
+
 .chain .quote .vol {
   position: relative;
   z-index: 1;
@@ -541,6 +557,7 @@ tbody tr:hover {
 .gauge-needle {
   stroke: var(--text-bright);
   stroke-width: 2;
+  transform-box: view-box;
   transform-origin: 100px 100px;
   transition: transform 700ms var(--ease-depth);
 }

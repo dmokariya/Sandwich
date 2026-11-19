@@ -1,19 +1,21 @@
 {
   "note": "Pinned SHA-256 hashes for frozen governance documents. Update only with an owner amendment and `make pin`.",
-  "version": "4.4.0",
+  "version": "4.5.0",
   "protected": {
     "docs/SANDWICH_CONSTITUTION.md": "a2a9567cd663f0592c1adfba2b1b178fb8471c52299dc9b45df88563e3945daf",
-    "docs/PROJECT_OVERVIEW.md": "33a381490683103d202aa5188954f79fa1cee8ea8760c851cc6a6c5a6a92e8fd",
+    "docs/PROJECT_OVERVIEW.md": "a6ce20935d1ca1ff4e040414b888dba3150dd8d8686c9211282742e86837f7e9",
     "docs/LEARNING_ENGINE.md": "da079764e4b9649b19a699d0dc8d0f233530036605e17703dde1bb8ff7f4431f",
     "docs/RISK_MANAGEMENT.md": "cf405af6f7505f4d95b3f930e21d61a9b790f5a57dd3b48d811896557cd4888f",
     "docs/MARKET_REGIMES.md": "495be56e9a3c705583f66cbaf07a90c4f72702bd8d0830ef3a0559b79fc1dd7b",
-    "docs/ARCHITECTURE.md": "e95cabb2e2a9baa5f4abfd02ac64a9e85102868b40e08c9ba441cb978664fd47",
+    "docs/ARCHITECTURE.md": "49cda958eeafd00509fffb736132324730a71f6c42792107e2f265fcbe782515",
     "docs/DECISIONS.md": "9a7a2aa6a324363a93b5c33b9d35d8369024d0ef908691ec6f211f1747b77260",
     "docs/OPEN_QUESTIONS.md": "818579fce011e4065ad6dd6f61a06dcd64a618c175baa74e9d6c6ccab6433f54",
     "docs/DATABASE_SCHEMA.md": "8ebfb24dd7f94be24ffb2e63b39777f2bfb07d7af333e5ea29460630083922eb",
-    "docs/AGENTS.md": "64c0b4725c2d916bce33b6c552a40eeef5fe4992f4c2ab8164d824b6b76fdcf7",
+    "docs/AGENTS.md": "f433303b2f9876b27f7861d93b024d0d908c109dec49d99eabb4c62d4bb5bf19",
     "app/static/favicon.svg": "dd39477830f739e817751585e89432e7acb499514a5ef4b27cd21c9717d39755",
     "app/static/logo.svg": "503b76ab1f487f2c6b954516a86c74ffc169521121541c4f265d2ace2e75e8fd",
-    "app/static/style.css": "76929f8d687d69dd76654d475a27e1b992f16eef3e6d77b8d388859a1eda01f5"
+    "app/static/style.css": "db89ff1f0452a03f5921b6a0a5dae2d843afa10144d68f257d605f9f06d2c45e",
+    "app/static/app.js": "00b2adbebf6ac54d07586ec01268400a2f066dd3ea0f25b611ac0f79e897622f",
+    "app/templates/index.html": "df74629ac41c461b41c1eeb1bf22b24f8dc0c9e9766d028811dbcebd532f9583"
   }
 }

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sandwich — Local Terminal</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Sandwich home">
+      <img src="/logo.svg" alt="Sandwich">
+    </a>
+    <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+    <span class="regime-badge" id="regime-badge" data-regime="">INSUFFICIENT_DATA</span>
+    <span class="pill" id="state-pill">CONNECTING</span>
+    <span class="pill">127.0.0.1:6262</span>
+    <span class="pill" id="integrity-pill">INTEGRITY —</span>
+    <span class="pill" id="clock-pill">UTC —</span>
+    <button class="btn" id="refresh-button" type="button">Refresh</button>
+  </header>
+
+  <nav class="nav" aria-label="Dashboard sections">
+    <button class="active" data-tab="overview">Overview</button>
+    <button data-tab="chain">Option Chain</button>
+    <button data-tab="matrix">120 Matrix</button>
+    <button data-tab="positions">Positions</button>
+    <button data-tab="risk">Risk</button>
+    <button data-tab="logs">System</button>
+  </nav>
+
+  <main class="main">
+    <section class="tab active" id="tab-overview">
+      <h2 class="section-title">PowerGate</h2>
+      <div class="power-row" role="group" aria-label="Power state">
+        <button class="power-btn" data-target="POWER_OFF" data-state="POWER_OFF">POWER_OFF</button>
+        <button class="power-btn" data-target="POWER_ON" data-state="POWER_ON">POWER_ON</button>
+        <button class="power-btn" data-target="AUTOTRADER_RUNNING" data-state="AUTOTRADER_RUNNING">AUTOTRADER_RUNNING</button>
+        <button class="power-btn" data-target="TAKE_BREAK" data-state="TAKE_BREAK">TAKE_BREAK</button>
+      </div>
+      <div class="alert hidden" id="action-message" role="status"></div>
+
+      <h2 class="section-title">Runtime</h2>
+      <div class="grid">
+        <div class="card"><div class="metric-label">Power state</div><div class="metric-value" id="metric-state">—</div></div>
+        <div class="card"><div class="metric-label">Background workers</div><div class="metric-value" id="metric-workers">—</div></div>
+        <div class="card"><div class="metric-label">Journal / durability</div><div class="metric-value sm" id="metric-durability">—</div></div>
+        <div class="card"><div class="metric-label">Ledger buckets</div><div class="metric-value" id="metric-buckets">—</div></div>
+      </div>
+
+      <h2 class="section-title">Market Dials</h2>
+      <div class="grid two">
+        <div class="card">
+          <div class="card-header"><span class="card-title">ADX / Regime</span><span class="pill" id="regime-label">INSUFFICIENT_DATA</span></div>
+          <svg class="gauge" viewBox="0 0 200 130" aria-label="ADX gauge">
+            <path class="gauge-track" d="M 20 110 A 80 80 0 0 1 180 110"/>
+            <path class="gauge-value" id="adx-arc" d="M 20 110 A 80 80 0 0 1 180 110"/>
+            <line class="gauge-needle" id="adx-needle" x1="100" y1="100" x2="100" y2="34"/>
+            <text x="100" y="124" text-anchor="middle" fill="#e6edf3" font-size="17" font-family="monospace" id="adx-value">—</text>
+          </svg>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title">BBW Percentile</span><span class="pill" id="bbw-label">—</span></div>
+          <svg class="gauge" viewBox="0 0 200 130" aria-label="BBW percentile gauge">
+            <path class="gauge-track" d="M 20 110 A 80 80 0 0 1 180 110"/>
+            <path class="gauge-value" id="bbw-arc" d="M 20 110 A 80 80 0 0 1 180 110"/>
+            <line class="gauge-needle" id="bbw-needle" x1="100" y1="100" x2="100" y2="34"/>
+            <text x="100" y="124" text-anchor="middle" fill="#e6edf3" font-size="17" font-family="monospace" id="bbw-value">—</text>
+          </svg>
+        </div>
+      </div>
+
+      <h2 class="section-title">Ledger Snapshot</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Value</th></tr></thead>
+          <tbody id="facts-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-chain">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Live Option Chain</span><span class="pill" id="chain-status">NO LIVE FEED</span></div>
+        <div class="alert" id="chain-empty">No genuine Delta tick is available in this session. The chain will populate only from live public feed events.</div>
+        <div class="table-wrap">
+          <table class="chain" id="chain-table">
+            <thead><tr><th>CALL BID</th><th>CALL ASK</th><th>STRIKE</th><th>PUT BID</th><th>PUT ASK</th></tr></thead>
+            <tbody id="chain-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-matrix">
+      <div class="card">
+        <div class="card-header"><span class="card-title">20 Strategies × 6 Regimes</span><span class="pill" id="matrix-count">120 buckets</span></div>
+        <div class="bucket-grid" id="bucket-grid"></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-positions">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Open Positions</span><span class="pill" id="position-count">0</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Reference</th><th>Strategy</th><th>Leg</th><th>Underlying</th><th>Status</th><th>Qty</th><th>Entry</th></tr></thead>
+            <tbody id="positions-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-risk">
+      <div class="grid">
+        <div class="card"><div class="metric-label">Integrity</div><div class="metric-value sm" id="risk-integrity">—</div></div>
+        <div class="card"><div class="metric-label">Audit events</div><div class="metric-value" id="risk-audit">—</div></div>
+        <div class="card"><div class="metric-label">Ledger entries</div><div class="metric-value" id="risk-ledger">—</div></div>
+      </div>
+      <div class="alert">Layer 4 Sentinel is the sole execution veto. Missing Greeks, IV or variant direction causes a fail-closed skip.</div>
+    </section>
+
+    <section class="tab" id="tab-logs">
+      <div class="card">
+        <div class="card-header"><span class="card-title">System</span><span class="pill" id="backup-path">—</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Key</th><th>Value</th></tr></thead>
+            <tbody id="system-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Sandwich / Paper simulation only</span>
+    <span id="telemetry-state">SSE idle</span>
+    <span>No external CDN · no synthetic ticks</span>
+  </footer>
+</div>
+
+<div class="modal" id="break-modal" role="dialog" aria-modal="true" aria-labelledby="break-title">
+  <div class="modal-card">
+    <div class="card-header">
+      <span class="card-title" id="break-title">TAKE_BREAK — position dispositions required</span>
+      <span class="pill">MANDATORY</span>
+    </div>
+    <div class="alert">Every open position needs an explicit disposition before break mode can proceed. Persistence awaits decision E11, so this modal is advisory.</div>
+    <div id="disposition-list"></div>
+    <div class="modal-actions">
+      <button class="btn" id="break-cancel">Return to POWER_ON</button>
+      <button class="btn amber" id="break-apply" disabled>Apply dispositions</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

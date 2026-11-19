@@ -33,6 +33,8 @@ PROTECTED = (
     "app/static/favicon.svg",
     "app/static/logo.svg",
     "app/static/style.css",
+    "app/static/app.js",
+    "app/templates/index.html",
 )
 
 
@@ -47,7 +49,7 @@ def main() -> int:
     manifest = {
         "note": ("Pinned SHA-256 hashes for frozen governance documents. "
                  "Update only with an owner amendment and `make pin`."),
-        "version": "4.4.0",
+        "version": "4.5.0",
         "protected": protected,
     }
     MANIFEST.write_text(

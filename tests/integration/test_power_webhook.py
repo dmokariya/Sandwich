@@ -14,7 +14,7 @@ from app import db, state, web
 from app.config import Settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-INDEX = (ROOT / "app" / "static" / "index.html").read_bytes()
+INDEX = (ROOT / "app" / "templates" / "index.html").read_bytes()
 
 
 def power_payload(target, source="POWERSTATION",
