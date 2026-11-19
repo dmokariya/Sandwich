@@ -756,6 +756,7 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 | Depth-aware paper matcher | IMPLEMENTED (Phase 4.2) |
 | Session horology | IMPLEMENTED (Phase 4.3) |
 | Candidate dispatch pipeline | IMPLEMENTED (Phase 4.4) |
+| Live orchestration | IMPLEMENTED (Phase 5.1) |
 | Fee/tax/funding engine | PENDING |
 | Multi-leg paper execution | PENDING |
 | 002 crypto ledger migration (120 buckets, score/candle/risk tables) | IMPLEMENTED |

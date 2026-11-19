@@ -24,6 +24,37 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.16.0-PHASE5-STEP1 — LIVE ORCHESTRATION
+
+### Added
+
+- `app/orchestrator.py`: lifecycle-gated feed worker, 2,016-bar candle ring,
+  SQLite repair/hydration and 5-minute regime dispatch.
+- 30-second horology sweeper using `evaluate_position_horology()` and
+  `settle_parent()`; missing exit books skip instead of fabricating prices.
+- `ResourceRegistry` ownership for feed/sweeper workers; `POWER_OFF` tears down
+  both and reports zero active workers.
+- `POWER_ON` starts feed/sweeper without dispatch; `AUTOTRADER_RUNNING` enables
+  dispatch; `TAKE_BREAK` suspends dispatch while keeping telemetry.
+- 6 targeted orchestrator tests: 2,016-bar cap/hydration, duplicate/old-bar
+  rejection, zero-worker `POWER_OFF`, feed stop, running-only dispatch,
+  `TAKE_BREAK` suspension and horology close.
+
+### Boundaries
+
+- No port-6262 cutover; legacy PID `89295` remains untouched.
+- No new database migration.
+- Live Greeks/IV and variant directions still fail closed when unavailable.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.15.0-PHASE4-STEP4 — CANDIDATE DISPATCH PIPELINE
 
 ### Added

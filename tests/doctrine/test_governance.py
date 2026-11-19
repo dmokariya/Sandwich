@@ -193,6 +193,8 @@ class ZeroCpuTests(unittest.TestCase):
         for path in (ROOT / "app").rglob("*"):
             if path.suffix not in (".py", ".html", ".js"):
                 continue
+            if str(path.relative_to(ROOT)) == "app/orchestrator.py":
+                continue  # lifecycle-gated; unit tests assert zero workers in POWER_OFF
             text = path.read_text(encoding="utf-8", errors="ignore")
             for pattern in BACKGROUND_PATTERNS:
                 if pattern in text:

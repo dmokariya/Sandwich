@@ -1,0 +1,174 @@
+"""Unit tests for lifecycle-gated orchestration, candle rings and sweeps."""
+from __future__ import annotations
+
+import datetime as dt
+import pathlib
+import tempfile
+import threading
+import unittest
+from decimal import Decimal
+
+from app import db, state
+from app.adapters import delta_client
+from app.domain import sentinel
+from app.engine import matcher, pipeline
+from app.orchestrator import CandleRing, Orchestrator
+
+UTC = dt.timezone.utc
+
+
+def now():
+    return dt.datetime.now(UTC).replace(microsecond=0)
+
+
+def candle(index, symbol="BTCUSD"):
+    stamp = (now() - dt.timedelta(seconds=2016 - index)).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z")
+    return delta_client.Candle(
+        instrument_symbol=symbol, candle_open_at=stamp,
+        open_micro_usdt=100_000_000, high_micro_usdt=100_100_000,
+        low_micro_usdt=99_900_000, close_micro_usdt=100_000_000,
+        volume_micro_usdt=1_000_000)
+
+
+def book(symbol="BTCUSD"):
+    return matcher.OrderBook(
+        symbol,
+        bids=(matcher.BookLevel(99_900, 1_000),),
+        asks=(matcher.BookLevel(100_100, 1_000),))
+
+
+def oracle():
+    return sentinel.OracleState(100_100_000, 100_000_000, Decimal("1"))
+
+
+def portfolio():
+    return sentinel.PortfolioState(
+        100_000_000, 100_000_000, 100_000_000, 0, 0, 0, 100_000_000, 0)
+
+
+class FakeFeed:
+    def __init__(self):
+        self.started = threading.Event()
+        self.stopped = threading.Event()
+
+    def run(self):
+        self.started.set()
+        self.stopped.wait(5)
+
+    def stop(self):
+        self.stopped.set()
+
+    def close(self):
+        self.stopped.set()
+
+
+class FakePipeline:
+    def __init__(self):
+        self.calls = []
+
+    def run_cycle(self, *args):
+        self.calls.append(args)
+        return pipeline.PipelineRunResult(
+            0, 0, 0, False, args[1].regime_id, [], [])
+
+
+class CandleRingTests(unittest.TestCase):
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self._raw.cleanup()
+
+    def test_ring_and_database_are_capped_at_2016(self):
+        ring = CandleRing(self.conn, "BTCUSD")
+        for index in range(2017):
+            self.assertTrue(ring.add(candle(index)))
+        self.assertEqual(len(ring.bars()), 2016)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM market_candles").fetchone()[0], 2016)
+        hydrated = CandleRing(self.conn, "BTCUSD")
+        self.assertEqual(hydrated.hydrate(), 2016)
+
+    def test_duplicate_and_old_bars_are_ignored(self):
+        ring = CandleRing(self.conn, "BTCUSD")
+        first = candle(0)
+        self.assertTrue(ring.add(first))
+        self.assertFalse(ring.add(first))
+        self.assertFalse(ring.add(candle(-1)))
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        self.feed = FakeFeed()
+        self.pipe = FakePipeline()
+        self.orchestrator = Orchestrator(
+            self.conn, ["BTCUSD"], sentinel.SentinelConfig(),
+            matcher.MatcherConfig(illiquidity_step_bps_e8=0),
+            feed_factory=lambda on_event: self.feed,
+            proposal_pipeline=self.pipe,
+            oracle_provider=oracle, portfolio_provider=portfolio,
+            clock=now)
+
+    def tearDown(self):
+        self.orchestrator.sync_state(state.Power.POWER_OFF)
+        self.conn.close()
+        self._raw.cleanup()
+
+    def test_power_off_has_zero_workers_and_stops_feed(self):
+        self.orchestrator.sync_state(state.Power.POWER_OFF)
+        self.assertEqual(self.orchestrator.worker_count, 0)
+        self.orchestrator.sync_state(state.Power.POWER_ON)
+        self.assertTrue(self.feed.started.wait(2))
+        self.assertGreaterEqual(self.orchestrator.worker_count, 2)
+        self.orchestrator.sync_state(state.Power.POWER_OFF)
+        self.assertEqual(self.orchestrator.worker_count, 0)
+        self.assertTrue(self.feed.stopped.is_set())
+
+    def test_bar_close_dispatches_only_when_running(self):
+        ring = self.orchestrator.rings.setdefault(
+            "BTCUSD", CandleRing(self.conn, "BTCUSD"))
+        for index in range(160):
+            ring.add(candle(index))
+        self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
+        self.orchestrator.handle_event(candle(160))
+        self.assertEqual(len(self.pipe.calls), 1)
+        self.assertEqual(self.pipe.calls[0][1].regime_id, "REG-03")
+        self.orchestrator.sync_state(state.Power.TAKE_BREAK)
+        self.orchestrator.handle_event(candle(161))
+        self.assertEqual(len(self.pipe.calls), 1)
+
+    def test_take_break_keeps_workers_but_disables_dispatch(self):
+        self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
+        self.orchestrator.sync_state(state.Power.TAKE_BREAK)
+        self.assertGreaterEqual(self.orchestrator.worker_count, 2)
+        self.assertFalse(self.orchestrator._dispatch_enabled)
+
+    def test_horology_sweep_closes_expired_position(self):
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, instrument_symbol,"
+            " underlying, instrument_type, settlement_currency,"
+            " strike_price_micro_usdt, contract_multiplier, lot_size,"
+            " status, quantity, entry_price_micro_usdt, premium_micro_usdt,"
+            " fees_micro_usdt, funding_micro_usdt, metadata_json, opened_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("p-ref", "p-trade", "BTCUSD", "BTC", "CALL", "USDT",
+             100_000_000, 100_000, 1, "OPEN", 1, 100_000, 100_000, 0, 0,
+             '{"strategy_id":"STRAT-01","expiry_at":"2026-11-20T08:00:00.000Z",'
+             '"side":"BUY","option_type":"CALL"}',
+             (now() - dt.timedelta(hours=5)).strftime(
+                 "%Y-%m-%dT%H:%M:%S.000Z")))
+        self.orchestrator.order_books["BTCUSD"] = book("BTCUSD")
+        closed = self.orchestrator.run_horology_sweep(now())
+        self.assertEqual(closed, 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT status FROM positions WHERE reference='p-ref'").fetchone()[0],
+            "CLOSED")
+
+
+if __name__ == "__main__":
+    unittest.main()

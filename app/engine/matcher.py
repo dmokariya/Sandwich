@@ -128,6 +128,7 @@ class OrderLeg:
     book: OrderBook
     ltp_micro_usdt: int
     underlying_mark_micro_usdt: int
+    expiry_at: str = ""
 
     def validate(self) -> None:
         if not self.instrument_symbol:
@@ -290,8 +291,10 @@ def _fills(request: ParentOrder, config: MatcherConfig) -> Tuple[Fill, ...]:
     return tuple(fills)
 
 
-def _metadata(leg: OrderLeg, fill: Fill) -> str:
+def _metadata(leg: OrderLeg, fill: Fill, strategy_id: str) -> str:
     return json.dumps({
+        "strategy_id": strategy_id,
+        "expiry_at": leg.expiry_at,
         "side": leg.side,
         "option_type": leg.option_type,
         "contract_multiplier_e8": leg.contract_multiplier_e8,
@@ -348,7 +351,7 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
                  leg.strike_price_micro_usdt, leg.contract_multiplier_e8,
                  leg.lot_size, btc_satoshi, "OPEN", leg.quantity,
                  fill.fill_price_micro_usdt, fill.premium_micro_usdt,
-                 fill.exchange_fee_micro_usdt, 0, _metadata(leg, fill)))
+                 fill.exchange_fee_micro_usdt, 0, _metadata(leg, fill, request.strategy_id)))
         conn.execute("COMMIT")
     except MatcherError:
         if conn.in_transaction:

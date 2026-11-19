@@ -42,6 +42,10 @@ These rules apply to every agent working in this repository.
   ceiling, Tier 1/2/3 dispatch, Sentinel interception and matcher handoff) and
   its structural resolver. Ticker Greeks/IV and variant directions must be
   supplied; missing inputs are skipped, not invented.
+- The authorized Phase 5.1 module is `app/orchestrator.py`: lifecycle-gated feed,
+  candle ring, regime dispatch and horology sweep. Workers must be registered in
+  `ResourceRegistry` and torn down in `POWER_OFF`. Do not cut over port 6262
+  until Step 5.4.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;

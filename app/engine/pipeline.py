@@ -114,7 +114,7 @@ class ForwardProposalResolver:
                  directions: Optional[Mapping[str, str]] = None,
                  planned_stop_micro_usdt: Optional[int] = None) -> None:
         self.conn = conn
-        self.tickers = dict(tickers or {})
+        self.tickers = tickers if tickers is not None else {}
         self.directions = dict(directions or {})
         self.planned_stop_micro_usdt = planned_stop_micro_usdt
         self.current_time_utc: Optional[dt.datetime] = None
@@ -261,7 +261,8 @@ class ForwardProposalResolver:
                     quantity=1, contract_multiplier_e8=multiplier_e8,
                     strike_price_micro_usdt=strike, lot_size=lot_size,
                     book=book, ltp_micro_usdt=ticker.mark_price_micro_usdt,
-                    underlying_mark_micro_usdt=ticker.index_price_micro_usdt)
+                    underlying_mark_micro_usdt=ticker.index_price_micro_usdt,
+                    expiry_at=expiry)
                 legs.append(order_leg)
                 leg_meta.append((order_leg, dt.datetime.fromisoformat(
                     expiry.replace("Z", "+00:00"))))
