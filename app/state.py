@@ -74,8 +74,9 @@ def load(conn: sqlite3.Connection) -> Power:
     return Power(row[0])
 
 
-def transition(conn: sqlite3.Connection, target: Power) -> Power:
-    """Validate, persist and audit one transition."""
+def transition(conn: sqlite3.Connection, target: Power,
+               audit_context: str = "") -> Power:
+    """Validate, persist and audit one transition atomically."""
     current = load(conn)
     active = db.active_positions(conn)
     new = next_state(current, target, active)
@@ -88,8 +89,10 @@ def transition(conn: sqlite3.Connection, target: Power) -> Power:
         conn.execute(
             "UPDATE system_state SET app_power_state = ?, updated_at = ?"
             " WHERE id = 1", (new.value, now_iso()))
-        _audit(conn, "R01", "power_gate", "{0}->{1}".format(
-            current.value, new.value))
+        details = "{0}->{1}".format(current.value, new.value)
+        if audit_context:
+            details = "{0} {1}".format(details, audit_context)
+        _audit(conn, "R01", "power_gate", details)
         conn.execute("COMMIT")
     except sqlite3.IntegrityError as exc:
         # The schema trigger is the final authority.

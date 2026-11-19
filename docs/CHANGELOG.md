@@ -24,6 +24,35 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.7.0-PHASE2-STEP3 — POWERSTATION STATE WEBHOOK
+
+### Added
+
+- Loopback-only `POST /api/power/state` implementing ADR-008.
+- Strict payload validation: `target_state` (`POWER_ON`/`POWER_OFF`), `source`
+  (`POWERSTATION`) and UTC `timestamp_utc`.
+- Active-position guard returns the required `409 Conflict` body when `POWER_OFF`
+  is requested with any `status <> 'CLOSED'` row.
+- Atomic transition and audit context: `source=POWERSTATION` and the normalized
+  timestamp are written with the state change inside `BEGIN IMMEDIATE`.
+- `ResourceRegistry` teardown for registered sockets, pollers or workers on
+  `POWER_OFF`; server shutdown also tears resources down.
+- Non-loopback requests are rejected with `403`; malformed payloads, unknown
+  targets and non-UTC timestamps return `400`.
+- 13 new unit/integration tests covering valid transitions, idempotency,
+  rejection paths, active-position blocks, audit context and resource teardown.
+
+### Boundaries
+
+- No new database migration.
+- No strategy, execution or ingestion worker code.
+- The live port-6262 smoke suite remains skipped while the existing instance owns
+  the port.
+
+---
+
+---
+
 ## 2026-11-19 — 0.6.0-PHASE2-STEP2 — READ-ONLY DELTA ADAPTER
 
 ### Added

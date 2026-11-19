@@ -22,6 +22,8 @@ These rules apply to every agent working in this repository.
 - The authorized Phase 2 Step 2 module is the public, read-only adapter at
   `app/adapters/delta_client.py`. It must not sign requests, use API keys, or
   touch private routes.
+- The authorized Phase 2 Step 3 surface is `POST /api/power/state`, loopback-only,
+  `source=POWERSTATION`, validated through the same State Sentinel.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;
@@ -47,6 +49,8 @@ These rules apply to every agent working in this repository.
 - Transitions are audited in `constitutional_audit_log`.
 - PowerStation control uses only `POST /api/power/state`; it must call the same
   State Sentinel path and never bypass the power guard.
+- On `POWER_OFF`, registered resources are torn down before the response; the
+  registry must not leave a socket, poller or worker alive.
 
 ## 4. GOVERNANCE
 

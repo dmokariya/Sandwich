@@ -205,6 +205,7 @@ self-daemonize and never starts a second server.
 | 20 BTC/ETH strategy contracts and 6 regimes | Specified; implementation pending |
 | Delta read-only REST/WS adapter | Implemented in Phase 2 Step 2 |
 | Live ingestion worker | Pending |
+| PowerStation state webhook | Implemented in Phase 2 Step 3 |
 | Layer 4 Sentinel | Specified; implementation pending |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |

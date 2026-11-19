@@ -59,6 +59,7 @@ def serve(ctx: web.Context) -> None:
         print("\nshutting down")
     finally:
         server.server_close()
+        ctx.resources.teardown()
         state.mark_shutdown(ctx.conn, clean=True)
         ctx.conn.close()
 

@@ -217,7 +217,7 @@ The 50-trade daily target is a hunting ceiling subordinate to every gate.
 
 ## ADR-008 — POWERSTATION INBOUND STATE WEBHOOK
 
-**Status:** Accepted for Phase 2  
+**Status:** Accepted — implemented in Phase 2 Step 3  
 **Date:** 2026-11-19  
 **Supersedes:** none
 
