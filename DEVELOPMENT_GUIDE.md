@@ -8,7 +8,8 @@
 
 ## 1. PREREQUISITES
 
-- Python 3.9 or newer (stdlib only; no third-party packages).
+- Phase 1 scaffold: Python 3.9 or newer, stdlib only.
+- Phase 2 target: Python 3.11+ with asyncio and a single SQLite writer (ADR-001).
 - SQLite 3.35+ (bundled with Python 3.9+).
 - macOS, Linux or Windows WSL2.
 

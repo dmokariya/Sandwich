@@ -155,3 +155,16 @@ BEGIN SELECT RAISE(ABORT, 'ledger_entries is append-only'); END;
 make schema   # regenerate db/migrations/001_schema.sql from this document
 make verify   # fail if the migration is stale
 ```
+
+---
+
+## 6. TARGET PHASE 2 LEDGER CONTRACT (LOGICAL)
+
+`ARCHITECTURE.md` §6 defines the target core ledger: `trades`, `positions`,
+`bucket_scores` and `audit_log`, plus the supporting `orders`, `score_events`,
+`risk_events`, `ledger_entries`, `instruments`, `market_regime_history`,
+`system_state`, `system_logs` and `backups` tables.
+
+That contract is logical only. The Phase 1 physical schema above remains the sole
+DDL source until a reviewed replacement migration is produced. No second DDL
+document, hand-written migration or parallel ledger may be introduced.

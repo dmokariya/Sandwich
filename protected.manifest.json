@@ -1,13 +1,13 @@
 {
   "note": "Pinned SHA-256 hashes for frozen governance documents. Update only with an owner amendment and `make pin`.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "protected": {
-    "docs/SANDWICH_CONSTITUTION.md": "9877c20932d3ca364a71c4c98136aeb88783a051aa1e32b20034614b8a17c412",
-    "docs/PROJECT_OVERVIEW.md": "a4e2f4f7969805d0a4bfdc90fa09cc70e7e5932467b9339eadf44ad640c1eb91",
-    "docs/ARCHITECTURE.md": "a3ffcb4ed65ee5104a8a30eabe7672bd766313c6bf44ff3c1c69933443e77ea0",
-    "docs/DECISIONS.md": "f209b9aa5586981095b11633a563b0d4e60220ac90965296d8a84edb1a44353b",
-    "docs/OPEN_QUESTIONS.md": "32d379257b6b771f5d17feee856a9c0a7267b5808b800a650e483a473cb38dbe",
-    "docs/DATABASE_SCHEMA.md": "164904feae4d63f249d6501951babe95e4fa3823b74812b1897471204876a81d",
+    "docs/SANDWICH_CONSTITUTION.md": "ed54375a8b14bccf9270e77a5015051cc7cb56448b6af994c72660e827995c76",
+    "docs/PROJECT_OVERVIEW.md": "ee6d4132874efd6dd9346d9e8a807ec7074bbbcd53260f8c851b3eaab072d035",
+    "docs/ARCHITECTURE.md": "569b97355aab3997b035882a5926ac7750ebca9fcf1cfbaa59eabebe21b02610",
+    "docs/DECISIONS.md": "93e8c5f96b21f2f37cf718f02d9ede91302f83754b1a5ce89dda009b50385a84",
+    "docs/OPEN_QUESTIONS.md": "26904f28d6e4bcf0ff2e42d33cef6cb96130c877c476093f7badd10c158739e9",
+    "docs/DATABASE_SCHEMA.md": "be71a898e91c4a4ad71599d1f8fab9e05452d74e9de442f191326223fdc2fb75",
     "docs/AGENTS.md": "ff49fbb0b8b59fc40d0f2978f0a0683a23c7f37b45a690a7f70a46499c481a0c"
   }
 }

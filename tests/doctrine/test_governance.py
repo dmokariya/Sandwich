@@ -129,6 +129,9 @@ class IdentityTests(unittest.TestCase):
             "app/friction.py",
             "app/execution.py",
             "app/marketdata.py",
+            "app/regimes.py",
+            "app/risk_sentinel.py",
+            "app/learning_engine.py",
         ]
         present = [name for name in forbidden if (ROOT / name).exists()]
         self.assertEqual(present, [])

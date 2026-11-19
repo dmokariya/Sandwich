@@ -4,6 +4,47 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.1.1-INIT — RESOLVED ARCHITECTURAL BASELINE
+
+### Added
+
+- Resolved venue, session and universe: NSE NIFTY 50 / BANKNIFTY / FINNIFTY,
+  European cash-settled index options, read-only Kite data.
+- Exact six-regime G0–G7 waterfall with the 160-bar warm-up and seven-day cap.
+- Exact contract register for all twenty defined-risk strategies, with corrected
+  regime eligibility, universal sizing and `L_max` bounds.
+- Layer 4 Sentinel thresholds, the 50-trade hunting ceiling and the intraday
+  14:45 / 15:15 / 15:30 lifecycle.
+- Versioned Indian cost/friction engine with integer-paise rounding and
+  once-only slippage.
+- Logical ledger schema contract: `trades`, `positions`, `bucket_scores`,
+  `audit_log`, plus supporting order/risk/score tables and atomic multi-leg
+  commit boundaries. `DATABASE_SCHEMA.md` now records this as the Phase 2 target
+  while the existing physical schema remains the sole DDL source.
+- ADR-001 runtime/concurrency, ADR-002 telemetry, ADR-003 instrument-master
+  synchronization, ADR-004 statutory cost engine; foundational decisions
+  renumbered ADR-005–007 and residual discretion in ADR-008.
+
+### Corrected
+
+- Contradictory strategy “applicable/ineligible” regimes replaced by one
+  eligibility set per strategy.
+- Broken-wing fly normalized to the 1W / 2W structure consistent with its
+  `L_max`.
+- `STRAT-16` target corrected to 45% of maximum profit.
+- Per-strategy lot hints replaced by the universal
+  `floor(min(2% equity, ₹75,000) / L_max)` cap.
+- The baseline port was normalized to `127.0.0.1:6262`.
+
+### Governance
+
+- `T-DOC-09` now forbids premature domain **implementation modules** while
+  allowing the approved domain vocabulary in specifications.
+- No runtime/application code was changed in this phase.
+- Residual items are recorded in `OPEN_QUESTIONS.md`; none were defaulted.
+
+---
+
 ## 2026-11-19 — 0.1.0-INIT — PHASE 1 INITIAL PAPERWORK
 
 ### Added

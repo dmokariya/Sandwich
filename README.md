@@ -1,14 +1,13 @@
 # SANDWICH
 
-Sandwich is a clean, independent local application scaffold. It keeps the
-proven, domain-agnostic infrastructure from an earlier harness: the SQLite
-persistence contract, the PowerGate state machine, the governance gates and the
-checksummed backup pipeline.
+Sandwich is a deterministic local paper-execution engine for Indian index
+options. The governance baseline fixes the venue, session, twenty strategy
+contracts, six-regime waterfall, cost model, risk sentinel and integer-paise
+ledger. The runtime still contains no domain implementation: the specifications
+are frozen in documentation, while execution, ingestion and scoring remain
+Phase 2 work.
 
-The domain layer is intentionally empty. No pricing formulas, execution maths or
-asset-specific rules live here yet.
-
-- **Runtime:** stdlib Python 3.9+, local only
+- **Runtime:** scaffold on Python 3.9+; Phase 2 target Python 3.11+ (ADR-001)
 - **Address:** `http://localhost:6262` (`127.0.0.1:6262`, fixed)
 - **Database:** SQLite, WAL mode, `synchronous = FULL`
 - **Backups:** `~/Dashboard/TradingBackups/Sandwich/`

@@ -7,7 +7,7 @@ Checks:
   T-DOC-03  paper isolation: no order-capability or overfitting tokens in code
   T-DOC-07  migration is generated from the canonical schema document
   T-DOC-08  identity scrub (no source-project or legacy-port residue)
-  T-DOC-09  domain purge (no strategy, broker or statutory-cost modules)
+  T-DOC-09  domain implementation purge (no premature domain modules)
   T-DOC-10  zero background work in POWER_OFF
   T-DOC-11  port 6262 is pinned across config and environment template
   T-OPS-09  .env is untracked and its values never appear in tracked files
@@ -39,16 +39,6 @@ LEGACY_IDENTITY = [
     "dra" + "gon",
 ]
 LEGACY_PORT = "50" + "02"
-DOMAIN_TOKENS = [
-    "zero" + "dha",
-    "ki" + "te connect",
-    "ki" + "teconnect",
-    "nif" + "ty",
-    "bank" + "nif" + "ty",
-    "option" + " chain",
-    "strategy" + "_catalogue",
-    "st" + "t charge",
-]
 FORBIDDEN_MODULES = (
     "app/strategies",
     "app/kite.py",
@@ -56,6 +46,9 @@ FORBIDDEN_MODULES = (
     "app/friction.py",
     "app/execution.py",
     "app/marketdata.py",
+    "app/regimes.py",
+    "app/risk_sentinel.py",
+    "app/learning_engine.py",
 )
 BACKGROUND_PATTERNS = (
     "threading.Thread(",
@@ -188,21 +181,13 @@ def check_identity():
 
 
 def check_domain_purge():
+    """Docs may name the approved domain; implementation modules may not exist."""
     present = [name for name in FORBIDDEN_MODULES if (ROOT / name).exists()]
-    hits = []
-    for path in iter_text_files():
-        if path.suffix not in (".py", ".md", ".sql"):
-            continue
-        relative = str(path.relative_to(ROOT))
-        text = path.read_text(encoding="utf-8", errors="ignore").lower()
-        for token in DOMAIN_TOKENS:
-            if token in text:
-                hits.append("{0}:{1}".format(relative, token))
-    if present or hits:
-        fail("T-DOC-09", "domain residue: {0}".format(
-            ", ".join(present + hits[:5])))
+    if present:
+        fail("T-DOC-09", "premature domain implementation: {0}".format(
+            ", ".join(present)))
     else:
-        pass_("T-DOC-09", "no strategy, broker or statutory-cost code")
+        pass_("T-DOC-09", "no premature domain implementation modules")
 
 
 def check_zero_cpu():
