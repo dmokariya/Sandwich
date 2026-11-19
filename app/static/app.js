@@ -616,6 +616,61 @@
     }));
   }
 
+  function renderFinance(payload) {
+    var reference = (payload && payload.reference) || {};
+    text("fx-source", (reference.source || "—").replace("_", " "));
+    var reserve = (payload && payload.tax_reserve) || [];
+    var conversions = (payload && payload.fx_conversions) || [];
+    fillTable("fx-body", [
+      ["Pair", reference.pair || "USDT/INR"],
+      ["Rate", reference.rate_text || "—"],
+      ["Source", reference.source || "—"],
+      ["Updated", formatWhen(reference.updated_at)],
+      ["TDS reserve", reserve.length + " entries"],
+      ["FX conversions", conversions.length + " entries"]
+    ]);
+
+    var points = (payload && payload.equity) || [];
+    var svg = byId("equity-spark");
+    if (!svg) { return; }
+    while (svg.firstChild) { svg.removeChild(svg.firstChild); }
+    if (!points.length) {
+      text("equity-latest", "—");
+      text("equity-meta", "No daily snapshots yet.");
+      return;
+    }
+    var values = points.map(function (row) { return Number(row.equity_micro_usdt); });
+    var latest = values[values.length - 1];
+    text("equity-latest", formatMicro(latest) + " USDT");
+    var newest = points[points.length - 1];
+    text("equity-meta", points.length + " daily snapshot(s) · " +
+      points[0].snapshot_date + " → " + newest.snapshot_date +
+      " · cash " + formatMicro(newest.cash_micro_usdt) +
+      " · unrealized " + formatMicro(newest.unrealized_pnl_micro_usdt));
+
+    var min = Math.min.apply(null, values);
+    var max = Math.max.apply(null, values);
+    var span = max - min;
+    var coords = [];
+    values.forEach(function (value, index) {
+      var x = values.length === 1 ? 160 : (index / (values.length - 1)) * 320;
+      var y = span === 0 ? 40 : 70 - ((value - min) / span) * 55;
+      coords.push(x.toFixed(2) + "," + y.toFixed(2));
+    });
+    var line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    line.setAttribute("points", coords.join(" "));
+    line.setAttribute("class", "spark-line");
+    svg.appendChild(line);
+    if (values.length === 1) {
+      var dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      dot.setAttribute("cx", "160");
+      dot.setAttribute("cy", coords[0].split(",")[1]);
+      dot.setAttribute("r", "2.5");
+      dot.setAttribute("class", "spark-dot");
+      svg.appendChild(dot);
+    }
+  }
+
   function applyDashboard(payload) {
     lastDashboard = payload;
     renderSnapshot(payload.snapshot || {});
@@ -625,6 +680,7 @@
     renderTrades(payload.trades || []);
     renderRisk(payload.risk || {});
     renderLedger(payload.ledger || {});
+    renderFinance(payload.finance || {});
     renderTelemetry(payload.telemetry);
     if (payload.telemetry) {
       drainEvents(payload.telemetry.events);

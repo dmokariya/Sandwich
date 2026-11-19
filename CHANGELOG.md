@@ -26,6 +26,15 @@ All notable changes are recorded here. Dates are UTC.
   countdown and cost column. Matrix counters render as `Wn/10 · Ln/10`, with
   promotions/demotions in the tooltip.
 
+### Added — capital surface
+
+- `GET /api/finance`: statutory `USDT_INR_REFERENCE_RATE_PAISE` with its source
+  (`system_config` or the frozen 8850 fallback), up to 90 daily
+  `account_equity_snapshots`, recent `tax_reserve_entries` and `fx_conversions`.
+- Overview gains a Capital section: an SVG equity curve (cash + unrealized,
+  latest value, range) and the statutory reference card. Both render only what
+  the tables hold; an empty table shows "No daily snapshots yet".
+
 ### Compliance
 
 - Article X: no new pollers. The exit countdown is a single `setTimeout` chain

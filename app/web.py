@@ -24,7 +24,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from app import db, state
 from app.config import Settings
 from app.domain import sentinel, strategies
-from app.engine import horology, pipeline, scorecard
+from app.engine import bootstrap, horology, pipeline, scorecard
 
 MAX_BODY_BYTES = 4096
 POWERSTATION_TARGETS = frozenset({"POWER_ON", "POWER_OFF"})
@@ -492,7 +492,6 @@ class Context:
     def ledger(self) -> Dict[str, object]:
         with self.lock:
             return self._ledger_unlocked()
-
     def _ledger_unlocked(self) -> Dict[str, object]:
         entries = [
             {"entry_type": row[0], "currency": row[1],
@@ -512,6 +511,65 @@ class Context:
                 " mark_price_micro_usdt, index_price_micro_usdt"
                 " FROM funding_rates ORDER BY funding_at DESC LIMIT 20")]
         return {"entries": entries, "funding": funding}
+
+    def finance(self) -> Dict[str, object]:
+        """Statutory reference rate, equity curve, TDS reserve and FX history."""
+        with self.lock:
+            return self._finance_unlocked()
+
+    def _finance_unlocked(self) -> Dict[str, object]:
+        row = self.conn.execute(
+            "SELECT config_value, updated_at FROM system_config"
+            " WHERE config_key = ?",
+            ("USDT_INR_REFERENCE_RATE_PAISE",)).fetchone()
+        configured = None
+        if row is not None:
+            try:
+                configured = int(str(row[0]).strip())
+            except (TypeError, ValueError):
+                configured = None
+        rate = bootstrap.usdt_inr_reference_rate_paise(self.conn)
+        reference = {
+            "pair": "USDT/INR",
+            "rate_paise": rate,
+            "rate_text": "INR {0:.2f}".format(rate / 100.0),
+            "source": ("system_config" if configured and configured > 0
+                       else "frozen_fallback"),
+            "fallback_paise": bootstrap.DEFAULT_USDT_INR_PAISE,
+            "updated_at": None if row is None else row[1],
+        }
+        equity = [
+            {"snapshot_date": row[0], "cash_micro_usdt": row[1],
+             "unrealized_pnl_micro_usdt": row[2], "equity_micro_usdt": row[3]}
+            for row in self.conn.execute(
+                "SELECT snapshot_date, cash_micro_usdt,"
+                " unrealized_pnl_micro_usdt, equity_micro_usdt"
+                " FROM account_equity_snapshots"
+                " ORDER BY snapshot_date ASC LIMIT 90")]
+        tax_reserve = [
+            {"trade_id": row[0], "currency": row[1],
+             "amount_micro_usdt": row[2], "amount_paise": row[3],
+             "rate_e8": row[4], "basis": row[5], "created_at": row[6]}
+            for row in self.conn.execute(
+                "SELECT trade_id, currency, amount_micro_usdt, amount_paise,"
+                " rate_e8, basis, created_at FROM tax_reserve_entries"
+                " ORDER BY id DESC LIMIT 50")]
+        conversions = [
+            {"conversion_id": row[0], "from_currency": row[1],
+             "to_currency": row[2], "rate_e8": row[3],
+             "amount_from_micro_usdt": row[4], "amount_to_paise": row[5],
+             "reference": row[6], "converted_at": row[7]}
+            for row in self.conn.execute(
+                "SELECT conversion_id, from_currency, to_currency, rate_e8,"
+                " amount_from_micro_usdt, amount_to_paise, reference,"
+                " converted_at FROM fx_conversions"
+                " ORDER BY converted_at DESC LIMIT 20")]
+        return {
+            "reference": reference,
+            "equity": equity,
+            "tax_reserve": tax_reserve,
+            "fx_conversions": conversions,
+        }
 
     def chain(self) -> Dict[str, object]:
         with self.lock:
@@ -539,6 +597,7 @@ class Context:
                 "trades": self._trades_unlocked()["trades"],
                 "risk": self._risk_unlocked(),
                 "ledger": self._ledger_unlocked(),
+                "finance": self._finance_unlocked(),
             }
 
     def publish(self, payload: Dict[str, object]) -> None:
@@ -685,6 +744,9 @@ def _handler_for(ctx: Context, index_html: bytes):
                 return
             if path == "/api/ledger":
                 self._json(HTTPStatus.OK, ctx.ledger())
+                return
+            if path == "/api/finance":
+                self._json(HTTPStatus.OK, ctx.finance())
                 return
             if path in ("/", "/index.html"):
                 self.send_response(HTTPStatus.OK)

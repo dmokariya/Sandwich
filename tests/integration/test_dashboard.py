@@ -199,6 +199,31 @@ class DashboardTests(unittest.TestCase):
             " VALUES (?,?,?,?,?)",
             ("BTCUSD", "2026-11-20T08:00:00.000Z", 8595,
              62_000_000_000, 62_010_000_000))
+        self.conn.execute(
+            "INSERT OR REPLACE INTO system_config (config_key, config_value)"
+            " VALUES ('USDT_INR_REFERENCE_RATE_PAISE', '8875')")
+        self.conn.execute(
+            "INSERT INTO account_equity_snapshots (account_id, snapshot_date,"
+            " cash_micro_usdt, unrealized_pnl_micro_usdt, equity_micro_usdt)"
+            " VALUES (?,?,?,?,?)",
+            ("PAPER_TRADING_MAIN", "2026-11-18", 10_000_000_000, 0,
+             10_000_000_000))
+        self.conn.execute(
+            "INSERT INTO account_equity_snapshots (account_id, snapshot_date,"
+            " cash_micro_usdt, unrealized_pnl_micro_usdt, equity_micro_usdt)"
+            " VALUES (?,?,?,?,?)",
+            ("PAPER_TRADING_MAIN", "2026-11-19", 10_000_000_000,
+             2_000_000, 10_002_000_000))
+        self.conn.execute(
+            "INSERT INTO tax_reserve_entries (trade_id, currency,"
+            " amount_micro_usdt, rate_e8, basis)"
+            " VALUES (?,?,?,?,?)",
+            ("t-1", "USDT", 20_000, 1_000_000, "gross_positive_settlement"))
+        self.conn.execute(
+            "INSERT INTO fx_conversions (conversion_id, from_currency,"
+            " to_currency, rate_e8, amount_from_micro_usdt, amount_to_paise,"
+            " reference) VALUES (?,?,?,?,?,?,?)",
+            ("fx-1", "USDT", "INR", 887_500_000, 1_000_000, 8875, "statutory"))
 
         position = self.ctx.positions()["positions"][0]
         self.assertEqual(position["strategy_id"], "STRAT-01")
@@ -223,10 +248,28 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(ledger["entries"][0]["description"], "seed")
         self.assertEqual(ledger["funding"][0]["funding_rate_e8"], 8595)
 
-        for path in ("/api/trades", "/api/risk", "/api/ledger"):
+        finance = self.ctx.finance()
+        self.assertEqual(finance["reference"]["rate_paise"], 8875)
+        self.assertEqual(finance["reference"]["rate_text"], "INR 88.75")
+        self.assertEqual(finance["reference"]["source"], "system_config")
+        self.assertEqual(len(finance["equity"]), 2)
+        self.assertEqual(finance["equity"][1]["equity_micro_usdt"],
+                         10_002_000_000)
+        self.assertEqual(len(finance["tax_reserve"]), 1)
+        self.assertEqual(len(finance["fx_conversions"]), 1)
+
+        for path in ("/api/trades", "/api/risk", "/api/ledger", "/api/finance"):
             with self.get(path) as response:
                 self.assertEqual(response.status, 200)
                 self.assertIn("json", response.headers["Content-Type"])
+
+    def test_reference_rate_falls_back_when_config_missing(self):
+        self.conn.execute(
+            "DELETE FROM system_config WHERE config_key = ?",
+            ("USDT_INR_REFERENCE_RATE_PAISE",))
+        finance = self.ctx.finance()
+        self.assertEqual(finance["reference"]["source"], "frozen_fallback")
+        self.assertEqual(finance["reference"]["rate_paise"], 8850)
 
     def test_dashboard_payload_has_snapshot_buckets_positions_and_chain(self):
         self.ctx.attach_market(FakeMarket())
