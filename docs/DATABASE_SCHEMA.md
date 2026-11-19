@@ -1,7 +1,7 @@
 # SANDWICH — DATABASE SCHEMA
 
 **Document ID:** `DOC-SW-DB-001`  
-**Version:** `3.0.0-LOCKED`  
+**Version:** `3.1.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.3.0-INIT`
 

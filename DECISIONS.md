@@ -1,12 +1,12 @@
 # SANDWICH — DECISIONS
 
 **Document ID:** `DOC-SW-DEC-001`  
-**Version:** `4.1.0-LOCKED`  
+**Version:** `5.0.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.3.0-INIT`
 
 Architectural Decision Records are append-only. This freeze replaces the prior
-crypto-baseline ADR register with seven binding decisions.
+crypto-baseline ADR register with nine binding decisions.
 
 | ADR | Title | Status |
 |---|---|---|
@@ -17,7 +17,8 @@ crypto-baseline ADR register with seven binding decisions.
 | ADR-005 | Pure +10 / −5 experience scoring | Accepted |
 | ADR-006 | Crypto fees, funding and integer settlement | Accepted |
 | ADR-007 | Risk sentinel, holding horizons and fail-closed freeze | Accepted |
-| ADR-008 | PowerStation inbound state webhook | Accepted for Phase 2 |
+| ADR-008 | PowerStation inbound state webhook | Accepted — implemented |
+| ADR-009 | R-multiple hurdle and tiered candidate priority | Accepted / locked |
 
 ---
 
@@ -117,7 +118,7 @@ crypto-baseline ADR register with seven binding decisions.
 
 ## ADR-005 — PURE +10 / −5 EXPERIENCE SCORING
 
-**Status:** Accepted  
+**Status:** Accepted — clarified by ADR-009 (10-step mechanics unchanged)  
 **Supersedes:** all prior scoring notes
 
 ### Decision
@@ -232,8 +233,9 @@ Sandwich without bypassing the State Sentinel or the terminal-position guard.
 2. Payload:
 
    ```json
-   {"target": "POWER_OFF | POWER_ON | AUTOTRADER_RUNNING | TAKE_BREAK",
-    "reason": "operator note"}
+   {"target_state": "POWER_ON | POWER_OFF",
+    "source": "POWERSTATION",
+    "timestamp_utc": "2026-11-19T12:15:00Z"}
    ```
 
 3. The endpoint calls the same State Sentinel transition path as the dashboard;
@@ -241,13 +243,73 @@ Sandwich without bypassing the State Sentinel or the terminal-position guard.
 4. `POWER_OFF` is refused with `409` while any position has
    `status <> 'CLOSED'`; `trg_power_off_guard` remains the database backstop.
 5. Request body is capped, JSON-object-only and loopback-only.
-6. Every accepted/refused transition writes `constitutional_audit_log`.
+6. Every accepted transition writes `constitutional_audit_log` with the source
+   and normalized timestamp.
 7. No credential, token or remote caller is accepted.
-8. The existing dashboard endpoint may remain, but PowerStation uses the
-   canonical `/api/power/state` contract.
+8. The existing dashboard endpoint remains; PowerStation uses the canonical
+   `/api/power/state` contract.
 
 ### Consequences
 
 - PowerStation can drive lifecycle without a new privileged path.
 - The webhook cannot weaken the power guard.
-- Implementation is Phase 2; this ADR freezes the contract only.
+- The contract is implemented in Phase 2 Step 3; resource teardown runs on
+  `POWER_OFF`.
+
+
+---
+
+## ADR-009 — R-MULTIPLE HURDLE AND TIERED CANDIDATE PRIORITY
+
+**Status:** Accepted / locked  
+**Date:** 2026-11-19  
+**Supersedes:** the proposed 5-step modulo and hard `score >= 0` gate
+
+### Context
+
+Crypto option payoffs are asymmetric: high-win-rate credit structures can be
+wiped out by a single tail loss, and fee-dragged micro-profits are not evidence
+of edge. A naive `Net P&L > 0` counter conflates these cases.
+
+A proposed 5-step modulo with fractional scores and a hard `score >= 0`
+execution gate was rejected. It would have violated Article VI's integer
+`0…9` counters and created an unrecoverable absorbing state for negative
+buckets.
+
+### Decision
+
+1. **R-multiple outcome hurdle** — classify every closed parent trade after all
+   fees, GST, slippage-in-fill, funding and the 1% TDS reserve:
+
+   ```text
+   WIN      if R_i >= +0.35
+   SCRATCH  if -0.10 <= R_i < +0.35
+   LOSS     if R_i < -0.10
+   ```
+
+2. **Strict Article VI score** — keep pure integer scoring:
+   - 10th qualifying win: `+10`, `wins_counter = 0`;
+   - 10th qualifying loss: `−5`, `losses_counter = 0`;
+   - counters `0…9`; no half-points, floats or schema change.
+
+3. **Tiered priority, not a hard gate**:
+   - Tier 1: `experience_score > 0`, `n >= 5`, `LCB_0.95 > 0`;
+   - Tier 3: `experience_score < 0` or (`n >= 5` and `LCB_0.95 <= 0`);
+   - Tier 2: all remaining discovery/neutral buckets.
+
+   Classification precedence is Tier 1 → Tier 3 → Tier 2. Dispatch precedence is
+   Tier 1 → Tier 2 → Tier 3. Tier 3 may execute when higher tiers have no matching
+   setup, subject to every Layer 4 gate.
+
+4. **Zero-retirement guarantee** — a negative bucket remains eligible for Tier 3
+   recovery. A hard `score >= 0` veto is prohibited.
+
+5. **Layer separation** — score and LCB rank candidates; Layer 4 remains the only
+   execution veto; Layer 3 never changes size or culls a strategy.
+
+### Consequences
+
+- Friction noise and asymmetric tail wipes no longer promote a bucket.
+- The 10-win / 10-loss constitutional trajectory is preserved exactly.
+- No schema or code mutation is required by this ADR.
+- Negative buckets can recover through forward Tier 3 trades.

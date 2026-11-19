@@ -1,7 +1,7 @@
 # SANDWICH — PROJECT OVERVIEW
 
 **Document ID:** `DOC-SW-OVERVIEW-001`  
-**Version:** `3.1.0-LOCKED`  
+**Version:** `3.2.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.2.0-INIT`
 
@@ -95,8 +95,12 @@ The experience score is deliberately decoupled from money:
 - every `(strategy, regime)` pair is an isolated bucket;
 - ten wins produce `+10` score points and reset the win counter;
 - ten losses produce `-5` score points and reset the loss counter;
-- exact-zero scratches touch neither counter nor score;
-- a negative score never retires a strategy.
+- outcome classification uses the R-multiple hurdle: WIN at `R_i >= +0.35`,
+  SCRATCH in `[-0.10, +0.35)`, LOSS below `-0.10`;
+- scratches touch neither counter nor score;
+- a negative score never retires a strategy; Tier 3 recovery remains eligible
+  when higher-priority setups are absent;
+- candidate dispatch is Tier 1 → Tier 2 → Tier 3, never a hard score veto.
 
 The score measures operational repeatability, not profitability. It is not a
 return forecast and it never grants risk permission.

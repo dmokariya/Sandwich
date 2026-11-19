@@ -24,6 +24,34 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.8.0-MATH-AMENDMENT — R-MULTIPLE HURDLE & PRIORITY
+
+### Amended
+
+- `LEARNING_ENGINE.md` now classifies outcomes by R-multiple:
+  WIN at `R_i >= +0.35`, SCRATCH in `[-0.10, +0.35)`, LOSS below `-0.10`.
+- Article VI score mechanics remain strictly `0…9` counters and integer
+  `+10/−5` after 10 qualifying wins/losses. The proposed 5-step half-point
+  variant was rejected as a constitutional and schema conflict.
+- Candidate selection is now a Tier 1 → Tier 2 → Tier 3 priority queue, not a
+  hard `score >= 0` gate. Tier 3 recovery preserves zero retirement.
+- `RISK_MANAGEMENT.md` records the same queue; Layer 4 remains the only
+  execution veto.
+- `DECISIONS.md` adds ADR-009 and corrects ADR-008 to the implemented webhook
+  payload.
+- `DATABASE_SCHEMA.md` records that `experience_score` remains an integer and
+  `score_events.score_delta` stays `+10/−5/0`.
+
+### Boundaries
+
+- No schema migration or application-code mutation.
+- No backtesting or retrospective fitting.
+- No hard score veto; negative buckets remain eligible for recovery.
+
+---
+
+---
+
 ## 2026-11-19 — 0.7.0-PHASE2-STEP3 — POWERSTATION STATE WEBHOOK
 
 ### Added

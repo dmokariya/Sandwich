@@ -1,7 +1,7 @@
 # SANDWICH — RISK MANAGEMENT
 
 **Document ID:** `DOC-SW-RISK-001`  
-**Version:** `1.1.0-LOCKED`  
+**Version:** `1.2.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layer 4, out-of-band risk authorization.
 
@@ -122,6 +122,49 @@ Breach if |NetVega_U| > 5,000,000 micro-USDT per 1.0 vol point
 No gate is advisory. No gate can be disabled by configuration.
 
 ---
+
+## 2A. LAYER 1/2 CANDIDATE PRIORITY (NO HARD SCORE GATE)
+
+The R-multiple, experience score and LCB are selection inputs, not execution
+vetoes. The only execution veto is Layer 4.
+
+### 2A.1 Outcome hurdle
+
+A closed trade is classified after all fees, GST, slippage-in-fill, funding and
+the 1% TDS reserve:
+
+```text
+WIN      if R_i >= +0.35
+SCRATCH  if -0.10 <= R_i < +0.35
+LOSS     if R_i < -0.10
+```
+
+Only WIN/LOSS move the integer Article VI counters. The scratch band protects the
+score from fee decay and spread noise.
+
+### 2A.2 Priority queue
+
+| Tier | Condition | Dispatch |
+|---|---|---|
+| Tier 1 | `experience_score > 0` AND `n >= 5` AND `LCB_0.95 > 0` | First |
+| Tier 3 | `experience_score < 0` OR (`n >= 5` AND `LCB_0.95 <= 0`) | Last |
+| Tier 2 | Remaining (`experience_score == 0`, or `n < 5` with `experience_score >= 0`) | Second |
+
+Classification precedence is Tier 1 → Tier 3 → Tier 2. Dispatch precedence is
+Tier 1 → Tier 2 → Tier 3. If higher tiers have no matching setup, Tier 3
+candidates may execute, subject to all seven Layer 4 gates.
+
+A negative bucket is never culled. Tier 3 is its recovery path; a hard
+`score >= 0` gate is prohibited because it creates an unrecoverable absorbing
+state.
+
+### 2A.3 Layer separation
+
+- Layer 1/2 rank candidates; they cannot approve execution.
+- Layer 3 LCB is observational and only ranks Tier 1 when `n >= 5`; `n < 5` is
+  Tier 2 discovery.
+- Layer 4 can veto any tier. Ranking never overrides risk.
+- The 10-win `+10` / 10-loss `−5` integer score is unchanged.
 
 ## 3. FAIL-CLOSED PROTOCOL
 

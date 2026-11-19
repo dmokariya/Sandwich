@@ -1,7 +1,7 @@
 # SANDWICH — ARCHITECTURE
 
 **Document ID:** `DOC-SW-ARCH-001`  
-**Version:** `3.1.0-LOCKED`  
+**Version:** `3.2.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.2.0-INIT`
 
@@ -327,6 +327,12 @@ visible. `trade_id` is unique and idempotent. Position transitions are guarded.
 
 Layer 4 never reads Layer 1 for permission. Layers 1–3 never mutate risk limits.
 A risk verdict is recorded before dependent execution.
+
+Candidate dispatch follows ADR-009: Tier 1 (`experience_score > 0`, `n >= 5`, `LCB > 0`),
+Tier 2 discovery/neutral, Tier 3 recovery/weak expectancy. Score and LCB rank
+candidates; they are never hard execution vetoes. Tier 3 remains eligible when
+higher tiers have no matching setup, subject to every Layer 4 gate. Negative
+scores never retire a strategy.
 
 ---
 

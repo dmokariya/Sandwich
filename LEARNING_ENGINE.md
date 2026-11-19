@@ -1,7 +1,7 @@
 # SANDWICH — LEARNING ENGINE
 
 **Document ID:** `DOC-SW-MATH-001`  
-**Version:** `1.1.0-LOCKED`  
+**Version:** `1.2.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layers 1, 2 and 3. Layer 4 is in `RISK_MANAGEMENT.md`.
 
@@ -37,9 +37,11 @@ outcome. Layer 1 mutates one bucket.
 - Money is stored only as integer atomic units.
 - In-memory arithmetic uses fixed-point decimal; each component is rounded
   `ROUND_HALF_UP` to the settlement unit before summing.
-- `R_i` and other dimensionless diagnostics may be floating point; they never
-  feed a monetary column.
-- Exact scratch is `net_pnl_atomic == 0`, never a floating-point epsilon.
+- `R_i` is a dimensionless decimal computed deterministically from integer
+  atomic P&L; it never feeds a monetary column and is never compared as a binary
+  float.
+- Scratch classification is the R band `-0.10 <= R_i < +0.35`; exact zero is a
+  subset.
 - Owner E1 baseline: **micro-USDT is the primary contract ledger unit**. INR
   values use `_paise`; a currency conversion is recorded explicitly in an
   optional `fx_conversions` ledger and never applied implicitly.
@@ -76,6 +78,38 @@ closed**. Open legs, partial fills and intra-trade marks have no effect.
 The trade's entry regime is irrevocable. A later regime change is observational
 metadata and never reassigns the bucket.
 
+#### 3.3.1 R-multiple outcome classification
+
+A closed parent trade is classified from its post-cost R-multiple, not from raw
+net P&L:
+
+```text
+R_i = net_pnl_atomic / R_plan_atomic
+```
+
+```text
+WIN      if R_i >= +0.35
+SCRATCH  if -0.10 <= R_i < +0.35
+LOSS     if R_i < -0.10
+```
+
+- The numerator includes all exchange fees, GST, slippage-in-fill, funding and
+  the 1% TDS reserve.
+- The thresholds are compared as exact decimal values, never binary floats.
+- A trade between −0.10R and +0.35R is economically neutral: neither counter
+  moves and no score changes.
+- A missing or non-positive `R_plan` rejects the trade before classification.
+
+#### 3.3.2 Integer score law
+
+The score is a pure signed integer. No half-points, no floats and no schema
+change are permitted.
+
+- 10th qualifying win: `experience_score += 10`, `wins_counter = 0`.
+- 10th qualifying loss: `experience_score -= 5`, `losses_counter = 0`.
+- The opposite counter is untouched.
+- The 10-event trajectory is exactly the Article VI law.
+
 ### 3.4 Atomic win update
 
 ```sql
@@ -109,11 +143,14 @@ WHERE strategy_id = :strategy_id
 ### 3.6 Scratch update
 
 ```text
-net_pnl_atomic == 0
+-0.10 <= R_i < +0.35
 → no counter change
 → no score change
 → write one score_event with outcome SCRATCH
 ```
+
+Exact zero is a subset of this neutral band. A fee-decayed micro-profit or
+micro-loss does not trigger a promotion or demotion.
 
 ### 3.7 Idempotency and atomicity
 
@@ -127,6 +164,45 @@ net_pnl_atomic == 0
 
 A score of −500 is legal. No strategy is culled, expired, disabled or removed.
 The 20 × 6 matrix is permanent.
+
+Score and LCB are **ranking inputs, never hard execution vetoes**. A negative
+bucket remains eligible for Tier 3 dispatch so it can earn its way back. A hard
+`score >= 0` gate is prohibited because it would create an unrecoverable
+absorbing state and violate Article VI.
+
+### 3.9 Tiered candidate priority
+
+Every eligible candidate is ranked after its R-multiple, score and sample count
+are known:
+
+| Tier | Condition | Dispatch |
+|---|---|---|
+| **Tier 1 — Proven edge** | `experience_score > 0` AND `n >= 5` AND `LCB_0.95 > 0` | First call on available concurrency |
+| **Tier 3 — Recovery / weak expectancy** | `experience_score < 0` OR (`n >= 5` AND `LCB_0.95 <= 0`) | Only after higher tiers have no matching setup |
+| **Tier 2 — Discovery / neutral** | Everything remaining (`experience_score == 0`, or `n < 5` with `experience_score >= 0`) | Fills remaining capacity after Tier 1 |
+
+Classification precedence is Tier 1 → Tier 3 → Tier 2. This resolves the
+boundary where `score == 0` and `LCB <= 0` by classifying it as Tier 3.
+
+Dispatch precedence is Tier 1 → Tier 2 → Tier 3:
+
+1. Fill available risk/concurrency capacity with Tier 1 candidates first.
+2. If no Tier 1 setup matches the tape, admit Tier 2.
+3. If neither Tier 1 nor Tier 2 matches, permit Tier 3, still subject to every
+   Layer 4 gate.
+4. A negative bucket is never removed and can recover through Tier 3 wins.
+5. Ranking never overrides Layer 4.
+
+### 3.10 Selection interlock
+
+- **Experience score** is an integer ranking signal, not a hard gate.
+- **LCB** is computed for `n >= 2`; it is used for Tier 1/Tier 3 ranking when
+  `n >= 5`. For `n < 5` the bucket is Tier 2 discovery and Layer 3 remains
+  observational.
+- **Layer 4** remains the only execution veto.
+- A Tier 1 candidate can still be vetoed by risk; a Tier 3 candidate can still
+  execute if risk approves and higher tiers are empty. This is the zero-retirement
+  recovery guarantee.
 
 ---
 
@@ -209,15 +285,16 @@ slippage_atomic = max(
 A fill cannot be improved by adding slippage to both the price and the friction
 sum.
 
-### 4.6 Exact scratch
+### 4.6 R-multiple classification
 
 ```text
-net_pnl_atomic > 0  → WIN
-net_pnl_atomic < 0  → LOSS
-net_pnl_atomic == 0 → SCRATCH
+R_i >= +0.35              → WIN
+-0.10 <= R_i < +0.35      → SCRATCH
+R_i < -0.10               → LOSS
 ```
 
-No epsilon band is permitted.
+The thresholds are exact decimal constants. The neutral scratch band is
+intentional; no binary-float epsilon is used.
 
 ---
 
@@ -257,6 +334,9 @@ LCB_0.95 = mean − t_0.95,n−1 × s / sqrt(n)
 - `n < 2` → `NULL` / `INSUFFICIENT_SAMPLE`.
 - `2 ≤ n ≤ 30` → Student's one-sided 95% t value at `df = n − 1`.
 - `n > 30` → `1.645`.
+
+Layer 3 is observational. LCB is a Tier 1 ranking condition when `n >= 5`; it is
+never a hard execution veto and never changes position size.
 
 ### 5.4 Student's t lookup (one-sided 95%)
 
@@ -335,7 +415,8 @@ Primary key: `(strategy_id, regime_id)`.
 | `r_multiple_x10000` | INTEGER | `R_i × 10,000` |
 | `created_at` | TEXT | ISO-8601 UTC |
 
-`UPDATE` and `DELETE` are prohibited.
+`UPDATE` and `DELETE` are prohibited. `outcome` is classified by the R-multiple
+thresholds in §3.3.1; `score_delta` remains the integer `+10`, `−5` or `0`.
 
 ### 6.3 `trades`
 

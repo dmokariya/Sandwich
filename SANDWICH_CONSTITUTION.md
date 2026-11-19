@@ -1,7 +1,7 @@
 # SANDWICH — CONSTITUTION
 
 **Document ID:** `DOC-SW-CONST-001`  
-**Version:** `1.0.1-LOCKED`  
+**Version:** `1.0.2-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.3.0-INIT — MATHEMATICAL & ARCHITECTURAL FREEZE`
 
@@ -237,7 +237,7 @@ a busy port is a hard exit.
 | `RISK_MANAGEMENT.md` | Layer 4 gates, max holding horizons, fees |
 | `MARKET_REGIMES.md` | Six regimes and G0–G7 waterfall |
 | `DATABASE_SCHEMA.md` | Canonical DDL and frozen ledger contracts |
-| `DECISIONS.md` | ADR-001 to ADR-008 |
+| `DECISIONS.md` | ADR-001 to ADR-009 |
 
 When a subsidiary document conflicts with this Constitution, this Constitution
 wins and the subsidiary document must be amended.
