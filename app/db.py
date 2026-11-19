@@ -21,6 +21,7 @@ MIGRATION_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 MIGRATION_003 = ROOT / "db" / "migrations" / "003_underlying_check.sql"
 MIGRATION_004 = ROOT / "db" / "migrations" / "004_engine_expansion.sql"
 MIGRATION_005 = ROOT / "db" / "migrations" / "005_multi_asset_check.sql"
+MIGRATION_006 = ROOT / "db" / "migrations" / "006_quote_currency.sql"
 SEED = ROOT / "db" / "seeds" / "001_reference_data.sql"
 
 # Amendment 1.3.0: tables that must accept the Annex A underlying register.
@@ -69,6 +70,8 @@ EXPANSION_TABLES = {
     "bucket_events",
     "instrument_capabilities",
     "universe_assets",
+    "instrument_rejections",
+    "discovery_runs",
     "wallet_balances",
     "wallet_ledger",
     "strategy_instrument_stats",
@@ -101,6 +104,10 @@ REQUIRED_TRIGGERS = {
     "trg_funding_payments_no_delete",
     "trg_bucket_events_no_update",
     "trg_bucket_events_no_delete",
+    "trg_instrument_rejections_no_update",
+    "trg_instrument_rejections_no_delete",
+    "trg_discovery_runs_no_update",
+    "trg_discovery_runs_no_delete",
     "trg_wallet_ledger_no_update",
     "trg_wallet_ledger_no_delete",
     "trg_combination_no_update",
@@ -150,6 +157,13 @@ def initialise(db_path: pathlib.Path) -> sqlite3.Connection:
                 if conn.in_transaction:
                     conn.rollback()
                 raise
+        if quote_currency_widening_needed(conn):
+            try:
+                conn.executescript(MIGRATION_006.read_text(encoding="utf-8"))
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
         conn.executescript(SEED.read_text(encoding="utf-8"))
         from app.domain import universe as _universe
         for _asset in sorted(_universe.SEED_ASSETS):
@@ -191,6 +205,18 @@ def universe_widening_needed(conn: sqlite3.Connection) -> bool:
         if row is None or not row[0]:
             return False
         if any(token not in row[0] for token in tokens):
+            return True
+    return False
+
+
+def quote_currency_widening_needed(conn: sqlite3.Connection) -> bool:
+    for table in ("instruments", "instrument_capabilities"):
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+            (table,)).fetchone()
+        if row is None or not row[0]:
+            continue
+        if "USDC" not in row[0] or "FDUSD" not in row[0]:
             return True
     return False
 

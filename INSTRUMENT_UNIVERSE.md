@@ -142,3 +142,25 @@ accounting, not a real INR deposit or exchange balance.
 `exchange_health` persists status, last success, last error, consecutive
 failures and product count. Non-`TRADING` products are inactive. A stale venue
 is excluded from the dispatch quorum after two bar intervals.
+
+---
+
+## AMENDMENT 3.0.1 — PERSISTENCE, DYNAMIC SELECTION AND QUOTES
+
+- Discovery now persists products **per row** inside savepoints. A single
+  invalid product is rolled back alone and recorded in
+  `instrument_rejections`; valid products remain committed.
+- Verified persistence: Delta 1,038/1,038; Binance Spot 785/813; Binance
+  Futures 537/561 (52 tick-size-invalid products rejected; USDC/FDUSD quote
+  products now admitted). Total persisted: `2,360`.
+- `discovery_runs` records discovered/persisted/rejected per exchange.
+- Dated futures (`BTCUSDT_261225`, `ETHUSDT_261225`, `BTCUSDT_270326`,
+  `ETHUSDT_270326`) are parsed and persisted as `FUTURE`.
+- USDC and FDUSD are supported quote currencies; settlement remains USDT for
+  paper stablecoin products. Cross-base pairs such as ETHBTC remain
+  **NOT SUPPORTED** and are recorded as `CROSS_QUOTE_NOT_AUTHORISED`.
+- Binance options remain **NOT INTEGRATED** (no eapi adapter/normalizer).
+- The fixed watchlist is replaced by a dynamic selection: up to 80 symbols
+  ranked by turnover, open interest, spread and data quality, with quotas per
+  exchange/class and mandatory retention of open positions. Discovery refreshes
+  every 300 seconds; new rings are hydrated without restart.

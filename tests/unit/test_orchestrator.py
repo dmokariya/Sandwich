@@ -479,14 +479,14 @@ class MultiUnderlyingTests(unittest.TestCase):
         self.conn.close()
         self._raw.cleanup()
 
-    def test_each_closed_bar_triggers_one_universe_cycle(self):
+    def test_each_closed_bar_triggers_one_cycle_per_instrument(self):
         for symbol in ("BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD"):
             self.orchestrator.handle_event(candle(161, symbol))
         # A duplicate replay of the same bar cannot trigger another cycle.
         self.orchestrator.handle_event(candle(161, "BTCUSD"))
-        self.assertEqual(len(self.pipe.calls), 1)
-        self.assertIsNone(self.pipe.calls[0][8])  # global ranking, no filter
-        assessments = self.pipe.calls[0][6]
+        self.assertEqual(len(self.pipe.calls), 4)
+        self.assertTrue(all(call[8] is None for call in self.pipe.calls))
+        assessments = self.pipe.calls[-1][6]
         self.assertEqual(set(assessments), {
             "DELTA_INDIA:BTC", "DELTA_INDIA:ETH",
             "DELTA_INDIA:SOL", "DELTA_INDIA:XRP"})

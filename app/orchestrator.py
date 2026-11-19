@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import sqlite3
 import threading
+import time
 from collections import deque
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -202,7 +203,9 @@ class Orchestrator:
                  client: Optional[delta_client.DeltaPublicClient] = None,
                  clients: Optional[Mapping[str, Any]] = None,
                  primary_symbol: str = "BTCUSD",
-                 clock: Optional[Callable[[], dt.datetime]] = None) -> None:
+                 clock: Optional[Callable[[], dt.datetime]] = None,
+                 universe_limit: int = 80,
+                 discovery_refresh_seconds: int = 300) -> None:
         self.conn = conn
         self.symbols = tuple(symbols)
         if primary_symbol not in self.symbols:
@@ -237,6 +240,12 @@ class Orchestrator:
         self._last_regime: Dict[str, Optional[str]] = {}
         self._last_diagnostics: Dict[str, regimes.RegimeDiagnostic] = {}
         self._last_cycle_bar: Optional[str] = None
+        self._dispatched_bars: Dict[str, str] = {}
+        self._universe_limit = max(4, int(universe_limit))
+        self._discovery_refresh_seconds = max(60, int(discovery_refresh_seconds))
+        self._last_discovery_at: Optional[dt.datetime] = None
+        self._exchange_down_until: Dict[str, float] = {}
+        self._universe_symbols: List[str] = []
         if self._pipeline is None:
             self._pipeline = pipeline.ForwardExecutionPipeline(
                 conn, sentinel_config, matcher_config,
@@ -400,6 +409,15 @@ class Orchestrator:
                  bootstrap.SETTLEMENT_CURRENCY)).fetchone()
             balance = (int(row[0]) if row is not None and row[0] is not None
                        else None)
+            try:
+                wallet_rows = self.conn.execute(
+                    "SELECT COUNT(*) FROM wallet_balances").fetchone()
+                if wallet_rows is not None and int(wallet_rows[0]) > 0:
+                    balance = wallet.cash_usdt_micro(
+                        self.conn,
+                        bootstrap.usdt_inr_reference_rate_paise(self.conn))
+            except Exception:
+                pass
             ring_counts = {
                 symbol: (len(self.rings[symbol].bars())
                          if symbol in self.rings else 0)
@@ -542,6 +560,7 @@ class Orchestrator:
             self._last_latency_ms = None
             self._last_scan_at = None
         self._sync_instruments()
+        self._last_discovery_at = _utc(self._clock(), "clock")
         for symbol in self.symbols:
             self.rings.setdefault(
                 symbol, CandleRing(self.conn, symbol, lock=self._db_lock)).hydrate()
@@ -662,16 +681,22 @@ class Orchestrator:
         now = _utc(self._clock(), "clock")
         products_all: List[Any] = []
         tickers_all: List[Any] = []
+        adapter_rejections: List[Dict[str, Any]] = []
         for exchange, client in clients.items():
+            if not self._exchange_available(exchange):
+                continue
             try:
                 self._inc_io()
                 products = client.fetch_products()
                 self._inc_io()
                 tickers = client.fetch_tickers()
             except Exception as exc:
+                self._mark_api_failure(exchange)
                 self._mark_exchange_health(exchange, False, type(exc).__name__)
                 continue
+            self._mark_api_success(exchange)
             self._mark_exchange_health(exchange, True, "", len(products))
+            adapter_rejections.extend(getattr(client, "rejections", []) or [])
             products_all.extend(products)
             tickers_all.extend(tickers)
             for spec in products:
@@ -746,87 +771,272 @@ class Orchestrator:
             selected.extend(spec.symbol for spec in rows
                             if spec.strike_price_micro_usdt in window)
         self._option_symbols = sorted(set(selected))
+        persisted_by_exchange: Dict[str, int] = {}
+        rejected_by_exchange: Dict[str, int] = {}
+        rejection_rows: List[Tuple[str, str, str, str]] = []
+        for item in adapter_rejections:
+            exchange_name = str(item.get("exchange") or "UNKNOWN")
+            rejected_by_exchange[exchange_name] = (
+                rejected_by_exchange.get(exchange_name, 0) + 1)
+            rejection_rows.append((
+                exchange_name, str(item.get("symbol") or ""),
+                str(item.get("reason") or "ADAPTER_REJECTION"),
+                "quote={0}".format(item.get("quote_currency") or "")))
         try:
             with self._db_lock:
                 self.conn.execute("BEGIN IMMEDIATE")
                 self.conn.execute("UPDATE instruments SET is_active = 0")
                 for spec in products_all:
                     underlying = universe.normalize_underlying(spec.underlying)
+                    exchange_name = str(spec.exchange or venues.DELTA)
+                    reason = None
                     if underlying is None:
+                        reason = "UNREGISTERED_UNDERLYING"
+                    elif spec.tick_size_micro_usdt <= 0:
+                        reason = "INVALID_TICK_SIZE"
+                    elif spec.lot_size <= 0 or spec.min_order_size < 0:
+                        reason = "INVALID_LOT_SIZE"
+                    elif spec.settlement_currency not in ("USDT", "USD", "INR"):
+                        reason = "UNSUPPORTED_SETTLEMENT_CURRENCY"
+                    elif spec.instrument_type not in (
+                            "CALL", "PUT", "PERP", "FUTURE", "SPOT"):
+                        reason = "UNSUPPORTED_INSTRUMENT_TYPE"
+                    if reason is not None:
+                        rejected_by_exchange[exchange_name] = (
+                            rejected_by_exchange.get(exchange_name, 0) + 1)
+                        rejection_rows.append((
+                            exchange_name, spec.symbol, reason,
+                            "tick={0} lot={1} min={2} settle={3} quote={4}".format(
+                                spec.tick_size_micro_usdt, spec.lot_size,
+                                spec.min_order_size, spec.settlement_currency,
+                                spec.quote_currency)))
                         continue
-                    min_units = max(
-                        1, int(spec.min_order_size * 100_000_000))
-                    self.conn.execute(
-                        "INSERT INTO instruments (instrument_symbol, exchange,"
-                        " underlying, instrument_type, settlement_currency,"
-                        " quote_currency, base_currency, tick_size_micro_usdt,"
-                        " strike_price_micro_usdt, lot_size,"
-                        " min_order_size_units, quantity_precision,"
-                        " contract_multiplier, expiry_at, trading_status,"
-                        " paper_eligible, live_eligible, data_quality,"
-                        " is_active, synced_at, last_verified_at)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)"
-                        " ON CONFLICT(instrument_symbol) DO UPDATE SET"
-                        " exchange=excluded.exchange,"
-                        " underlying=excluded.underlying,"
-                        " instrument_type=excluded.instrument_type,"
-                        " settlement_currency=excluded.settlement_currency,"
-                        " quote_currency=excluded.quote_currency,"
-                        " base_currency=excluded.base_currency,"
-                        " tick_size_micro_usdt=excluded.tick_size_micro_usdt,"
-                        " strike_price_micro_usdt=excluded.strike_price_micro_usdt,"
-                        " lot_size=excluded.lot_size,"
-                        " min_order_size_units=excluded.min_order_size_units,"
-                        " quantity_precision=excluded.quantity_precision,"
-                        " contract_multiplier=excluded.contract_multiplier,"
-                        " expiry_at=excluded.expiry_at,"
-                        " trading_status=excluded.trading_status,"
-                        " paper_eligible=excluded.paper_eligible,"
-                        " live_eligible=excluded.live_eligible,"
-                        " data_quality=excluded.data_quality, is_active=1,"
-                        " synced_at=excluded.synced_at,"
-                        " last_verified_at=excluded.last_verified_at",
-                        (spec.symbol, spec.exchange, underlying,
-                         spec.instrument_type, spec.settlement_currency,
-                         spec.quote_currency,
-                         spec.base_currency or underlying,
-                         spec.tick_size_micro_usdt,
-                         spec.strike_price_micro_usdt, spec.lot_size,
-                         min_units, spec.quantity_precision,
-                         int(spec.contract_multiplier * 100_000_000),
-                         spec.expiry_at, spec.trading_status,
-                         1 if spec.trading_status == "operational" else 0,
-                         0, spec.data_quality, _iso(now), _iso(now)))
+                    min_units = max(1, int(spec.min_order_size * 100_000_000))
+                    self.conn.execute("SAVEPOINT instrument_row")
+                    try:
+                        self.conn.execute(
+                            "INSERT INTO instruments (instrument_symbol, exchange,"
+                            " underlying, instrument_type, settlement_currency,"
+                            " quote_currency, base_currency, tick_size_micro_usdt,"
+                            " strike_price_micro_usdt, lot_size,"
+                            " min_order_size_units, quantity_precision,"
+                            " contract_multiplier, expiry_at, trading_status,"
+                            " paper_eligible, live_eligible, data_quality,"
+                            " is_active, synced_at, last_verified_at)"
+                            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)"
+                            " ON CONFLICT(instrument_symbol) DO UPDATE SET"
+                            " exchange=excluded.exchange,"
+                            " underlying=excluded.underlying,"
+                            " instrument_type=excluded.instrument_type,"
+                            " settlement_currency=excluded.settlement_currency,"
+                            " quote_currency=excluded.quote_currency,"
+                            " base_currency=excluded.base_currency,"
+                            " tick_size_micro_usdt=excluded.tick_size_micro_usdt,"
+                            " strike_price_micro_usdt=excluded.strike_price_micro_usdt,"
+                            " lot_size=excluded.lot_size,"
+                            " min_order_size_units=excluded.min_order_size_units,"
+                            " quantity_precision=excluded.quantity_precision,"
+                            " contract_multiplier=excluded.contract_multiplier,"
+                            " expiry_at=excluded.expiry_at,"
+                            " trading_status=excluded.trading_status,"
+                            " paper_eligible=excluded.paper_eligible,"
+                            " live_eligible=excluded.live_eligible,"
+                            " data_quality=excluded.data_quality, is_active=1,"
+                            " synced_at=excluded.synced_at,"
+                            " last_verified_at=excluded.last_verified_at",
+                            (spec.symbol, exchange_name, underlying,
+                             spec.instrument_type, spec.settlement_currency,
+                             spec.quote_currency,
+                             spec.base_currency or underlying,
+                             spec.tick_size_micro_usdt,
+                             spec.strike_price_micro_usdt, spec.lot_size,
+                             min_units, spec.quantity_precision,
+                             int(spec.contract_multiplier * 100_000_000),
+                             spec.expiry_at, spec.trading_status,
+                             1 if spec.trading_status == "operational" else 0,
+                             0, spec.data_quality, _iso(now), _iso(now)))
+                        self.conn.execute("RELEASE instrument_row")
+                        persisted_by_exchange[exchange_name] = (
+                            persisted_by_exchange.get(exchange_name, 0) + 1)
+                    except sqlite3.Error as exc:
+                        self.conn.execute("ROLLBACK TO instrument_row")
+                        self.conn.execute("RELEASE instrument_row")
+                        rejected_by_exchange[exchange_name] = (
+                            rejected_by_exchange.get(exchange_name, 0) + 1)
+                        rejection_rows.append((
+                            exchange_name, spec.symbol,
+                            "PERSISTENCE_ERROR", str(exc)[:180]))
+                for exchange_name, symbol, reason, detail in rejection_rows:
+                    try:
+                        self.conn.execute(
+                            "INSERT INTO instrument_rejections"
+                            " (exchange, instrument_symbol, reason, detail)"
+                            " SELECT ?,?,?,? WHERE NOT EXISTS ("
+                            "  SELECT 1 FROM instrument_rejections"
+                            "  WHERE exchange=? AND instrument_symbol=?"
+                            "  AND reason=?)",
+                            (exchange_name, symbol, reason, detail,
+                             exchange_name, symbol, reason))
+                    except sqlite3.Error:
+                        pass
                 for row in self.instrument_matrix.get("rows", []):
                     if not isinstance(row, dict) or not row.get("symbols"):
                         continue
                     for symbol in row.get("symbols") or ():
-                        exchange = venues.exchange_for(symbol)
-                        self.conn.execute(
-                            "INSERT INTO instrument_capabilities"
-                            " (instrument_symbol, instrument_class, underlying,"
-                            " quote_currency, status, liquidity_verified, note,"
-                            " captured_at) VALUES (?,?,?,?,?,?,?,?)"
-                            " ON CONFLICT(instrument_symbol) DO UPDATE SET"
-                            " instrument_class=excluded.instrument_class,"
-                            " underlying=excluded.underlying,"
-                            " quote_currency=excluded.quote_currency,"
-                            " status=excluded.status,"
-                            " liquidity_verified=excluded.liquidity_verified,"
-                            " note=excluded.note, captured_at=excluded.captured_at",
-                            (symbol, row.get("instrument_class"),
-                             row.get("underlying"),
-                             "INR" if (row.get("instrument_class") == "SPOT"
-                                       and exchange == venues.DELTA)
-                             else "USDT",
-                             str(row.get("status")), 0,
-                             str(row.get("note") or ""), _iso(now)))
+                        exchange_name = venues.exchange_for(symbol)
+                        self.conn.execute("SAVEPOINT capability_row")
+                        try:
+                            self.conn.execute(
+                                "INSERT INTO instrument_capabilities"
+                                " (instrument_symbol, instrument_class,"
+                                " exchange, underlying, quote_currency, status,"
+                                " liquidity_verified, note, captured_at)"
+                                " VALUES (?,?,?,?,?,?,?,?,?)"
+                                " ON CONFLICT(instrument_symbol) DO UPDATE SET"
+                                " instrument_class=excluded.instrument_class,"
+                                " exchange=excluded.exchange,"
+                                " underlying=excluded.underlying,"
+                                " quote_currency=excluded.quote_currency,"
+                                " status=excluded.status,"
+                                " liquidity_verified=excluded.liquidity_verified,"
+                                " note=excluded.note,"
+                                " captured_at=excluded.captured_at",
+                                (symbol, row.get("instrument_class"),
+                                 exchange_name, row.get("underlying"),
+                                 "INR" if (row.get("instrument_class") == "SPOT"
+                                           and exchange_name == venues.DELTA)
+                                 else "USDT",
+                                 str(row.get("status")), 0,
+                                 str(row.get("note") or ""), _iso(now)))
+                            self.conn.execute("RELEASE capability_row")
+                        except sqlite3.Error:
+                            self.conn.execute("ROLLBACK TO capability_row")
+                            self.conn.execute("RELEASE capability_row")
+                for exchange_name in clients:
+                    discovered = len([spec for spec in products_all
+                                      if str(spec.exchange or venues.DELTA)
+                                      == exchange_name]) + len([
+                        item for item in adapter_rejections
+                        if str(item.get("exchange") or "UNKNOWN")
+                        == exchange_name])
+                    self.conn.execute(
+                        "INSERT INTO discovery_runs (exchange, discovered,"
+                        " persisted, rejected, finished_at)"
+                        " VALUES (?,?,?,?,?)",
+                        (exchange_name, discovered,
+                         persisted_by_exchange.get(exchange_name, 0),
+                         rejected_by_exchange.get(exchange_name, 0),
+                         _iso(now)))
                 self.conn.execute("COMMIT")
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")
+            try:
+                with self._db_lock:
+                    self.conn.execute(
+                        "INSERT INTO system_logs (level, subsystem, message,"
+                        " metadata_json) VALUES ('ERROR','discovery',?,?)",
+                        ("instrument persistence failed",
+                         json.dumps({"error": str(exc)[:300]},
+                                    sort_keys=True)))
+            except sqlite3.Error:
+                pass
             return
+        for exchange_name in clients:
+            count = persisted_by_exchange.get(exchange_name, 0)
+            self._mark_exchange_health(
+                exchange_name, count > 0,
+                "" if count > 0 else "NO_PERSISTED_INSTRUMENTS", count)
+        self._select_dynamic_universe()
         self._feed_symbols = self._delta_symbols() + self._option_symbols
+
+    def _select_dynamic_universe(self) -> List[str]:
+        """Rank eligible instruments and choose the active evaluation set.
+
+        Quotas keep venue and class coverage instead of letting one high-volume
+        venue monopolise the watchlist. Open positions are always retained.
+        """
+        rows = self.conn.execute(
+            "SELECT instrument_symbol, exchange, instrument_type, underlying"
+            " FROM instruments WHERE is_active=1 AND paper_eligible=1"
+            " AND trading_status='operational'").fetchall()
+        open_symbols = {row[0] for row in self.conn.execute(
+            "SELECT DISTINCT instrument_symbol FROM positions"
+            " WHERE status <> 'CLOSED'")}
+        scored: Dict[str, List[Tuple[int, str]]] = {}
+        for symbol, exchange, instrument_type, underlying in rows:
+            if instrument_type in ("CALL", "PUT"):
+                continue  # options are resolved around the underlying view
+            ticker = self.tickers.get(symbol)
+            if ticker is None:
+                continue
+            turnover = int(ticker.turnover_24h_micro_usdt or 0)
+            oi = int(ticker.open_interest_micro_usdt or 0)
+            bid = ticker.best_bid_micro_usdt
+            ask = ticker.best_ask_micro_usdt
+            index = ticker.index_price_micro_usdt or 1
+            spread_bps = (((ask - bid) * 10_000) // index
+                          if bid and ask and ask > bid else 10_000)
+            score = (turnover // 1_000_000) + (oi // 1_000_000) \
+                - spread_bps * 1_000
+            scored.setdefault((str(exchange), str(instrument_type)), []).append(
+                (score, symbol))
+        quotas = {
+            (venues.DELTA, "PERP"): 16,
+            (venues.DELTA, "SPOT"): 4,
+            (venues.BINANCE_SPOT, "SPOT"): 24,
+            (venues.BINANCE_FUTURES, "PERP"): 24,
+            (venues.BINANCE_FUTURES, "FUTURE"): 8,
+        }
+        selected: List[str] = []
+        for key, items in scored.items():
+            items.sort(key=lambda item: (-item[0], item[1]))
+            limit = quotas.get(key, 8)
+            selected.extend(symbol for _score, symbol in items[:limit])
+        # Always retain the primary market and open positions.
+        if self.primary_symbol not in selected and any(
+                row[0] == self.primary_symbol for row in rows):
+            selected.insert(0, self.primary_symbol)
+        for symbol in sorted(open_symbols):
+            if symbol not in selected and any(row[0] == symbol for row in rows):
+                selected.insert(0, symbol)
+        selected = list(dict.fromkeys(selected))[:self._universe_limit]
+        self._universe_symbols = selected
+        self.symbols = list(selected)
+        return selected
+
+    def _apply_dynamic_universe(self) -> None:
+        """Add rings for new selections and retire symbols with no exposure."""
+        selected = set(self._universe_symbols or self.symbols)
+        for symbol in selected:
+            if symbol not in self.rings:
+                self.rings[symbol] = CandleRing(
+                    self.conn, symbol, lock=self._db_lock)
+        open_symbols = {row[0] for row in self.conn.execute(
+            "SELECT DISTINCT instrument_symbol FROM positions"
+            " WHERE status <> 'CLOSED'")}
+        for symbol in list(self.rings):
+            if symbol not in selected and symbol not in open_symbols:
+                self.rings.pop(symbol, None)
+        self._ensure_hydration()
+        feed_symbols = self._delta_symbols() + self._option_symbols
+        if set(feed_symbols) != set(self._feed_symbols):
+            if self._feed is not None:
+                self._stop_feed()
+                if self._feed_thread is not None:
+                    self._feed_thread.join(3)
+                self._feed_thread = None
+            self._feed_symbols = feed_symbols
+            self._ensure_feed()
+
+    def _exchange_available(self, exchange: str) -> bool:
+        return self._exchange_down_until.get(exchange, 0.0) <= time.time()
+
+    def _mark_api_failure(self, exchange: str) -> None:
+        self._exchange_down_until[exchange] = time.time() + 60.0
+
+    def _mark_api_success(self, exchange: str) -> None:
+        self._exchange_down_until.pop(exchange, None)
 
     def _mark_exchange_health(self, exchange: str, ok: bool,
                               error: str, instruments: int = 0) -> None:
@@ -946,6 +1156,16 @@ class Orchestrator:
     def _sweep_loop(self) -> None:
         while not self._sweep_stop.wait(SWEEP_SECONDS):
             try:
+                now_sweep = _utc(self._clock(), "clock")
+                if (self._last_discovery_at is None
+                        or (now_sweep - self._last_discovery_at).total_seconds()
+                        >= self._discovery_refresh_seconds):
+                    self._sync_instruments()
+                    self._last_discovery_at = now_sweep
+                    self._apply_dynamic_universe()
+            except Exception:
+                pass
+            try:
                 self._ensure_hydration()
             except Exception:
                 pass
@@ -1058,6 +1278,7 @@ class Orchestrator:
                         self._inc_io()
                         fresh = client.fetch_ticker(venues.venue_symbol(symbol))
                     except Exception:
+                        self._mark_api_failure(exchange)
                         continue
                     self.tickers[fresh.symbol] = fresh
                     refreshed += 1
@@ -1217,8 +1438,9 @@ class Orchestrator:
                     or assessment is None):
                 return
             bar_stamp = assessment.candle_open_at
-            if self._last_cycle_bar == bar_stamp:
+            if self._dispatched_bars.get(key) == bar_stamp:
                 return
+            self._dispatched_bars[key] = bar_stamp
             self._last_cycle_bar = bar_stamp
             self._ensure_fresh_tickers()
             try:
@@ -1282,6 +1504,42 @@ class Orchestrator:
             expected += 1
             assessment = self.assessments.get(key)
             if assessment is not None and assessment.candle_open_at >= bar_stamp:
+                fresh += 1
+        return expected > 0 and fresh == expected
+
+    def _ready_for_cycle(self, bar_stamp: str) -> bool:
+        """True when every hydrated watchlist ring has this closed bar.
+
+        This prevents the first arriving instrument from deciding the whole
+        cycle. A venue whose ring is more than two bars stale is excluded so
+        one failed REST call cannot freeze all other venues.
+        """
+        try:
+            target = _utc(dt.datetime.fromisoformat(
+                bar_stamp.replace("Z", "+00:00")), "bar_stamp")
+        except (TypeError, ValueError):
+            return True
+        expected = 0
+        fresh = 0
+        for symbol in self.symbols:
+            ring = self.rings.get(symbol)
+            if ring is None or len(ring.bars()) < regimes.WARMUP_BARS:
+                continue
+            try:
+                latest = _utc(dt.datetime.fromisoformat(
+                    ring.bars()[-1].candle_open_at.replace("Z", "+00:00")),
+                    "candle_open_at")
+            except (TypeError, ValueError):
+                continue
+            if (target - latest).total_seconds() > 10 * 60:
+                continue
+            expected += 1
+            key = "{0}:{1}".format(
+                venues.exchange_for(symbol),
+                venues.underlying_for(symbol) or symbol)
+            assessment = self.assessments.get(key)
+            if (assessment is not None
+                    and assessment.candle_open_at >= bar_stamp):
                 fresh += 1
         return expected > 0 and fresh == expected
 

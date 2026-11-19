@@ -135,3 +135,18 @@ write is keyed or append-only.
   it cannot freeze the other venues. Its health row records the failure.
 - Every order/position/score/exit carries venue, instrument, strategy, regime,
   signal key and rank provenance.
+
+---
+
+## AMENDMENT 3.0.1 — RESILIENT DISCOVERY
+
+- Product persistence uses one savepoint per instrument. A constraint failure
+  rolls back only that row.
+- `instrument_rejections` is append-only and records exchange, symbol, reason
+  and detail for every rejected product. Rejections are deduplicated.
+- `discovery_runs` records discovered, persisted and rejected counts per venue.
+- A discovery persistence failure writes an ERROR system log; it is no longer
+  swallowed.
+- Exchange health is updated after persistence, not only after the HTTP fetch.
+- The active evaluation set is selected from persisted eligible instruments and
+  refreshed every five minutes. New instruments are added without restart.

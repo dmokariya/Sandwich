@@ -916,3 +916,18 @@ perpetual and option forms without prefix guessing.
 The engine dispatches one ranked universe cycle per closed bar once every warm
 ring is current; a stale venue is excluded after two bar intervals instead of
 blocking the others.
+
+---
+
+## AMENDMENT 3.0.1 — DYNAMIC EVALUATION SET
+
+`Orchestrator._select_dynamic_universe` ranks persisted eligible instruments by
+turnover, open interest, spread and data quality with per-exchange/class quotas.
+Up to 80 symbols are hydrated; open positions are always retained. The
+selection is refreshed by the sweep every 300 seconds. `_apply_dynamic_universe`
+adds rings for new selections, removes rings with no exposure and restarts the
+Delta feed subscription when its symbol set changes.
+
+Each closed bar now triggers one ranked cycle per instrument that has a fresh
+assessment, rather than letting the first arriving instrument or a fixed list
+decide the cycle. Duplicate signal keys still suppress repeated entries.

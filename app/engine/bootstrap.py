@@ -19,7 +19,7 @@ from decimal import Decimal
 from typing import Dict, Mapping, Optional
 
 from app.adapters.delta_client import Ticker
-from app.domain import universe
+from app.domain import universe, wallet
 from app.domain.sentinel import (
     OracleState, PortfolioState, SentinelError, normalize_delta)
 
@@ -159,7 +159,14 @@ def build_portfolio(conn: sqlite3.Connection,
     """Build the Sentinel portfolio, or ``None`` when any input is unavailable."""
     current_time = _utc(now or dt.datetime.now(UTC))
     try:
-        cash = ensure_account(conn, current_time)
+        ensure_account(conn, current_time)
+        wallet_rows = conn.execute(
+            "SELECT COUNT(*) FROM wallet_balances").fetchone()
+        if wallet_rows is not None and int(wallet_rows[0]) > 0:
+            cash = wallet.cash_usdt_micro(
+                conn, usdt_inr_reference_rate_paise(conn))
+        else:
+            cash = ensure_account(conn, current_time)
         rows = _open_rows(conn)
     except (sqlite3.Error, BootstrapError, ValueError, TypeError):
         return None

@@ -21,6 +21,7 @@ TARGET_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 TARGET_003 = ROOT / "db" / "migrations" / "003_underlying_check.sql"
 TARGET_004 = ROOT / "db" / "migrations" / "004_engine_expansion.sql"
 TARGET_005 = ROOT / "db" / "migrations" / "005_multi_asset_check.sql"
+TARGET_006 = ROOT / "db" / "migrations" / "006_quote_currency.sql"
 
 HEADER_001 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 -- Source: docs/DATABASE_SCHEMA.md (single canonical DDL, T-DOC-07)
@@ -70,8 +71,9 @@ HEADER_004 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 EXPECTED_TABLES_001 = 8
 EXPECTED_TABLES_002 = 12
 EXPECTED_TABLES_003 = 4
-EXPECTED_TABLES_004 = 14
+EXPECTED_TABLES_004 = 16
 EXPECTED_TABLES_005 = 3
+EXPECTED_TABLES_006 = 2
 
 
 def _section(text: str, start_marker: str, end_marker: str | None) -> str:
@@ -133,9 +135,25 @@ def extract_004() -> str:
         section, "§6.3 ENGINE EXPANSION", EXPECTED_TABLES_004) + "\n"
 
 
+HEADER_006 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
+-- Source: docs/DATABASE_SCHEMA.md §6.5 (quote-currency widening, T-DOC-07)
+-- Regenerate: python3 tools/ci/sync_schema.py
+-- Verify:     python3 tools/ci/sync_schema.py --check
+
+"""
+
+
+def extract_006() -> str:
+    text = SOURCE.read_text(encoding="utf-8")
+    section = _section(text, "### 6.5 Quote-currency widening", None)
+    return HEADER_006 + _extract(
+        section, "§6.5 QUOTE-CURRENCY WIDENING", EXPECTED_TABLES_006) + "\n"
+
+
 def extract_005() -> str:
     text = SOURCE.read_text(encoding="utf-8")
-    section = _section(text, "### 6.4 Multi-asset event tables", None)
+    section = _section(text, "### 6.4 Multi-asset event tables",
+                       "### 6.5 Quote-currency widening")
     return HEADER_005 + _extract(
         section, "§6.4 MULTI-ASSET EVENT TABLES", EXPECTED_TABLES_005) + "\n"
 
@@ -143,7 +161,7 @@ def extract_005() -> str:
 def main(argv) -> int:
     bodies = ((TARGET_001, extract_001()), (TARGET_002, extract_002()),
               (TARGET_003, extract_003()), (TARGET_004, extract_004()),
-              (TARGET_005, extract_005()))
+              (TARGET_005, extract_005()), (TARGET_006, extract_006()))
     if "--check" in argv:
         failed = False
         for target, body in bodies:

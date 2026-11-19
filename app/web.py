@@ -710,6 +710,36 @@ class Context:
                     " updated_at FROM exchange_health ORDER BY exchange")]
             return {"exchanges": rows}
 
+    def reporting(self) -> Dict[str, object]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT exchange, instrument_type,"
+                " json_extract(metadata_json,'$.strategy_id'),"
+                " json_extract(metadata_json,'$.regime_id'),"
+                " COUNT(*), COALESCE(SUM(pnl_micro_usdt),0),"
+                " COALESCE(AVG((julianday(closed_at)-julianday(opened_at))*86400),0)"
+                " FROM positions WHERE status='CLOSED'"
+                " GROUP BY exchange, instrument_type,"
+                " json_extract(metadata_json,'$.strategy_id'),"
+                " json_extract(metadata_json,'$.regime_id')"
+                " ORDER BY SUM(pnl_micro_usdt) DESC").fetchall()
+            breakdown = [
+                {"exchange": row[0], "instrument_class": row[1],
+                 "strategy_id": row[2], "regime_id": row[3],
+                 "trades": row[4], "net_pnl_micro_usdt": row[5],
+                 "avg_holding_seconds": int(row[6] or 0)}
+                for row in rows]
+            funnel_values = funnel.snapshot(self.conn)
+            candidates = int(funnel_values.get("candidates_constructed", 0))
+            entries = int(funnel_values.get("paper_entries", 0))
+            conversion = (str(Decimal(entries) / Decimal(candidates))
+                          if candidates else None)
+            return {"breakdown": breakdown,
+                    "candidate_to_entry_conversion": conversion,
+                    "funnel": funnel_values,
+                    "capital_utilisation": self._telemetry_unlocked().get(
+                        "caps", {})}
+
     def dashboard(self) -> Dict[str, object]:
         """One coherent payload for SSE pushes and first paint."""
         with self.lock:
@@ -727,6 +757,7 @@ class Context:
                 "wallet": self.wallet(),
                 "learning": learning.snapshot(self.conn),
                 "exchanges": self.exchanges(),
+                "reporting": self.reporting(),
             }
 
     def publish(self, payload: Dict[str, object]) -> None:
@@ -899,6 +930,9 @@ def _handler_for(ctx: Context, index_html: bytes):
                 return
             if path == "/api/exchanges":
                 self._json(HTTPStatus.OK, ctx.exchanges())
+                return
+            if path == "/api/reporting":
+                self._json(HTTPStatus.OK, ctx.reporting())
                 return
             if path in ("/", "/index.html"):
                 self.send_response(HTTPStatus.OK)

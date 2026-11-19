@@ -128,16 +128,21 @@ def record_outcome(conn: sqlite3.Connection, trade_id: str,
 
 
 def expectancy(observations: int, wins: int, losses: int,
-               net_pnl_micro_usdt: int) -> Dict[str, Any]:
+               net_pnl_micro_usdt: int,
+               gross_win_micro_usdt: int = 0,
+               gross_loss_micro_usdt: int = 0) -> Dict[str, Any]:
     if observations <= 0:
         return {"n": 0, "win_rate": None, "expectancy_micro_usdt": None,
                 "profit_factor": None, "break_even_win_rate": None}
     win_rate = Decimal(wins) / Decimal(observations)
-    avg_win = Decimal(net_pnl_micro_usdt) / Decimal(wins) if wins else Decimal(0)
-    avg_loss = abs(Decimal(net_pnl_micro_usdt) / Decimal(losses)
-                   ) if losses else Decimal(0)
-    gross_win = avg_win * wins
-    gross_loss = avg_loss * losses
+    gross_win = Decimal(gross_win_micro_usdt)
+    gross_loss = Decimal(gross_loss_micro_usdt)
+    if gross_win == 0 and wins:
+        gross_win = Decimal(max(0, net_pnl_micro_usdt))
+    if gross_loss == 0 and losses:
+        gross_loss = Decimal(max(0, -net_pnl_micro_usdt))
+    avg_win = gross_win / Decimal(wins) if wins else Decimal(0)
+    avg_loss = gross_loss / Decimal(losses) if losses else Decimal(0)
     profit_factor = (gross_win / gross_loss) if gross_loss > 0 else None
     break_even = (avg_loss / (avg_win + avg_loss)
                   if (avg_win + avg_loss) > 0 else None)
@@ -236,6 +241,21 @@ def out_of_sample_validation(conn: sqlite3.Connection, strategy_id: str,
     }
 
 
+def metrics_for(conn: sqlite3.Connection, key: tuple) -> Dict[str, int]:
+    row = conn.execute(
+        "SELECT COUNT(*),"
+        " COALESCE(SUM(CASE WHEN net_pnl_micro_usdt > 0"
+        "  THEN net_pnl_micro_usdt ELSE 0 END),0),"
+        " COALESCE(SUM(CASE WHEN net_pnl_micro_usdt < 0"
+        "  THEN -net_pnl_micro_usdt ELSE 0 END),0),"
+        " COALESCE(SUM(net_pnl_micro_usdt),0)"
+        " FROM combination_outcomes WHERE strategy_id=? AND"
+        " instrument_symbol=? AND direction=? AND regime_id=?"
+        " AND timeframe=? AND exchange=?", key).fetchone()
+    return {"n": int(row[0]), "gross_win": int(row[1]),
+            "gross_loss": int(row[2]), "net": int(row[3])}
+
+
 def snapshot(conn: sqlite3.Connection, limit: int = 200) -> Dict[str, Any]:
     rows = conn.execute(
         "SELECT strategy_id, instrument_symbol, exchange, direction,"
@@ -255,7 +275,11 @@ def snapshot(conn: sqlite3.Connection, limit: int = 200) -> Dict[str, Any]:
             "fees_micro_usdt": row[12], "funding_micro_usdt": row[13],
             "distinct_days": row[14], "lifecycle_state": row[15],
             "expectancy": expectancy(
-                int(row[6]), int(row[7]), int(row[8]), int(row[10])),
+                int(row[6]), int(row[7]), int(row[8]), int(row[10]),
+                metrics_for(conn, (row[0], row[1], row[3], row[4], row[5],
+                                   row[2]))["gross_win"],
+                metrics_for(conn, (row[0], row[1], row[3], row[4], row[5],
+                                   row[2]))["gross_loss"]),
         })
     return {"combinations": items}
 
@@ -263,5 +287,6 @@ def snapshot(conn: sqlite3.Connection, limit: int = 200) -> Dict[str, Any]:
 __all__ = [
     "UTC", "MIN_OBSERVATIONS", "MIN_TRADING_DAYS", "MIN_OOS_OBSERVATIONS",
     "FAMILY_ALPHA_Z", "LearningError", "record_outcome", "expectancy",
-    "promotion_eligible", "out_of_sample_validation", "snapshot",
+    "promotion_eligible", "out_of_sample_validation", "metrics_for",
+    "snapshot",
 ]

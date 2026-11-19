@@ -47,14 +47,24 @@ def wallet_id(exchange: str, currency: str) -> str:
 
 def ensure_wallets(conn: sqlite3.Connection,
                    exchanges=DEFAULT_EXCHANGES) -> int:
-    """Seed the internal wallet split once; idempotent."""
+    """Seed the internal wallet split once from the legacy paper balance."""
     row = conn.execute("SELECT COUNT(*) FROM wallet_balances").fetchone()
     if row is not None and int(row[0]) > 0:
         return int(row[0])
+    account = conn.execute(
+        "SELECT balance_micro_usdt FROM account_balances"
+        " WHERE account_id = ? AND currency = 'USDT'",
+        (PAPER_ACCOUNT,)).fetchone()
+    total = int(account[0]) if account is not None and account[0] else INITIAL_USDT_MICRO
+    shares = {
+        venues.DELTA: total * 40 // 100,
+        venues.BINANCE_SPOT: total * 30 // 100,
+        venues.BINANCE_FUTURES: total - (total * 40 // 100) - (total * 30 // 100),
+    }
     conn.execute("BEGIN IMMEDIATE")
     try:
         for exchange in exchanges:
-            units = INITIAL_SPLIT.get(exchange, 0)
+            units = shares.get(exchange, 0) if exchange in shares else INITIAL_SPLIT.get(exchange, 0)
             _ensure_row(conn, exchange, "USDT", units)
             _ensure_row(conn, exchange, "INR", 0)
             if units:
@@ -274,6 +284,21 @@ def convert_inr_to_usdt(conn: sqlite3.Connection, exchange: str,
     return micro
 
 
+def cash_usdt_micro(conn: sqlite3.Connection, rate_paise: int) -> int:
+    """Stablecoin + INR cash in micro-USDT. Crypto inventory is excluded."""
+    rows = conn.execute(
+        "SELECT currency, holding_units FROM wallet_balances").fetchall()
+    total = 0
+    for currency, units in rows:
+        code = str(currency).upper()
+        if code in ("USDT", "USD", "USDC", "FDUSD"):
+            total += int(units)
+        elif code == "INR" and rate_paise > 0:
+            total += int((Decimal(int(units)) * Decimal(1_000_000)
+                          / Decimal(rate_paise)).quantize(Decimal("1")))
+    return total
+
+
 def consolidated_valuation(
         conn: sqlite3.Connection, prices_micro_usdt: Mapping[str, int],
         rate_paise: int) -> Dict[str, Any]:
@@ -319,5 +344,5 @@ __all__ = [
     "UTC", "PAPER_ACCOUNT", "DEFAULT_EXCHANGES", "INITIAL_USDT_MICRO",
     "INITIAL_SPLIT", "WalletError", "wallet_id", "ensure_wallets", "balance",
     "post", "transfer", "convert_usdt_to_inr", "convert_inr_to_usdt",
-    "consolidated_valuation",
+    "cash_usdt_micro", "consolidated_valuation",
 ]

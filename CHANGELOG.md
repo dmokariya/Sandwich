@@ -1165,3 +1165,24 @@ Owner amendment **3.0.0**. Paper-only throughout; no live order route.
 
 The full 24-hour 50-entry market observation is not claimed. Some venue/product
 classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
+
+---
+
+## 2026-11-20 — ENGINE 3.0.1: PERSISTENCE, DYNAMIC UNIVERSE AND QUOTES
+
+- Fixed the zero-instrument runtime: per-row savepoints, append-only
+  `instrument_rejections`, `discovery_runs`, non-silent errors, post-persistence
+  health.
+- Added USDC/FDUSD quote support (migration 006); dated futures now parse.
+- Persisted 2,360 instruments (Delta 1,038; Binance Spot 785; Binance Futures
+  537); 52 tick-invalid products individually rejected.
+- Replaced the fixed 28-symbol watchlist with a ranked dynamic selection (up to
+  80 symbols, per-exchange/class quotas, open-position retention, 5-minute
+  refresh).
+- Per-instrument ranked dispatch; readiness no longer lets one instrument block
+  the cycle.
+- Binance HTTP retry/backoff/429 handling and exchange circuit breaker.
+- Wallet cash becomes the portfolio cash source when seeded; legacy account is
+  retained as a mirror.
+- Corrected profit factor using separate gross win/loss outcomes; added
+  reporting endpoint.

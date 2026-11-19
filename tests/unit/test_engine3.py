@@ -339,3 +339,162 @@ class MultiVenueResolverTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersistenceAndDynamicUniverseTests(unittest.TestCase):
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        bootstrap.ensure_account(self.conn)
+        from app.domain import wallet
+        wallet.ensure_wallets(self.conn)
+        self._wallet = wallet
+
+    def tearDown(self):
+        self.conn.close()
+        self._raw.cleanup()
+
+    def _spec(self, symbol, tick=1_000, exchange="FAKE", quote="USDT"):
+        from app.adapters import delta_client as dc
+        from decimal import Decimal
+        return dc.InstrumentSpec(
+            symbol=symbol, underlying="BTC", instrument_type="SPOT",
+            settlement_currency="USDT", tick_size_micro_usdt=tick,
+            strike_price_micro_usdt=None, lot_size=1,
+            contract_multiplier=Decimal("0.00000001"), expiry_at=None,
+            quote_currency=quote, exchange=exchange, base_currency="BTC",
+            min_order_size=Decimal("0.00000001"), quantity_precision=8)
+
+    def test_invalid_product_does_not_roll_back_valid_products(self):
+        from app.orchestrator import Orchestrator
+        from app.domain import sentinel, venue
+        from app.engine import matcher
+        from app.adapters import delta_client as dc
+
+        class FakeClient:
+            exchange = "FAKE"
+
+            def fetch_products(self):
+                return (self.valid, self.invalid)
+
+            def fetch_tickers(self):
+                return (dc.Ticker(
+                    symbol="FAKE:GOOD", mark_price_micro_usdt=100_000_000,
+                    index_price_micro_usdt=100_000_000,
+                    best_bid_micro_usdt=99_000_000,
+                    best_ask_micro_usdt=101_000_000,
+                    timestamp="2026-11-20T12:00:00.000Z",
+                    exchange="FAKE"),)
+
+            def fetch_ticker(self, symbol):
+                return self.fetch_tickers()[0]
+
+        client = FakeClient()
+        client.valid = self._spec("FAKE:GOOD")
+        client.invalid = self._spec("FAKE:BAD", tick=0)
+        orchestrator = Orchestrator(
+            self.conn, ["FAKE:GOOD"], sentinel.SentinelConfig(),
+            matcher.MatcherConfig(), clients={"FAKE": client},
+            primary_symbol="FAKE:GOOD")
+        orchestrator._sync_instruments()
+        symbols = {row[0] for row in self.conn.execute(
+            "SELECT instrument_symbol FROM instruments")}
+        self.assertIn("FAKE:GOOD", symbols)
+        self.assertNotIn("FAKE:BAD", symbols)
+        rejection = self.conn.execute(
+            "SELECT reason FROM instrument_rejections"
+            " WHERE instrument_symbol='FAKE:BAD'").fetchone()
+        self.assertEqual(rejection[0], "INVALID_TICK_SIZE")
+        # Idempotent re-discovery does not duplicate.
+        orchestrator._sync_instruments()
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM instruments WHERE instrument_symbol='FAKE:GOOD'"
+        ).fetchone()[0], 1)
+
+    def test_dynamic_selection_exceeds_twenty_eight_instruments(self):
+        from app.orchestrator import Orchestrator
+        from app.domain import sentinel
+        from app.engine import matcher
+        from app.adapters import delta_client as dc
+        for index in range(60):
+            symbol = "BINANCE_SPOT:T{0}USDT".format(index)
+            self.conn.execute(
+                "INSERT INTO instruments (instrument_symbol, exchange, underlying,"
+                " instrument_type, settlement_currency, quote_currency,"
+                " base_currency, tick_size_micro_usdt, lot_size,"
+                " contract_multiplier, is_active, trading_status)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1,'operational')",
+                (symbol, "BINANCE_SPOT", "T{0}".format(index), "SPOT",
+                 "USDT", "USDT", "T{0}".format(index), 1, 1, 1))
+        for index in range(40):
+            symbol = "BINANCE_FUTURES:F{0}USDT".format(index)
+            self.conn.execute(
+                "INSERT INTO instruments (instrument_symbol, exchange, underlying,"
+                " instrument_type, settlement_currency, quote_currency,"
+                " base_currency, tick_size_micro_usdt, lot_size,"
+                " contract_multiplier, is_active, trading_status)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1,'operational')",
+                (symbol, "BINANCE_FUTURES", "F{0}".format(index), "PERP",
+                 "USDT", "USDT", "F{0}".format(index), 1, 1, 1))
+        orchestrator = Orchestrator(
+            self.conn, ["BTCUSD"], sentinel.SentinelConfig(),
+            matcher.MatcherConfig())
+        orchestrator.tickers = {}
+        for index in range(60):
+            symbol = "BINANCE_SPOT:T{0}USDT".format(index)
+            orchestrator.tickers[symbol] = dc.Ticker(
+                symbol=symbol, mark_price_micro_usdt=100_000_000,
+                index_price_micro_usdt=100_000_000,
+                best_bid_micro_usdt=99_990_000,
+                best_ask_micro_usdt=100_010_000,
+                timestamp="2026-11-20T12:00:00.000Z",
+                turnover_24h_micro_usdt=10_000_000_000_000,
+                open_interest_micro_usdt=0,
+                bid_size_contracts=1_000, ask_size_contracts=1_000,
+                exchange="BINANCE_SPOT")
+        for index in range(40):
+            symbol = "BINANCE_FUTURES:F{0}USDT".format(index)
+            orchestrator.tickers[symbol] = dc.Ticker(
+                symbol=symbol, mark_price_micro_usdt=100_000_000,
+                index_price_micro_usdt=100_000_000,
+                best_bid_micro_usdt=99_990_000,
+                best_ask_micro_usdt=100_010_000,
+                timestamp="2026-11-20T12:00:00.000Z",
+                turnover_24h_micro_usdt=10_000_000_000_000,
+                open_interest_micro_usdt=1_000_000_000_000,
+                bid_size_contracts=1_000, ask_size_contracts=1_000,
+                exchange="BINANCE_FUTURES")
+        selected = orchestrator._select_dynamic_universe()
+        self.assertGreaterEqual(len(selected), 28)
+        self.assertLessEqual(len(selected), orchestrator._universe_limit)
+        self.assertTrue(any(s.startswith("BINANCE_SPOT:") for s in selected))
+        self.assertTrue(any(s.startswith("BINANCE_FUTURES:") for s in selected))
+
+    def test_wallet_is_the_portfolio_cash_source_when_seeded(self):
+        portfolio = bootstrap.build_portfolio(self.conn, {})
+        self.assertIsNotNone(portfolio)
+        total = sum(self._wallet.balance(self.conn, exchange, "USDT")
+                    for exchange in self._wallet.DEFAULT_EXCHANGES)
+        self.assertEqual(portfolio.wallet_balance_atomic, total)
+        self.assertEqual(portfolio.wallet_balance_atomic, 10_000_000_000)
+
+
+class ProfitFactorTests(unittest.TestCase):
+    def test_profit_factor_uses_separate_gross_win_and_loss(self):
+        raw = tempfile.TemporaryDirectory()
+        conn = db.initialise(pathlib.Path(raw.name) / "sandwich.db")
+        try:
+            for index, net in enumerate((100_000_000, 100_000_000, -50_000_000)):
+                learning.record_outcome(
+                    conn, "pf-{0}".format(index), "STRAT-01",
+                    "BINANCE_SPOT:BTCUSDT", "BINANCE_SPOT", "LONG",
+                    "REG-01", "WIN" if net > 0 else "LOSS", net, net,
+                    0, 0, "2026-11-{0:02d}T12:00:00.000Z".format(15 + index))
+            rows = learning.snapshot(conn)["combinations"]
+            item = rows[0]
+            self.assertEqual(item["expectancy"]["profit_factor"], "4")
+            self.assertEqual(item["expectancy"]["win_rate"],
+                             "0.6666666666666666666666666667")
+        finally:
+            conn.close()
+            raw.cleanup()

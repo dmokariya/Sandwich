@@ -104,6 +104,27 @@ CREATE TABLE IF NOT EXISTS instrument_capabilities (
 
 CREATE INDEX IF NOT EXISTS idx_instruments_exchange ON instruments (exchange, is_active);
 
+CREATE TABLE IF NOT EXISTS instrument_rejections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exchange TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    discovered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_instrument_rejections_exchange
+    ON instrument_rejections (exchange, id);
+
+CREATE TABLE IF NOT EXISTS discovery_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exchange TEXT NOT NULL,
+    discovered INTEGER NOT NULL DEFAULT 0,
+    persisted INTEGER NOT NULL DEFAULT 0,
+    rejected INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    finished_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS universe_assets (
     asset_symbol TEXT PRIMARY KEY,
     asset_name TEXT NOT NULL DEFAULT '',
@@ -234,6 +255,19 @@ BEGIN SELECT RAISE(ABORT, 'opportunity_events is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS trg_opportunity_no_delete
 BEFORE DELETE ON opportunity_events
 BEGIN SELECT RAISE(ABORT, 'opportunity_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_instrument_rejections_no_update
+BEFORE UPDATE ON instrument_rejections
+BEGIN SELECT RAISE(ABORT, 'instrument_rejections is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_instrument_rejections_no_delete
+BEFORE DELETE ON instrument_rejections
+BEGIN SELECT RAISE(ABORT, 'instrument_rejections is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_discovery_runs_no_update
+BEFORE UPDATE ON discovery_runs
+BEGIN SELECT RAISE(ABORT, 'discovery_runs is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_discovery_runs_no_delete
+BEFORE DELETE ON discovery_runs
+BEGIN SELECT RAISE(ABORT, 'discovery_runs is append-only'); END;
+
 CREATE TRIGGER IF NOT EXISTS trg_signal_events_no_update
 BEFORE UPDATE ON signal_events
 BEGIN SELECT RAISE(ABORT, 'signal_events is append-only'); END;

@@ -314,6 +314,15 @@ def _post_wallet(conn: sqlite3.Connection, exchange: str, entry_type: str,
 
 
 def _require_paper_account(conn: sqlite3.Connection) -> int:
+    if _wallet_seeded(conn):
+        rate_row = conn.execute(
+            "SELECT config_value FROM system_config WHERE config_key ="
+            " 'USDT_INR_REFERENCE_RATE_PAISE'").fetchone()
+        try:
+            rate = int(rate_row[0]) if rate_row is not None else 8_850
+        except (TypeError, ValueError):
+            rate = 8_850
+        return wallet.cash_usdt_micro(conn, rate)
     row = conn.execute(
         "SELECT balance_micro_usdt FROM account_balances WHERE account_id ="
         " 'PAPER_TRADING_MAIN' AND currency = 'USDT'").fetchone()

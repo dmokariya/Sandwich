@@ -13,7 +13,9 @@ instrument.
 from __future__ import annotations
 
 import json
+import random
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,7 +33,7 @@ EXCHANGES = (SPOT, FUTURES)
 MICRO = 1_000_000
 E8 = 100_000_000
 MAX_BODY = 64 * 1024 * 1024
-SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,24}$")
+SYMBOL_RE = re.compile(r"^[A-Z0-9_]{2,40}$")
 _SPOT_PATHS = frozenset({
     "/api/v3/exchangeInfo", "/api/v3/ticker/24hr", "/api/v3/klines",
     "/api/v3/depth", "/api/v3/ticker/price",
@@ -105,6 +107,19 @@ def venue_symbol(symbol: str) -> str:
     return symbol.split(":", 1)[1] if ":" in symbol else symbol
 
 
+def _quote_from_symbol(symbol: str) -> str:
+    text = str(symbol).upper()
+    if text.endswith("FDUSD"):
+        return "FDUSD"
+    if text.endswith("USDC"):
+        return "USDC"
+    if text.endswith("USDT"):
+        return "USDT"
+    if text.endswith("INR"):
+        return "INR"
+    return "USD"
+
+
 def _instrument(exchange: str, raw: Mapping[str, Any],
                 futures: bool) -> dc.InstrumentSpec:
     symbol = str(raw.get("symbol") or "")
@@ -124,6 +139,10 @@ def _instrument(exchange: str, raw: Mapping[str, Any],
         raise dc.NormalizationError(
             "NORMALIZATION_ERROR", "invalid Binance tick/lot metadata")
     contract_type = str(raw.get("contractType") or ("PERPETUAL" if futures else "SPOT"))
+    supported_quotes = ("USDT", "USDC", "FDUSD", "USD", "INR")
+    if quote not in supported_quotes:
+        raise dc.NormalizationError(
+            "NORMALIZATION_ERROR", "unsupported quote currency")
     if futures:
         if contract_type not in ("PERPETUAL", "CURRENT_QUARTER", "NEXT_QUARTER"):
             raise dc.NormalizationError(
@@ -150,7 +169,8 @@ def _instrument(exchange: str, raw: Mapping[str, Any],
         symbol=full_symbol(exchange, symbol),
         underlying=base,
         instrument_type=instrument_type,
-        settlement_currency="USDT" if quote in ("USDT", "USD") else quote,
+        settlement_currency="USDT" if quote in ("USDT", "USDC", "FDUSD", "USD")
+        else quote,
         tick_size_micro_usdt=_atomic(tick, MICRO, "tickSize"),
         strike_price_micro_usdt=None,
         lot_size=max(1, _units(step, "stepSize")),
@@ -198,7 +218,7 @@ def _ticker(exchange: str, raw: Mapping[str, Any], futures: bool,
         funding_rate_e8=(
             _atomic(funding, E8, "funding") if funding is not None else None),
         exchange=exchange,
-        quote_currency="USDT",
+        quote_currency=_quote_from_symbol(symbol),
     )
 
 
@@ -214,6 +234,7 @@ class BinancePublicClient:
         self.base_url = SPOT_BASE if exchange == SPOT else FUTURES_BASE
         self._transport = transport
         self._timeout = timeout
+        self.rejections: List[Dict[str, Any]] = []
 
     def get_json(self, path: str, params: Optional[Mapping[str, Any]] = None) -> Any:
         clean = _path_ok(self.base_url, path)
@@ -226,18 +247,42 @@ class BinancePublicClient:
         if self._transport is not None:
             text = self._transport(url)
         else:
-            try:
-                request = urllib.request.Request(
-                    url, headers={"Accept": "application/json",
-                                  "User-Agent": "Sandwich/2"})
-                with urllib.request.urlopen(request, timeout=self._timeout) as response:
-                    body = response.read(MAX_BODY + 1)
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                raise dc.TransportError(
-                    "TRANSPORT_ERROR", "binance request failed") from exc
-            if len(body) > MAX_BODY:
-                raise dc.TransportError("TRANSPORT_ERROR", "response too large")
-            text = body.decode("utf-8", errors="replace")
+            text = None
+            for attempt in range(4):
+                try:
+                    request = urllib.request.Request(
+                        url, headers={"Accept": "application/json",
+                                      "User-Agent": "Sandwich/2"})
+                    with urllib.request.urlopen(
+                            request, timeout=self._timeout) as response:
+                        body = response.read(MAX_BODY + 1)
+                    if len(body) > MAX_BODY:
+                        raise dc.TransportError(
+                            "TRANSPORT_ERROR", "response too large")
+                    text = body.decode("utf-8", errors="replace")
+                    break
+                except urllib.error.HTTPError as exc:
+                    retryable = exc.code == 429 or exc.code >= 500
+                    if not retryable or attempt == 3:
+                        raise dc.TransportError(
+                            "TRANSPORT_ERROR",
+                            "binance HTTP {0}".format(exc.code),
+                            retryable=retryable) from exc
+                    retry_after = exc.headers.get("Retry-After") \
+                        if exc.headers is not None else None
+                    try:
+                        delay = float(retry_after) if retry_after else (
+                            2 ** attempt + random.random() * 0.25)
+                    except (TypeError, ValueError):
+                        delay = 2 ** attempt
+                    time.sleep(min(30.0, max(0.1, delay)))
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    if attempt == 3:
+                        raise dc.TransportError(
+                            "TRANSPORT_ERROR", "binance request failed") from exc
+                    time.sleep(min(8.0, 0.5 * (2 ** attempt) + random.random() * 0.1))
+            if text is None:
+                raise dc.TransportError("TRANSPORT_ERROR", "binance request failed")
         try:
             return json.loads(text, parse_float=Decimal)
         except (ValueError, TypeError) as exc:
@@ -245,6 +290,7 @@ class BinancePublicClient:
                 "RESPONSE_ERROR", "invalid Binance JSON") from exc
 
     def fetch_products(self) -> Tuple[dc.InstrumentSpec, ...]:
+        self.rejections = []
         if self.exchange == SPOT:
             payload = self.get_json("/api/v3/exchangeInfo")
             rows = payload.get("symbols") or ()
@@ -261,6 +307,10 @@ class BinancePublicClient:
                 continue
             if self.exchange == SPOT and str(raw.get("quoteAsset")) not in (
                     "USDT", "USDC", "FDUSD", "USD"):
+                self.rejections.append({
+                    "exchange": self.exchange, "symbol": str(raw.get("symbol")),
+                    "reason": "CROSS_QUOTE_NOT_AUTHORISED",
+                    "quote_currency": str(raw.get("quoteAsset"))})
                 continue
             try:
                 out.append(_instrument(
