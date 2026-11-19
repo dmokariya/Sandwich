@@ -26,6 +26,8 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from app.domain import universe
+
 BASE_URL = "https://api.india.delta.exchange"
 WS_URL = "wss://socket.india.delta.exchange"
 
@@ -44,7 +46,7 @@ PUBLIC_PATHS = frozenset({
 ORDERBOOK_PATH = re.compile(r"^/v2/orderbook/[A-Za-z0-9_-]{1,64}$")
 PUBLIC_WS_CHANNELS = frozenset({"v2/ticker", "l2_updates", "candlestick_5m"})
 SYMBOL_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-UNDERLYINGS = frozenset({"BTC", "ETH"})
+UNDERLYINGS = universe.UNDERLYINGS
 SETTLEMENT_CURRENCIES = frozenset({"USDT", "INR"})
 
 
@@ -117,6 +119,13 @@ class Ticker:
     delta: Optional[Decimal] = None
     vega_micro_usdt: Optional[int] = None
     iv: Optional[Decimal] = None
+    # Liquidity inputs for Constitution Article IV §4.6 (L-2, L-3, L-5, L-6,
+    # L-7). Absent values fail the Gate closed; they are never defaulted to a
+    # permissive number.
+    turnover_24h_micro_usdt: Optional[int] = None
+    open_interest_micro_usdt: Optional[int] = None
+    bid_size_contracts: Optional[int] = None
+    ask_size_contracts: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -210,12 +219,18 @@ def _asset_symbol(value: Any) -> Any:
 
 
 def _underlying(value: Any) -> str:
-    text = str(_asset_symbol(value) or "").upper()
-    for candidate in UNDERLYINGS:
-        if text == candidate or text.startswith(candidate):
-            return candidate
-    raise NormalizationError(
-        "NORMALIZATION_ERROR", "unsupported underlying {0!r}".format(value))
+    """Map an asset symbol to the frozen register by exact token.
+
+    Prefix matching is forbidden. The venue lists ``ETHFIUSD`` and
+    ``ETHBTC``; a prefix rule would file both as ``ETH`` and mis-route a
+    perpetual into the ETH basket.
+    """
+    matched = universe.normalize_underlying(_asset_symbol(value))
+    if matched is None:
+        raise NormalizationError(
+            "NORMALIZATION_ERROR",
+            "unsupported underlying {0!r}".format(value))
+    return matched
 
 
 def _instrument_type(value: Any) -> str:
@@ -348,6 +363,10 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
     iv_raw = (_pick(raw, "iv", "implied_volatility")
               or quotes.get("mark_iv") or raw.get("mark_vol")
               or quotes.get("bid_iv") or quotes.get("ask_iv"))
+    turnover_raw = _pick(raw, "turnover_usd", "turnover_24h_usd")
+    oi_raw = _pick(raw, "oi_value_usd", "open_interest_usd")
+    bid_size_raw = quotes.get("bid_size")
+    ask_size_raw = quotes.get("ask_size")
     return Ticker(
         symbol=symbol,
         mark_price_micro_usdt=mark,
@@ -360,6 +379,18 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
             _atomic(vega_raw, MICRO_USDT, "vega")
             if vega_raw is not None else None),
         iv=_decimal(iv_raw, "iv") if iv_raw is not None else None,
+        turnover_24h_micro_usdt=(
+            _atomic(turnover_raw, MICRO_USDT, "turnover_usd")
+            if turnover_raw is not None else None),
+        open_interest_micro_usdt=(
+            _atomic(oi_raw, MICRO_USDT, "oi_value_usd")
+            if oi_raw is not None else None),
+        bid_size_contracts=(
+            _integer(bid_size_raw, "bid_size")
+            if bid_size_raw is not None else None),
+        ask_size_contracts=(
+            _integer(ask_size_raw, "ask_size")
+            if ask_size_raw is not None else None),
     )
 
 

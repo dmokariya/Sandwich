@@ -192,8 +192,17 @@ class Context:
             " FROM market_regime_history ORDER BY evaluated_at DESC, id DESC"
             " LIMIT 1").fetchone()
         if row is None:
-            return {"status": "INSUFFICIENT_DATA", "regime_id": None,
-                    "adx": None, "bbw_percentile": None}
+            return {
+                "status": "INSUFFICIENT_DATA", "regime_id": None,
+                "adx": None, "bbw_percentile": None,
+                "diagnostic": {
+                    "code": "NO_BARS",
+                    "missing": ["closed_5m_bars"],
+                    "detail": "No closed 5-minute bar has been evaluated yet.",
+                    "action": ("Start the engine and wait for the first closed "
+                               "bar (up to 5 minutes)."),
+                },
+            }
         try:
             indicators = json.loads(row[2] or "{}")
         except ValueError:
@@ -202,6 +211,7 @@ class Context:
             "status": row[0], "regime_id": row[1],
             "adx": indicators.get("adx"),
             "bbw_percentile": indicators.get("bbw_percentile"),
+            "diagnostic": indicators.get("diagnostic"),
             "evaluated_at": row[3],
         }
 
@@ -257,6 +267,10 @@ class Context:
                 "state": "IDLE",
                 "seconds_left": (-int(now.timestamp())) % 300,
                 "regime_id": regime.get("regime_id"),
+                "regime_status": regime.get("status"),
+                "regime_code": (regime.get("diagnostic") or {}).get("code"),
+                "diagnostic": regime.get("diagnostic"),
+                "underlyings": {},
             },
             "caps": {
                 "open_positions": int(self.conn.execute(

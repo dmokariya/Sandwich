@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS system_state (
 
 CREATE TABLE IF NOT EXISTS instruments (
     instrument_symbol TEXT PRIMARY KEY,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH')),
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
     instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP')),
     settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
     tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS positions (
     reference TEXT NOT NULL UNIQUE,
     trade_id TEXT,
     instrument_symbol TEXT,
-    underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH')),
+    underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
     instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP')),
     settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
     strike_price_micro_usdt INTEGER,

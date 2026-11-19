@@ -19,8 +19,14 @@ from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional
 
 from app import state, web
 from app.adapters import delta_client
-from app.domain import regimes, sentinel, strategies, signals
+from app.domain import regimes, sentinel, strategies, signals, universe
 from app.engine import bootstrap, horology, matcher, pipeline
+
+# Reverse map for ring symbols (BTCUSD -> BTC). Exact keys only: a prefix rule
+# mis-files ETHFIUSD as ETH.
+_PERP_UNDERLYING_BY_SYMBOL = {
+    symbol: asset for asset, symbol in universe.PERPETUAL_SYMBOLS.items()
+}
 
 UTC = dt.timezone.utc
 MAX_BARS = 2016
@@ -133,11 +139,9 @@ class CandleRing:
             parts = candle.instrument_symbol.split("-")
             if len(parts) > 1:
                 underlying = parts[1]
-        elif candle.instrument_symbol.startswith("BTC"):
-            underlying = "BTC"
-        elif candle.instrument_symbol.startswith("ETH"):
-            underlying = "ETH"
-        if underlying not in ("BTC", "ETH"):
+        else:
+            underlying = _PERP_UNDERLYING_BY_SYMBOL.get(candle.instrument_symbol)
+        if universe.normalize_underlying(underlying) is None:
             return False
         try:
             cursor = self.conn.execute(
@@ -218,6 +222,7 @@ class Orchestrator:
         self._on_update = on_update
         self._db_lock = db_lock or threading.RLock()
         self._last_regime: Dict[str, Optional[str]] = {}
+        self._last_diagnostics: Dict[str, regimes.RegimeDiagnostic] = {}
         if self._pipeline is None:
             self._pipeline = pipeline.ForwardExecutionPipeline(
                 conn, sentinel_config, matcher_config,
@@ -338,8 +343,16 @@ class Orchestrator:
             # Only the live classification is telemetry. Falling back to the
             # most recent CLASSIFIED row would show a stale regime whenever the
             # current bar is G7 / INSUFFICIENT_DATA.
-            regime_id = (self.current_regime.regime_id
-                         if self.current_regime is not None else None)
+            regime = self.current_regime
+            regime_id = (regime.regime_id
+                         if regime is not None else None)
+            diagnostic = (regime.diagnostic.as_dict()
+                          if regime is not None and regime.diagnostic else None)
+            regime_code = (regime.diagnostic.code
+                           if regime is not None and regime.diagnostic else None)
+            underlyings = {
+                symbol: (value.as_dict() if value else None)
+                for symbol, value in self._last_diagnostics.items()}
         evaluating = bool(
             scanning or (scan_at is not None
                          and (now - scan_at).total_seconds() < 2))
@@ -369,6 +382,12 @@ class Orchestrator:
                 "state": "EVALUATING" if evaluating else "IDLE",
                 "seconds_left": (-int(now.timestamp())) % regimes.BAR_SECONDS,
                 "regime_id": regime_id,
+                "regime_status": (regimes.CLASSIFIED if regime_id
+                                  else regimes.INSUFFICIENT)
+                if regime is not None else None,
+                "regime_code": regime_code,
+                "diagnostic": diagnostic,
+                "underlyings": underlyings,
             },
             "caps": {
                 "open_positions": open_positions,
@@ -525,8 +544,9 @@ class Orchestrator:
         now = _utc(self._clock(), "clock")
         self.tickers.update({ticker.symbol: ticker for ticker in tickers})
         spot = {}
+        perpetuals = set(universe.PERPETUAL_SYMBOLS.values())
         for ticker in tickers:
-            if (ticker.symbol in ("BTCUSD", "ETHUSD")
+            if (ticker.symbol in perpetuals
                     and ticker.index_price_micro_usdt > 0):
                 spot[ticker.symbol[:-3]] = ticker.index_price_micro_usdt
 
@@ -639,6 +659,7 @@ class Orchestrator:
         self.order_books.clear()
         self.market_views.clear()
         self.current_regime = None
+        self._last_diagnostics.clear()
         with self._telemetry_lock:
             self._scanning = False
             self._last_scan_at = None
@@ -804,10 +825,12 @@ class Orchestrator:
                            or str(veto.get("candidate_id") or "").split(":")[0]
                            or "UNKNOWN")
             reason = veto.get("reason") or "VETO"
+            layer = ("Liquidity Gate" if gate.startswith("L-")
+                     else "Layer 4")
             self._emit_event(
                 "veto", "amber",
-                "Gate Veto: {0} blocked by Layer 4 ({1}: {2})".format(
-                    strategy_id, gate, reason))
+                "Gate Veto: {0} blocked by {1} ({2}: {3})".format(
+                    strategy_id, layer, gate, reason))
         for fill in getattr(result, "executed_trades", None) or []:
             strategy_id = fill.get("strategy_id") or "UNKNOWN"
             symbol = fill.get("instrument_symbol") or "—"
@@ -824,14 +847,19 @@ class Orchestrator:
                        evaluation: regimes.RegimeEvaluation) -> None:
         """Persist the evaluation so the dashboard reads genuine history."""
         bars = ring.bars()
-        if not bars:
-            return
         indicators = {
             key: (None if getattr(evaluation, key) is None
                   else str(getattr(evaluation, key)))
             for key in ("adx", "plus_di", "minus_di", "ema_20", "ema_slope",
                         "atr_14", "atr_percentile", "bbw_percentile")
         }
+        diagnostic = evaluation.diagnostic
+        indicators["diagnostic"] = (diagnostic.as_dict()
+                                    if diagnostic is not None else None)
+        with self._db_lock:
+            self._last_diagnostics[symbol] = diagnostic
+        if not bars:
+            return
         previous = self._last_regime.get(symbol)
         try:
             with self._db_lock:
@@ -945,8 +973,8 @@ class Orchestrator:
     def _underlying_marks(self) -> Dict[str, int]:
         """Current public index marks for exit-fee accuracy."""
         marks: Dict[str, int] = {}
-        for underlying in ("BTC", "ETH"):
-            ticker = (self.tickers.get(underlying + "USD")
+        for underlying, symbol in universe.PERPETUAL_SYMBOLS.items():
+            ticker = (self.tickers.get(symbol)
                       or self.tickers.get(underlying))
             if ticker is not None and ticker.index_price_micro_usdt > 0:
                 marks[underlying] = ticker.index_price_micro_usdt

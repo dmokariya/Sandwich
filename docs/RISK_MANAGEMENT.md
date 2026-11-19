@@ -1,8 +1,8 @@
 # SANDWICH — RISK MANAGEMENT
 
 **Document ID:** `DOC-SW-RISK-001`  
-**Version:** `1.7.0-LOCKED`  
-**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
+**Version:** `1.8.0-LOCKED`
+**Status:** `PERMANENT — UNIVERSE AND LIQUIDITY GATE`
 **Authority:** Layer 4, out-of-band risk authorization.
 
 This document freezes the crypto risk sentinel, holding horizons, exchange fees,
@@ -32,9 +32,12 @@ fabricated quote or low-conviction entry may fill a shortfall.
 
 ---
 
-## 2. SEVEN PRE-TRADE GATES
+## 2. SEVEN PRE-TRADE GATES (PLUS THE RESERVED FUNDING GATE)
 
-Every candidate must pass all seven simultaneously. One failure is a veto.
+Every candidate must pass the Liquidity Gate in §2B and all seven Sentinel gates
+simultaneously. One failure is a veto. Gate 8 is frozen but reserved: it can
+only fire on a funding-bearing hedge leg, and the matcher admits no perpetual
+leg yet, so it is dormant rather than bypassed.
 
 ### Gate 1 — Daily portfolio net loss ceiling
 
@@ -63,20 +66,28 @@ Breach if DrawdownPct > 0.10
 
 ```text
 ProjectedUtilization =
-    (CommittedMargin + CandidateMargin) / WalletEquity
+    (CommittedMargin + CandidateMargin + HedgeMargin) / WalletEquity
 Breach if ProjectedUtilization > 0.80
 ```
 
 - Cap: **80.0%**. At least 20.0% cash buffer must remain.
+- `HedgeMargin` for a permitted perpetual hedge leg is `notional ×
+  initial_margin`, read from the instrument row (`BTCUSD`/`ETHUSD` 0.50%,
+  `SOLUSD`/`XRPUSD` 1.00% at ratification). Leverage is never assumed. A
+  missing `initial_margin` is a veto.
 
 ### Gate 4 — Delta basket limit
 
 ```text
-NetDelta_U = Σ (delta × quantity × contract_multiplier)
-Breach if |NetDelta_U| > 2.50
+NetDelta_U = Σ_option (delta × quantity × contract_multiplier)
+           + Σ_perp   (side_sign × quantity × contract_multiplier)
+Breach if |NetDelta_U| > 2.50   (evaluated separately per Annex A underlying)
 ```
 
-- Applies separately to BTC and ETH.
+- Applies separately to each Annex A underlying. A SOL hedge may never offset
+  BTC delta.
+- A perpetual hedge contributes `±1 × quantity × contract_multiplier` to its
+  own underlying's basket and zero to every other basket.
 - `contract_multiplier` is the economic contract size stored in 1e-8 units
   (`100,000` = 0.001 BTC per option lot; `1,000,000` = 0.01 ETH). The cap is in
   units of the underlying asset and is intentionally unchanged at 2.50.
@@ -127,7 +138,60 @@ Breach if |NetVega_U| > 5,000,000 micro-USDT per 1.0 vol point
   - mark or index is stale beyond **5 seconds**;
   - the public feed is disconnected, fragmented or returns NaN.
 
+### Gate 8 — Funding drag and flip (RESERVED)
+
+```text
+ProjectedFunding_8h = Σ (notional × funding_rate_8h)
+Breach if |ProjectedFunding_8h| > 0.0005 × WalletEquity
+Breach if funding_8h changes sign against the hedge direction for 3 consecutive cycles
+```
+
+- Reserved: it applies only to a funding-bearing hedge leg. Perpetual execution
+  is not wired (the matcher admits CALL/PUT legs only), so no candidate can
+  reach this gate today. Being unreachable is not a bypass.
+- When perpetual execution lands, the gate is mandatory: a perpetual-only book
+  is constitutionally absent and is a Gate 8 veto by construction.
+- Accrued funding is also part of Gate 1's `DailyNetPnL`.
+- The rate comes from the public feed and is persisted per cycle in
+  `funding_rates`. A stale or missing rate is a veto.
+
 No gate is advisory. No gate can be disabled by configuration.
+
+---
+
+## 2B. LIQUIDITY GATE (PRE-TRADE SELECTION, BEFORE GATE 1)
+
+Constitution Article IV §4.6. No candidate reaches Gate 1 unless every leg
+passes all applicable tests. The Gate reads public data at proposal time; an
+unmeasurable leg is a veto, never a skip-and-default.
+
+| ID | Test | Threshold | Source |
+|---|---|---|---|
+| L-1 | instrument live and operational, expiry beyond the settlement buffer | `now + 15 min` | `/v2/products` |
+| L-2 | two-sided quote present | `bid > 0`, `ask > bid` | `/v2/tickers` |
+| L-3 | quoted spread against the underlying index | ≤ **5 bps** | `(ask − bid) / index` |
+| L-4 | top-of-book resting size covers the leg quantity (L2 when present, otherwise the venue's quoted size) | `Q` | `l2_updates` or quotes |
+| L-5 | expiry 24h turnover and open interest | ≥ **1,000,000 USD** and ≥ **250,000 USD** | `/v2/tickers` |
+| L-6 | leg open interest, at the lower of the fixed floor and 25% of `L_max` | ≥ **50,000 USD** | `/v2/tickers` |
+| L-7 | perpetual: turnover, OI, spread, funding | ≥ **5,000,000 USD**, ≥ **1,000,000 USD**, ≤ **5 bps**, `abs(funding_8h) ≤ 0.05%` | `/v2/tickers` |
+
+Rules:
+
+- L-3 is measured against the underlying index, not against the premium. A cheap
+  wing is not illiquid merely because its premium is small.
+- L-4 accepts a single level when that is all the venue quotes; it never invents
+  depth and never substitutes a different strike.
+- L-5 and L-6 are per expiry and per leg. A liquid ATM strike does not qualify an
+  illiquid wing.
+- One failing leg skips the parent. No leg is swapped, widened or defaulted.
+- Thresholds are frozen here; changing one is an owner amendment and a re-pin.
+
+**Evidence.** At the audited front expiry, L-3 plus L-6 at the 50k floor retain
+47 of 147 BTC legs and 14 of 80 ETH legs — enough for ATM-centred spreads,
+condors and calendars, and deliberately not enough for the 30–55 bps wings.
+
+`app/engine/pipeline.py` implements this Gate as `LiquidityGate`; every
+rejection is reported with its `L-*` id in the cycle's veto list.
 
 ---
 
@@ -220,9 +284,10 @@ min(family_cap, contract_expiry − 15 minutes)
   funding.
 - Multi-day holds are permitted only inside the family cap and before the buffer.
 
-Delta Exchange India settlement is dynamic at **08:00 UTC (13:30 IST)** for the
-relevant expiry cycle. The synthetic accounting epoch is **00:00 UTC**; funding
-is accrued at **00:00, 08:00 and 16:00 UTC**.
+Delta Exchange India settlement is read from the instrument's own `expiry_at`.
+At ratification BTC and ETH options expire at **12:00 UTC (17:30 IST)** and
+XAUT options at **16:00 UTC**. The synthetic accounting epoch is **00:00 UTC**;
+perpetual funding is accrued at **00:00, 08:00 and 16:00 UTC**.
 
 ---
 
@@ -242,7 +307,7 @@ option_premium      = option_price × contract_multiplier × quantity
 | GST | `0.18 × exchange_fee` |
 | TDS (Section 194S) | `0.01 × applicable transfer consideration`, where applicable |
 | 30% VDA | external reporting note on gross positive P&L; not a net deduction |
-| Funding | `round(notional × funding_rate_e8 / 10^8)` per 8-hour cycle |
+| Funding | `ROUND_HALF_UP(notional × funding_rate_e8 / 10^8)` per 8-hour cycle, hedge legs only, booked to the parent `trade_id` |
 
 Taker fee, GST and TDS reserve use integer ceiling division; funding uses
 `ROUND_HALF_UP`. `cost_model_version` is stored on every order, position and
@@ -298,6 +363,10 @@ Instrument metadata is authoritative. For deterministic test fixtures only:
 | BTC | 0.001 BTC per option lot |
 | ETH | 0.01 ETH per option lot |
 
+Perpetual contract values are never defaulted: `BTCUSD` 0.001 BTC, `ETHUSD`
+0.01 ETH, `SOLUSD` 1 SOL and `XRPUSD` 1 XRP are read from the instrument row. A
+missing value vetoes the hedge.
+
 A production candidate with missing or invalid metadata is `VETO`; the fallback
 never overrides a live instrument spec.
 
@@ -334,7 +403,7 @@ metrics_json, cost_model_version
 
 ```text
 strategy eligibility → regime → L_max/R_plan/R_contract
-→ fees/funding → Gate 1…Gate 7 → execution
+→ L-1…L-7 → fees/funding → Gate 1…Gate 7 → execution
 ```
 
 Any failure before the terminal execution step produces a veto, not a partial

@@ -16,9 +16,10 @@ from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Mapping, Optional, Sequence, Tuple
 
+from app.domain import universe
 from app.engine import scorecard
 
-UNDERLYINGS = frozenset({"BTC", "ETH"})
+UNDERLYINGS = universe.UNDERLYINGS
 OPTION_TYPES = frozenset({"CALL", "PUT"})
 MULTIPLIER_SCALE = 100_000_000
 SETTLEMENT = "USDT"

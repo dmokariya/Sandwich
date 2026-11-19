@@ -65,15 +65,18 @@ uses a one-level fallback from the ticker's best bid/ask; the matcher then
 applies the standard illiquidity step to any quantity beyond that level.
 
 For each eligible strategy it selects the nearest (or far) expiry, the ATM
-strike and the frozen strike offsets, then:
+strike and the frozen strike offsets. Expiries inside the 15-minute settlement
+buffer are excluded. Then:
 
 1. requires a ticker and a valid uncrossed book for every leg;
-2. applies the fixed structural leg ratio (`×1`, `×2`);
-3. computes premium, net debit/credit and width in integer micro-USDT;
-4. computes `L_max`, `R_contract` and `R_plan` and enforces
+2. applies the Liquidity Gate L-1…L-7 from `RISK_MANAGEMENT.md` §2B; a failing
+   leg skips the parent and is never substituted;
+3. applies the fixed structural leg ratio (`×1`, `×2`);
+4. computes premium, net debit/credit and width in integer micro-USDT;
+5. computes `L_max`, `R_contract` and `R_plan` and enforces
    `0 < R_plan ≤ R_contract`;
-5. derives candidate delta and vega from ticker Greeks, or BSM using ticker IV;
-6. fails closed (skips) if any required input is missing.
+6. derives candidate delta and vega from ticker Greeks, or BSM using ticker IV;
+7. fails closed (skips) if any required input is missing.
 
 ---
 

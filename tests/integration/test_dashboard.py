@@ -124,6 +124,34 @@ class DashboardTests(unittest.TestCase):
                     self.assertEqual(response.headers["Cache-Control"], "no-store")
                     self.assertGreater(len(body), 100)
 
+    def test_regime_payload_explains_insufficient_data(self):
+        default = self.ctx.latest_regime()
+        self.assertEqual(default["status"], "INSUFFICIENT_DATA")
+        self.assertEqual(default["diagnostic"]["code"], "NO_BARS")
+        self.assertTrue(default["diagnostic"]["action"])
+
+        indicators = {
+            "adx": "18.4", "bbw_percentile": "52.0",
+            "diagnostic": {
+                "code": "NO_MATCH",
+                "missing": ["range_definition"],
+                "detail": "ADX 18.4 is below 20, but ATR percentile 52 sits "
+                          "inside the 35–65 transition band.",
+                "action": "Wait for the ATR percentile to leave the band.",
+            },
+        }
+        self.conn.execute(
+            "INSERT INTO market_regime_history (instrument_symbol,"
+            " candle_open_at, status, regime_id, matched_rule, bars_5m,"
+            " indicators_json, evaluated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("BTCUSD", "2026-11-19T12:00:00.000Z", "INSUFFICIENT_DATA",
+             None, "G7", 200, json.dumps(indicators),
+             "2026-11-19T12:05:00.000Z"))
+        live = self.ctx.latest_regime()
+        self.assertEqual(live["regime_id"], None)
+        self.assertEqual(live["diagnostic"]["code"], "NO_MATCH")
+        self.assertIn("35–65", live["diagnostic"]["detail"])
+
     def test_dashboard_payload_has_snapshot_buckets_positions_and_chain(self):
         self.ctx.attach_market(FakeMarket())
         with self.get("/api/dashboard") as response:

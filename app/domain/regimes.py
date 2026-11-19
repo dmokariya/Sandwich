@@ -1,6 +1,6 @@
 """Canonical G0–G7 crypto regime classifier.
 
-Frozen against ``MARKET_REGIMES.md`` version ``1.0.0-LOCKED``:
+Frozen against ``MARKET_REGIMES.md`` version ``1.2.0-LOCKED``:
 
 * strict 7-calendar-day window, capped at 2,016 five-minute bars;
 * 160-bar warm-up and 20-sample ATR percentile gate;
@@ -34,6 +34,44 @@ REGIME_NAMES: Dict[str, str] = {
     "REG-06": "VOLATILITY_CONTRACTION_SQUEEZE",
 }
 INSUFFICIENT = "INSUFFICIENT_DATA"
+CLASSIFIED = "CLASSIFIED"
+
+
+@dataclass(frozen=True)
+class RegimeDiagnostic:
+    """Why a classification is unavailable, and what to do about it.
+
+    Observational only: it never changes the regime, the gate, eligibility or
+    dispatch. It exists so an operator is told the missing input and the
+    remedy instead of a bare ``INSUFFICIENT_DATA``.
+    """
+    code: str
+    missing: Tuple[str, ...]
+    detail: str
+    action: str
+
+    def as_dict(self) -> Dict[str, object]:
+        return {
+            "code": self.code,
+            "missing": list(self.missing),
+            "detail": self.detail,
+            "action": self.action,
+        }
+
+
+def _classified() -> RegimeDiagnostic:
+    return RegimeDiagnostic(
+        CLASSIFIED, (), "A G1–G6 rule matched on the latest closed bar.", "")
+
+
+def _bars_eta(count: int) -> str:
+    minutes = max(0, count) * BAR_SECONDS // 60
+    hours, rest = divmod(minutes, 60)
+    if hours and rest:
+        return "{0}h {1}m".format(hours, rest)
+    if hours:
+        return "{0}h".format(hours)
+    return "{0}m".format(rest)
 
 
 @dataclass(frozen=True)
@@ -102,17 +140,19 @@ class RegimeEvaluation:
     atr_percentile: Optional[Decimal]
     bbw_percentile: Optional[Decimal]
     in_squeeze: bool
+    diagnostic: Optional[RegimeDiagnostic] = None
 
 
-def _insufficient(bar_count: int) -> RegimeEvaluation:
+def _insufficient(bar_count: int, diagnostic: RegimeDiagnostic) -> RegimeEvaluation:
     return RegimeEvaluation(
         regime_id=None,
         regime_name=INSUFFICIENT,
-        gate_matched="G0",
+        gate_matched="G0" if diagnostic.code not in ("NO_MATCH",) else "G7",
         bar_count=bar_count,
         adx=None, plus_di=None, minus_di=None, ema_20=None, ema_slope=None,
         atr_14=None, atr_percentile=None, bbw_percentile=None,
-        in_squeeze=False)
+        in_squeeze=False,
+        diagnostic=diagnostic)
 
 
 def _sma(values: Sequence[Decimal], period: int) -> List[Optional[Decimal]]:
@@ -255,8 +295,15 @@ def _percentile(values: Sequence[Decimal], fraction: Decimal) -> Decimal:
 
 def compute_features(bars: Sequence[Bar]) -> Optional[RegimeFeatures]:
     """Compute one completed-bar feature snapshot, or ``None`` if unavailable."""
+    features, _missing = compute_features_with_missing(bars)
+    return features
+
+
+def compute_features_with_missing(
+        bars: Sequence[Bar]) -> Tuple[Optional[RegimeFeatures], Tuple[str, ...]]:
+    """Feature snapshot plus the names of any inputs that were unavailable."""
     if len(bars) < WARMUP_BARS:
-        return None
+        return None, ("warmup_bars",)
     closes = [bar.close for bar in bars]
     highs = [bar.high for bar in bars]
     lows = [bar.low for bar in bars]
@@ -284,18 +331,30 @@ def compute_features(bars: Sequence[Bar]) -> Optional[RegimeFeatures]:
             bb_upper, bb_lower, bb_middle, bbw = upper, lower, middle, width
 
     last = len(bars) - 1
-    required = (ema20[last], atr14[last], atr20[last], plus_di[last],
-                minus_di[last], adx[last], sma20[last], volume_sma20[last])
-    if any(value is None or not value.is_finite() for value in required):
-        return None
-    if len(atr14) < 6 or atr14[last - 5] is None or ema20[last - 4] is None:
-        return None
+    required = {
+        "ema_20": ema20[last],
+        "atr_14": atr14[last],
+        "atr_20": atr20[last],
+        "plus_di": plus_di[last],
+        "minus_di": minus_di[last],
+        "adx": adx[last],
+        "sma_20": sma20[last],
+        "volume_sma_20": volume_sma20[last],
+    }
+    missing = [name for name, value in required.items()
+               if value is None or not value.is_finite()]
+    if missing:
+        return None, tuple(missing)
+    if len(atr14) < 6 or atr14[last - 5] is None:
+        return None, ("atr_14_history",)
+    if ema20[last - 4] is None:
+        return None, ("ema_20_history",)
 
     atr_population = [value for value in atr14 if value is not None]
     if len(atr_population) < MIN_ATR_SAMPLES:
-        return None
+        return None, ("atr_percentile_population",)
     if len(bbw_series) < 2:
-        return None
+        return None, ("bbw_history",)
     atr_percentile = _percentile_rank(atr_population, atr14[last])
     bbw_p20 = _percentile(bbw_series, Decimal("0.20"))
     bbw_p80 = _percentile(bbw_series, Decimal("0.80"))
@@ -331,7 +390,7 @@ def compute_features(bars: Sequence[Bar]) -> Optional[RegimeFeatures]:
         atr_contracting=atr14[last] < atr14[last - 5],
         flat_ma=flat_ma,
         in_squeeze=bb_upper < kc_upper and bb_lower > kc_lower,
-    )
+    ), ()
 
 
 def classify_features(features: RegimeFeatures) -> Tuple[Optional[str], str]:
@@ -364,28 +423,124 @@ def classify_features(features: RegimeFeatures) -> Tuple[Optional[str], str]:
     return None, "G7"
 
 
+def _number(value: Optional[Decimal]) -> str:
+    return "—" if value is None else "{0:.1f}".format(value)
+
+
+def no_match_diagnostic(features: RegimeFeatures) -> RegimeDiagnostic:
+    """Explain why G1–G6 did not match, with the nearest failing condition."""
+    adx = features.adx
+    atr = features.atr_percentile
+    if adx < Decimal(20):
+        if Decimal(35) <= atr <= Decimal(65):
+            return RegimeDiagnostic(
+                "NO_MATCH",
+                ("range_definition",),
+                "ADX {0} is below 20, but ATR percentile {1} sits inside the "
+                "35–65 transition band.".format(_number(adx), _number(atr)),
+                "The 35–65 band is intentionally unclassified. Wait for the "
+                "ATR percentile to leave the band, or for a trend or breakout "
+                "rule to fire; entries stay blocked meanwhile.")
+        if not features.flat_ma:
+            return RegimeDiagnostic(
+                "NO_MATCH",
+                ("flat_moving_averages",),
+                "ADX {0} and ATR percentile {1} qualify for a range, but the "
+                "EMA20 is not flat.".format(_number(adx), _number(atr)),
+                "REG-03 requires flat moving averages. Wait for consolidation "
+                "or for a directional rule to fire.")
+        return RegimeDiagnostic(
+            "NO_MATCH",
+            ("regime_conditions",),
+            "ADX {0} and ATR percentile {1} match no frozen rule.".format(
+                _number(adx), _number(atr)),
+            "No action is required; the next closed bar is evaluated.")
+    if adx < Decimal(25):
+        return RegimeDiagnostic(
+            "NO_MATCH",
+            ("trend_strength",),
+            "ADX {0} sits in the 20–25 dead zone: too weak for a trend rule "
+            "(ADX ≥ 25) and too strong for a range rule (ADX < 20).".format(
+                _number(adx)),
+            "Wait for ADX to leave the 20–25 band. This is a fail-closed "
+            "transition, not missing data.")
+    unmet: List[str] = []
+    if features.plus_di - features.minus_di < Decimal(7) and \
+            features.minus_di - features.plus_di < Decimal(7):
+        unmet.append("directional spread +DI/−DI below 7")
+    if not (features.close > features.ema_20 or features.close < features.ema_20):
+        unmet.append("close sits exactly on EMA20")
+    if features.ema_slope == 0:
+        unmet.append("EMA20 slope is flat")
+    return RegimeDiagnostic(
+        "NO_MATCH",
+        tuple(unmet) or ("trend_conditions",),
+        "ADX {0} is trending (≥ 25) but the trend rule is incomplete: "
+        "{1}.".format(_number(adx), "; ".join(unmet) or "conditions unmet"),
+        "Wait for the directional/spread conditions to align; no trade is "
+        "taken on a partial trend.")
+
+
 def evaluate_regime(bars: Iterable[Bar],
                     feed_latency_ms: Optional[float] = 0.0) -> RegimeEvaluation:
     """Evaluate the latest closed bar. Invalid/incomplete data returns G0."""
     try:
         ordered = sorted(list(bars), key=lambda bar: bar.candle_open_at)
     except (TypeError, AttributeError):
-        return _insufficient(0)
+        return _insufficient(0, RegimeDiagnostic(
+            "NO_BARS", ("closed_5m_bars",),
+            "The candle ring could not be ordered; no closed bar is usable.",
+            "Check the feed and retry on the next closed bar."))
     if not ordered:
-        return _insufficient(0)
-    if len({bar.candle_open_at for bar in ordered}) != len(ordered):
-        return _insufficient(len(ordered))
-    if any(not isinstance(bar, Bar) or not bar.valid() for bar in ordered):
-        return _insufficient(len(ordered))
+        return _insufficient(0, RegimeDiagnostic(
+            "NO_BARS", ("closed_5m_bars",),
+            "No closed 5-minute bar has been received yet.",
+            "Start the engine/feed and wait for the first closed bar "
+            "(up to 5 minutes)."))
+    unique = {bar.candle_open_at for bar in ordered}
+    if len(unique) != len(ordered):
+        return _insufficient(len(ordered), RegimeDiagnostic(
+            "DUPLICATE_BARS", ("unique_candle_open_at",),
+            "{0} duplicate candle open times in {1} bars.".format(
+                len(ordered) - len(unique), len(ordered)),
+            "The feed replayed a bar. The next closed bar is evaluated; if it "
+            "persists, reconnect the public socket."))
+    invalid = sum(1 for bar in ordered
+                  if not isinstance(bar, Bar) or not bar.valid())
+    if invalid:
+        return _insufficient(len(ordered), RegimeDiagnostic(
+            "INVALID_BARS", ("valid_ohlcv",),
+            "{0} of {1} bars are malformed (non-finite or OHLC-inconsistent)."
+            .format(invalid, len(ordered)),
+            "Reject the malformed rows; 7-day hydration retries them on the "
+            "next sweep."))
     if feed_latency_ms is None or feed_latency_ms > FEED_LATENCY_LIMIT_MS:
-        return _insufficient(len(ordered))
+        observed = ("unknown" if feed_latency_ms is None
+                    else "{0:.1f}s".format(feed_latency_ms / 1000.0))
+        return _insufficient(len(ordered), RegimeDiagnostic(
+            "FEED_STALLED", ("feed_latency",),
+            "Public feed latency is {0}, above the {1:.1f}s gate.".format(
+                observed, FEED_LATENCY_LIMIT_MS / 1000.0),
+            "Wait for the socket to reconnect or check the network; entries "
+            "stay blocked while the feed is stale."))
     rolling = ordered[-MAX_BARS:]
     if len(rolling) < WARMUP_BARS:
-        return _insufficient(len(rolling))
+        need = WARMUP_BARS - len(rolling)
+        return _insufficient(len(rolling), RegimeDiagnostic(
+            "WARMUP", ("warmup_bars",),
+            "Warm-up is {0}/{1} closed bars; {2} more are needed "
+            "(about {3}).".format(len(rolling), WARMUP_BARS, need,
+                                  _bars_eta(need)),
+            "Hydration or the live feed will fill the ring. No entries until "
+            "160 bars are present."))
 
-    features = compute_features(rolling)
+    features, missing = compute_features_with_missing(rolling)
     if features is None:
-        return _insufficient(len(rolling))
+        return _insufficient(len(rolling), RegimeDiagnostic(
+            "INDICATORS_UNAVAILABLE", missing,
+            "Indicators are undefined: {0}.".format(", ".join(missing)),
+            "The ring is too short or a price series is flat at zero. Wait for "
+            "more closed bars; the next sweep retries."))
     regime_id, gate = classify_features(features)
     if regime_id is None:
         return RegimeEvaluation(
@@ -402,6 +557,7 @@ def evaluate_regime(bars: Iterable[Bar],
             atr_percentile=features.atr_percentile,
             bbw_percentile=features.bbw_percentile,
             in_squeeze=features.in_squeeze,
+            diagnostic=no_match_diagnostic(features),
         )
     return RegimeEvaluation(
         regime_id=regime_id,
@@ -417,12 +573,14 @@ def evaluate_regime(bars: Iterable[Bar],
         atr_percentile=features.atr_percentile,
         bbw_percentile=features.bbw_percentile,
         in_squeeze=features.in_squeeze,
+        diagnostic=_classified(),
     )
 
 
 __all__ = [
     "MAX_BARS", "WARMUP_BARS", "MIN_ATR_SAMPLES", "BAR_SECONDS",
-    "FEED_LATENCY_LIMIT_MS", "REGIME_NAMES", "INSUFFICIENT", "Bar",
-    "RegimeFeatures", "RegimeEvaluation", "compute_features",
-    "classify_features", "evaluate_regime",
+    "FEED_LATENCY_LIMIT_MS", "REGIME_NAMES", "INSUFFICIENT", "CLASSIFIED",
+    "Bar", "RegimeDiagnostic", "RegimeFeatures", "RegimeEvaluation",
+    "compute_features", "compute_features_with_missing", "classify_features",
+    "no_match_diagnostic", "evaluate_regime",
 ]

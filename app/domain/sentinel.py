@@ -17,7 +17,9 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Any, Dict, Mapping, Optional
 
-UNDERLYINGS = frozenset({"BTC", "ETH"})
+from app.domain import universe
+
+UNDERLYINGS = universe.UNDERLYINGS
 MULTIPLIER_SCALE = 100_000_000
 
 

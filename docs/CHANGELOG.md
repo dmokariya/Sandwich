@@ -4,6 +4,123 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — REGIME DIAGNOSTICS INSTEAD OF A BARE INSUFFICIENT_DATA
+
+### Added
+
+- `app/domain/regimes.py`: `RegimeDiagnostic(code, missing, detail, action)` on
+  every `RegimeEvaluation`. The fail-closed state now names the cause and the
+  remedy: `NO_BARS`, `WARMUP` (`n/160` plus estimated wait), `FEED_STALLED`
+  (observed latency vs the 5.0 s gate), `DUPLICATE_BARS`, `INVALID_BARS`,
+  `INDICATORS_UNAVAILABLE` (named indicators), `NO_MATCH` (nearest failing
+  condition: 20–25 ADX dead zone, the 35–65 ATR transition band, non-flat
+  averages, missing direction) and `CLASSIFIED`.
+- `app/orchestrator.py`: the per-underlying diagnostic is persisted in
+  `market_regime_history.indicators_json` and exposed in telemetry as
+  `scan.diagnostic`, `scan.regime_code` and `scan.underlyings`.
+- `app/web.py`: `latest_regime()` returns the persisted diagnostic and a
+  `NO_BARS` default when no evaluation exists.
+- Dashboard: the regime badge shows the specific code, and a hint strip under
+  Market Dials prints the detail, missing inputs and the action. No polling,
+  no innerHTML, no fabricated state.
+- `tests/unit/test_regime_diagnostics.py` (12 tests) and a dashboard
+  integration test for the persisted round-trip.
+
+### Changed
+
+- `MARKET_REGIMES.md` `1.2.0-LOCKED`: documents the diagnostic contract. The
+  state names, gates, thresholds and dispatch rules are unchanged; the
+  diagnostic is observational only.
+
+---
+
+## 2026-11-19 — OWNER AMENDMENT 1.3.0 — UNIVERSE REGISTER AND LIQUIDITY GATE
+
+### Added
+
+- `SANDWICH_CONSTITUTION.md` `1.3.0-LOCKED`: Article IV §4.5 replaced by a
+  pinned **verified-chain register** (Annex A) plus the exact permitted role of
+  perpetual futures; new **§4.6 Liquidity Gate L-1…L-7**; new **§4.7 runtime
+  universe immutability**; Article IX §9.2 corrected to the venue's real
+  settlement times (BTC/ETH options **12:00 UTC / 17:30 IST**, XAUT 16:00 UTC)
+  read from `expiry_at`; Schedule A now cites ADR-012 and Annex A; Schedule B
+  gains the three enforcement rows; Annex A (`A-1.0`) registers options on BTC
+  and ETH and hedge-only perpetuals on BTC, ETH, SOL and XRP. Owner decision:
+  Variant B-0 — exactly 20 strategies and 120 buckets preserved.
+- `app/domain/universe.py`: single frozen register (`OPTION_UNDERLYINGS`,
+  `HEDGE_UNDERLYINGS`, `UNDERLYINGS`, `PERPETUAL_SYMBOLS`,
+  `normalize_underlying`). `delta_client`, `matcher`, `sentinel`, `bootstrap`
+  and `orchestrator` now read it instead of local BTC/ETH tuples.
+- `app/engine/pipeline.py`: `LiquidityConfig`, `LiquidityVerdict`,
+  `LiquidityGate` and `SETTLEMENT_BUFFER`. The resolver enforces L-1 (expiry
+  beyond the 15-minute buffer), L-2 (two-sided quote), L-3 (spread ≤ 5 bps of
+  the underlying index, not of the premium), L-4 (top-of-book size covers the
+  leg quantity), L-5 (expiry turnover ≥ 1,000,000 USD and OI ≥ 250,000 USD),
+  L-6 (leg OI ≥ the lower of 50,000 USD and 25% of `L_max`) and exposes L-7 for
+  perpetual hedges. Rejections are reported with their `L-*` id in the cycle's
+  veto list; a failing leg skips the parent and is never substituted.
+- `app/adapters/delta_client.py`: `Ticker` now carries
+  `turnover_24h_micro_usdt`, `open_interest_micro_usdt`, `bid_size_contracts`
+  and `ask_size_contracts`, parsed from the public ticker. Missing values fail
+  the Gate closed; they are never defaulted.
+- `db/migrations/003_underlying_check.sql` (generated): widens the four
+  `underlying` CHECK constraints to `('BTC','ETH','SOL','XRP')` by
+  copy-and-rename, recreating every index and trigger.
+- `tests/unit/test_liquidity_gate.py`: 20 tests covering L-2…L-7, exact
+  underlying tokenisation, ticker liquidity parsing, resolver rejection and the
+  settlement-buffer rule.
+
+### Changed
+
+- `DATABASE_SCHEMA.md` `3.2.0-LOCKED`: register list in §2.1, corrected
+  settlement line §2.3, widened CHECKs in §3 and §6, §6.1 amended to permit the
+  one-time table rebuild under amendment 1.3.0, new §6.2 owning migration 003.
+- `RISK_MANAGEMENT.md` `1.8.0-LOCKED`: new §2B Liquidity Gate; Gate 3 includes
+  `HedgeMargin` read from venue `initial_margin`; Gate 4 is per-underlying and
+  counts a perpetual as `±1 × multiplier`; Gate 8 funding drag is frozen but
+  reserved (dormant until perpetual execution exists); §4 settlement corrected;
+  §5.1 funding is `ROUND_HALF_UP`, hedge-only and booked to the parent; evaluation
+  order is now `L-1…L-7 → fees/funding → Gate 1…Gate 7`.
+- `MARKET_REGIMES.md` `1.1.0-LOCKED`: per-underlying `MarketView` isolation,
+  no cross-underlying percentile pooling, audit key clarified as the ring
+  symbol (never an option contract).
+- `ARCHITECTURE.md`, `PROJECT_OVERVIEW.md`, `AGENTS.md`,
+  `EXECUTION_SPECIFICATION.md`: withdrawn the fixed 08:00 UTC settlement claim
+  in favour of the instrument's published expiry, added the Liquidity Gate step
+  to proposal resolution, and replaced the BTC/ETH-only schema claim with the
+  Annex A register. `DECISIONS.md`: new ADR-013 recording the amendment.
+- `app/db.py`: `MIGRATION_003` plus `universe_widening_needed()`, which checks
+  **all four** register tables; migration 003 runs inside one
+  `BEGIN IMMEDIATE` transaction and rolls back on failure; `verify_schema`
+  fails closed if any register table still rejects the register.
+- `app/adapters/delta_client.py`: `_underlying()` now matches the exact asset
+  token. The prefix rule filed `ETHFIUSD` as `ETH` (the live database carried
+  two ETH perpetuals as a result); `ETHFI`, `ETHBTC` and other prefixes are now
+  rejected.
+- `tools/ci/sync_schema.py`, `tools/ci/verify.py`,
+  `tests/doctrine/test_governance.py`: migration 003 registered, generated and
+  verified.
+
+### Fixed
+
+- A concurrently running `app.main` daemon applied an early, non-transactional
+  draft of migration 003 and stopped between the `positions` and
+  `market_candles` rebuilds, leaving `positions_003` behind and two of four
+  tables widened. The daemon was stopped, the database was repaired in place
+  (957 instruments and 4,032 candles preserved, `PRAGMA integrity_check` ok),
+  and the guard was widened so a partial application can never again be
+  mistaken for a finished migration. The migration is now single-transaction.
+
+### Not done (deliberate)
+
+- Perpetual **execution** and funding accrual are authorised but not yet wired:
+  `matcher` still accepts only CALL/PUT legs, so no perp hedge can dispatch.
+  This is Phase 6 work and is not implied by the amendment.
+- No altcoin option chain exists on this venue, so the option universe remains
+  BTC and ETH; SOL and XRP are registered for future hedge use only.
+
+---
+
 ## 2026-11-19 — ATM STRIKE-WIDTH RESOLUTION FIX
 
 ### Fixed

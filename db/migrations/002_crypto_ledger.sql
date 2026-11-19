@@ -57,7 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_score_events_bucket
 CREATE TABLE IF NOT EXISTS market_candles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH')),
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
     candle_open_at TEXT NOT NULL,
     open_micro_usdt INTEGER NOT NULL CHECK (open_micro_usdt > 0),
     high_micro_usdt INTEGER NOT NULL CHECK (high_micro_usdt > 0),
@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS orders (
     order_id TEXT PRIMARY KEY,
     trade_id TEXT NOT NULL,
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH')),
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
     side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     limit_price_micro_usdt INTEGER CHECK (limit_price_micro_usdt IS NULL OR limit_price_micro_usdt > 0),

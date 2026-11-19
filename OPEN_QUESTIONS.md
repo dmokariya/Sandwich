@@ -63,7 +63,7 @@ Crypto trades **24/7/365**.
 | Clock | Boundary | Purpose |
 |---|---|---|
 | Synthetic accounting epoch | 00:00 UTC daily (05:30 IST) | Ledger seal, risk-day reset, reporting |
-| Option settlement | 08:00 UTC per expiry cycle (13:30 IST) | Expiry settlement/close |
+| Option settlement | The instrument's published expiry (BTC/ETH 12:00 UTC / 17:30 IST at ratification) | Expiry settlement/close |
 | Perpetual funding | 00:00, 08:00, 16:00 UTC | Funding accrual |
 
 No daily market close, no forced daily liquidation, no blanket overnight ban.
@@ -204,7 +204,7 @@ specification.
 
 **Question:** What is the exact settlement flow for an option held to expiry,
 including auto-settlement, ledger posting and audit evidence? What happens if the
-process is down at 08:00 UTC?
+process is down at the instrument's expiry time?
 
 **Current position:** expiry settlement is mandatory; offline settlement recovery
 is open.

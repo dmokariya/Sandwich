@@ -235,7 +235,10 @@ class StructuralAndResolverTests(unittest.TestCase):
         tickers = {name: Ticker(
             name, 1_000_000, 100_000_000, 9_900, 10_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
-            vega_micro_usdt=1_000_000, iv=Decimal("0.5")) for name in names}
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
+            turnover_24h_micro_usdt=2_000_000_000_000,
+            open_interest_micro_usdt=300_000_000_000,
+            bid_size_contracts=1_000, ask_size_contracts=1_000) for name in names}
         books = {name: book(name) for name in names}
         resolver = pipeline.ForwardProposalResolver(
             self.conn, tickers=tickers)
@@ -270,7 +273,10 @@ class StructuralAndResolverTests(unittest.TestCase):
         tickers = {name: Ticker(
             name, 1_000_000, 100_000_000, 9_900, 10_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
-            vega_micro_usdt=1_000_000, iv=Decimal("0.5"))
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
+            turnover_24h_micro_usdt=2_000_000_000_000,
+            open_interest_micro_usdt=300_000_000_000,
+            bid_size_contracts=1_000, ask_size_contracts=1_000)
             for name in strikes}
         books = {name: book(name) for name in strikes}
         resolver = pipeline.ForwardProposalResolver(
@@ -297,7 +303,10 @@ class StructuralAndResolverTests(unittest.TestCase):
         ticker = Ticker(
             symbol, 1_000_000, 100_000_000, 9_900, 10_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
-            vega_micro_usdt=1_000_000, iv=Decimal("0.5"))
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
+            turnover_24h_micro_usdt=2_000_000_000_000,
+            open_interest_micro_usdt=300_000_000_000,
+            bid_size_contracts=1_000, ask_size_contracts=1_000)
         resolver = pipeline.ForwardProposalResolver(
             self.conn, tickers={symbol: ticker})
         resolver.current_time_utc = now()
@@ -318,7 +327,10 @@ class StructuralAndResolverTests(unittest.TestCase):
         tickers = {name: Ticker(
             name, 1_000_000, 100_000_000, 9_900, 10_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
-            vega_micro_usdt=1_000_000, iv=Decimal("0.5"))
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
+            turnover_24h_micro_usdt=2_000_000_000_000,
+            open_interest_micro_usdt=300_000_000_000,
+            bid_size_contracts=1_000, ask_size_contracts=1_000)
             for name in (btc, "C-BTC-101000-261231", eth,
                          "C-ETH-101000-261231")}
         books = {name: book(name) for name in tickers}
@@ -344,7 +356,10 @@ class StructuralAndResolverTests(unittest.TestCase):
         ticker = Ticker(
             symbol, 1_000_000, 100_000_000, 9_900, 10_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
-            vega_micro_usdt=1_000_000, iv=Decimal("0.5"))
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
+            turnover_24h_micro_usdt=2_000_000_000_000,
+            open_interest_micro_usdt=300_000_000_000,
+            bid_size_contracts=1_000, ask_size_contracts=1_000)
         resolver = pipeline.ForwardProposalResolver(
             self.conn, tickers={symbol: ticker})
         resolver.current_time_utc = now()

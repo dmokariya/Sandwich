@@ -76,7 +76,8 @@ These rules apply to every agent working in this repository.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;
-  option settlement is 08:00 UTC; perpetual funding is 00:00/08:00/16:00 UTC.
+  option settlement is the instrument's published expiry (BTC/ETH 12:00 UTC /
+  17:30 IST at ratification); perpetual funding is 00:00/08:00/16:00 UTC.
   Multi-day holds are permitted; expired options must settle.
 - Never reintroduce legacy venue vocabulary into tracked files.
 - Do not add background threads, timers, pollers or client-side polling loops.

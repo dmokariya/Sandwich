@@ -1,8 +1,8 @@
 # SANDWICH — MARKET REGIMES
 
 **Document ID:** `DOC-SW-REG-001`  
-**Version:** `1.0.0-LOCKED`  
-**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
+**Version:** `1.2.0-LOCKED`
+**Status:** `PERMANENT — MULTI-UNDERLYING REGIME ISOLATION`
 **Authority:** Article V and the G0–G7 waterfall.
 
 This document freezes the six canonical crypto regimes and the deterministic
@@ -39,9 +39,19 @@ the first true rule wins. A regime is never inferred from missing data.
 | Feed latency gate | ≤ 5.0 seconds |
 | Forming bars | Prohibited |
 | Idempotency | Unique `(instrument_symbol, candle_open_at)` |
+| Regime scope | One independent `MarketView` per Annex A underlying |
+| Cross-underlying pooling | Prohibited: no shared percentile, no shared warm-up |
+| Entries | Blocked for an underlying whose own view is `INSUFFICIENT_DATA` |
 
 A full day is 288 five-minute bars. A week is 2,016 bars. Any older row is
 rejected at ingest and purged by the epoch retention job.
+
+Each Annex A underlying carries its own five-minute ring, its own 2,016-bar
+window and its own 160-bar warm-up. Percentiles, ATR populations and indicator
+state are computed per underlying and are never pooled. A missing or short ring
+blocks new entries for that underlying only; it does not block another
+underlying and it never blocks an exit. At ratification only BTC and ETH carry
+an option chain, so only their views can produce option candidates.
 
 ---
 
@@ -67,8 +77,9 @@ rejected at ingest and purged by the epoch retention job.
 | `ATR_contracting` | `ATR14[t] < ATR14[t−5]` |
 | `Flat_MA` | `|EMA20[t] − EMA20[t−3]| / Close < 0.001` |
 
-Percentile thresholds are computed on BTC/ETH's own seven-day distribution. No
-external volatility index is used.
+Percentile thresholds are computed on each underlying's own seven-day
+distribution. No cross-underlying pooling and no external volatility index is
+used.
 
 ---
 
@@ -92,6 +103,23 @@ reason = ADEQUACY_GATE
 ```
 
 No trading label is emitted. New entries are blocked.
+
+Every non-classified evaluation also carries a machine-readable diagnostic so an
+operator is told the missing input and the remedy instead of a bare state:
+
+| Code | Meaning | Example action |
+|---|---|---|
+| `NO_BARS` | no closed bar in the ring | start the feed; wait up to 5 minutes |
+| `WARMUP` | fewer than 160 closed bars | detail reports `n/160` and the estimated wait |
+| `FEED_STALLED` | latency above 5.0 s or unknown | wait for reconnect; check the network |
+| `DUPLICATE_BARS` | replayed candle open time | reconnect if it persists |
+| `INVALID_BARS` | non-finite or OHLC-inconsistent bars | hydration retries on the next sweep |
+| `INDICATORS_UNAVAILABLE` | named indicators are undefined | wait for more closed bars |
+| `NO_MATCH` | G1–G6 did not match | names the nearest failing condition (ADX dead zone, 35–65 ATR band, flat averages, direction) |
+| `CLASSIFIED` | a rule matched | — |
+
+The diagnostic is observational. It never changes the regime, the gate, strategy
+eligibility, sizing or dispatch; it only explains the fail-closed state.
 
 ### G1 — `REG-06` VOLATILITY_CONTRACTION_SQUEEZE
 
@@ -202,7 +230,8 @@ then:
 2. set `regime_id = NULL`;
 3. block new entries;
 4. preserve existing position exits and risk management;
-5. write an audit record with the failure reason.
+5. write an audit record with the failure reason and its diagnostic
+   (`code`, `missing`, `detail`, `action`) inside `indicators_json`.
 
 No synthetic bar, interpolation or inferred regime is permitted.
 
@@ -218,5 +247,8 @@ matched_rule (G0…G7), bars_5m, feed_latency_ms,
 indicators_json, previous_regime_id, transition_flag, evaluated_at
 ```
 
-The unique key is `(instrument_symbol, candle_open_at)`. Replaying the same
-closed bar is idempotent and cannot double-score a trade.
+The unique key is `(instrument_symbol, candle_open_at)`. Here
+`instrument_symbol` is the underlying's five-minute ring symbol (`BTCUSD`,
+`ETHUSD`, …), never an option contract, so one regime is never duplicated across
+the strikes of a chain. Replaying the same closed bar is idempotent and cannot
+double-score a trade.

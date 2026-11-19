@@ -1,9 +1,9 @@
 # SANDWICH — CONSTITUTION
 
 **Document ID:** `DOC-SW-CONST-001`  
-**Version:** `1.2.0-LOCKED`  
-**Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
-**Phase:** `0.3.2-INIT — ECONOMIC R-MULTIPLE AMENDMENT`
+**Version:** `1.3.0-LOCKED`
+**Status:** `PERMANENT — UNIVERSE AND LIQUIDITY GATE`
+**Phase:** `0.4.0-INIT — VERIFIED-CHAIN UNIVERSE`
 
 This document is the supreme law of Sandwich. It is permanent and inviolable.
 No developer, sub-agent, configuration flag or future module may override,
@@ -92,9 +92,47 @@ is the absolute worst-case contract loss `L_max`.
 **4.4** No strategy may be added, removed, retired or replaced at runtime. A
 negative score never culls a strategy.
 
-**4.5** BTC and ETH options are the strategy universe. Perpetual futures may be
-used only as reference pricing or synthetic delta hedge, never as a standalone
-directional strategy.
+**4.5** The strategy universe is governed by this Article and by the verified
+register in Annex A.
+
+**(1) Option universe.** An underlying is eligible for option strategies only if
+the venue lists a live, operational, two-sided European chain on it and the
+owner has pinned that underlying in Annex A. At ratification Annex A contains
+`BTC` and `ETH`; `XAUT` is deferred and not authorised. A listed chain that is
+absent from Annex A is not tradable.
+
+**(2) Perpetual role.** A perpetual future may be used only as reference
+pricing or as a hedge leg of an option parent from Annex A, sized to reduce net
+delta toward zero. A perpetual may not be the sole instrument of a parent
+trade, carry a directional thesis, or form a standalone carry or basis book.
+Funding paid or received on a permitted hedge leg accrues to the parent trade's
+net realised P&L and to no separate ledger account.
+
+**(3) Settlement.** Options are European and cash-settled at the venue's
+published expiry for that instrument. Settlement is read from `expiry_at`; no
+fixed clock time is assumed.
+
+**(4) No implied expansion.** Listing on the venue, inclusion in a watchlist, or
+a passing liquidity test never authorises a contract. Authorisation is Annex A
+AND §4.6.
+
+**4.6** No candidate may reach the Sentinel or the matcher unless every leg
+passes the frozen Liquidity Gate in `RISK_MANAGEMENT.md` §2B: instrument listed
+and operational beyond the 15-minute settlement buffer; a two-sided quote whose
+top-of-book resting size covers the required quantity; a quoted spread at or
+below 5 bps of the underlying index; expiry turnover and open interest above
+the frozen minima; leg open interest above the frozen minimum; and, for
+perpetuals, the frozen turnover, open-interest, spread and funding bounds. An
+unmeasurable leg fails closed. The Gate selects contracts; it never sizes,
+scores or orders them. Its thresholds are frozen in `RISK_MANAGEMENT.md` and
+change only by owner amendment.
+
+**4.7** The universe may change only by an owner amendment to Annex A followed
+by `make pin`. No environment variable, database row, feed message, score,
+diagnostic, service flag or runtime state may add, remove or substitute an
+underlying or contract class. A boot that finds Annex A inconsistent with the
+code's accepted underlyings, or with the database's `underlying` constraints,
+fails closed.
 
 ---
 
@@ -200,8 +238,11 @@ fails, returns NaN or is indeterminate, Layer 4 defaults to `FAIL-CLOSED`.
 
 **9.1** Crypto trades 24/7/365. There is no arbitrary 15:15 IST cash square-off.
 
-**9.2** Trades are governed by dynamic **08:00 UTC (13:30 IST)** Delta Exchange
-settlement expiries and the mandatory maximum holding horizon below.
+**9.2** Trades are governed by the venue's published settlement expiry for the
+specific instrument and by the mandatory maximum holding horizon below. At
+ratification Delta Exchange India settles BTC and ETH options at **12:00 UTC
+(17:30 IST)** and XAUT options at **16:00 UTC**; the value is read from the
+instrument's own `expiry_at`, never assumed from a fixed clock time.
 
 **9.3** Maximum holding horizon by strategy family:
 
@@ -260,7 +301,8 @@ a busy port is a hard exit.
 | `RISK_MANAGEMENT.md` | Layer 4 gates, max holding horizons, fees |
 | `MARKET_REGIMES.md` | Six regimes and G0–G7 waterfall |
 | `DATABASE_SCHEMA.md` | Canonical DDL and frozen ledger contracts |
-| `DECISIONS.md` | ADR-001 to ADR-010 |
+| `DECISIONS.md` | ADR-001 to ADR-012 |
+| Annex A (this document) | Verified instrument universe register |
 
 When a subsidiary document conflicts with this Constitution, this Constitution
 wins and the subsidiary document must be amended.
@@ -281,6 +323,63 @@ wins and the subsidiary document must be amended.
 | VIII | Fail-closed sentinel; append-only `risk_events` |
 | IX | Family horizon table; settlement buffer; expiry guard |
 | X | Power guard, zero-socket check, port pin |
+| IV §4.5 | Annex A register check at boot; underlying allowlist parity test |
+| IV §4.6 | Liquidity Gate unit tests; resolver rejects an ungated leg |
+| IV §4.7 | Manifest pin; no runtime universe-write path |
+
+---
+
+## ANNEX A — VERIFIED INSTRUMENT UNIVERSE REGISTER
+
+**Register version:** `A-1.0`
+**Ratified:** 2026-11-19 with amendment `1.3.0`
+**Evidence:** public-feed audit `DOC-SW-AUDIT-001`
+
+A contract is tradable only if it appears in A.1 or A.2 **and** passes the
+Liquidity Gate in §4.6. A.3 is explicitly not authorised.
+
+### A.1 Option underlyings (European, cash-settled)
+
+| Underlying | Chain | Verified expiries | Front-expiry 24h turnover | Front OI | Gate |
+|---|---|---:|---:|---:|---|
+| BTC | `C-BTC-*`, `P-BTC-*` | 7 | 1,742,479,668 USD | 520,481,985 USD | PASS |
+| ETH | `C-ETH-*`, `P-ETH-*` | 7 | 302,089,473 USD | 145,992,966 USD | PASS |
+
+### A.2 Perpetual hedge underlyings
+
+Hedge or reference use only, per §4.5(2). No standalone perpetual thesis is
+authorised.
+
+| Underlying | Venue symbol | 24h turnover | OI | Spread | Gate |
+|---|---|---:|---:|---:|---|
+| BTC | `BTCUSD` | 1,354,406,801 USD | 48,512,821 USD | 0.08 bps | PASS |
+| ETH | `ETHUSD` | 573,275,652 USD | 28,103,982 USD | 0.28 bps | PASS |
+| SOL | `SOLUSD` | 99,970,528 USD | 14,507,034 USD | 1.49 bps | PASS |
+| XRP | `XRPUSD` | 10,992,678 USD | 2,796,386 USD | 2.06 bps | PASS |
+
+`SOL` and `XRP` have no listed option chain, so no option parent can currently
+exist to hedge. Their authorisation is a register decision for the post-Phase-6
+path; it does not create a tradeable candidate today.
+
+### A.3 Listed but NOT authorised
+
+| Underlying | Venue symbol | 24h turnover | Reason |
+|---|---|---:|---|
+| XAUT | `XAUTUSD` + options | — | chain exists but is outside the watchlist; 373 bps of premium spread; deferred |
+| DOGE | `DOGEUSD` | 1,717,270 USD | fails L-7 turnover |
+| BNB | `BNBUSD` | 1,319,344 USD | fails L-7 turnover |
+| HYPE | `HYPEUSD` | 521,187 USD | fails L-7 turnover/OI |
+| AVAX | `AVAXUSD` | 514,482 USD | fails L-7 turnover, 8.55 bps spread |
+| PEPE | `1000PEPEUSD` | 405,831 USD | fails L-7 turnover |
+| ADA | `ADAUSD` | 383,741 USD | fails L-7 turnover, 13.08 bps spread |
+| SUI | `SUIUSD` | 71,796 USD | fails L-7 turnover |
+| TRX | `TRXUSD` | 43,992 USD | fails L-7 turnover/OI |
+| POL | `POLUSD` | 34,560 USD | fails L-7 turnover/OI |
+| SHIB | `1000SHIBUSD` | 22,341 USD | fails L-7 turnover/OI, 7.84 bps spread |
+
+`BTC_INR`, `ETH_INR`, `SOL_INR` and `XRP_INR` are spot only: no derivative
+exists and spot is outside the engine. `USDTINR`, `USDCINR`, `USDCUSDT`,
+`BTCUSDC` and `ETHBTC` are not listed on this venue.
 
 ---
 
@@ -296,5 +395,35 @@ R-multiple economic classifier: WIN at `R_i >= +0.35`, SCRATCH in
 supersedes the raw P&L sign rule of amendment 1.1.0. The owner determined that
 sign-only classification lets fee noise and micro-paisa/micro-cent drift trigger
 score increments. The +10/−5 arithmetic, 120-bucket isolation, observational
-statistics and no-retirement rule are unchanged. `1.2.0-LOCKED` is absolute
-until the next owner amendment.
+statistics and no-retirement rule are unchanged.
+
+**Amendment 1.3.0 (2026-11-19).** Article IV §4.5 is replaced to define the
+instrument universe through a pinned verified-chain register (Annex A) rather
+than a hard-coded BTC/ETH pair, and to state the exact role permitted to
+perpetual futures. New §4.6 freezes the Liquidity Gate L-1…L-7 that forbids
+dispatch from any contract failing the depth, spread, open-interest or turnover
+tests in `RISK_MANAGEMENT.md` §2B. New §4.7 states that the universe may change
+only by owner amendment and never at runtime. Article IX §9.2 is corrected:
+Delta Exchange India settles BTC/ETH options at **12:00 UTC** and XAUT options
+at **16:00 UTC**, so settlement is read from each instrument's own `expiry_at`
+instead of a fixed 08:00 UTC assumption. Schedule A adds Annex A and corrects
+the ADR range to ADR-012. Schedule B gains the corresponding enforcement rows.
+
+**Rationale.** The owner requested expansion of the tradeable universe beyond
+BTC and ETH. A public-feed audit of all 1,323 live Delta Exchange India products
+(`DOC-SW-AUDIT-001`) found that (a) no altcoin option chain exists — options are
+listed only on BTC, ETH and XAUT; (b) fourteen watchlist underlyings have a
+perpetual, but only BTC, ETH, SOL and XRP clear 5M USD daily turnover, 1M USD
+open interest and a 5 bps spread; (c) the existing pipeline enforced no
+liquidity test at all, so a one-lot wide quote was a valid candidate. The
+amendment therefore expands what *may* be traded only where the venue and the
+Gate can prove tradability, and it makes the Gate a constitutional precondition
+rather than an implementation detail. The owner adopted Variant B-0: exactly 20
+strategies and 120 buckets are preserved; perpetuals remain hedge-only.
+
+**Non-effect.** This amendment adds no private endpoint, no credential, no
+order-routing path, no historical store and no strategy. It does not change the
+20-strategy count, the 120 buckets, the R-multiple bands, the 50-trade ceiling
+or the fail-closed Sentinel.
+
+`1.3.0-LOCKED` is absolute until the next owner amendment.

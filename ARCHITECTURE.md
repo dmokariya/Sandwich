@@ -29,7 +29,7 @@ The normative math is frozen in `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md` and
 | Settlement | USDT or INR as supported by the contract |
 | Trading calendar | 24/7/365 |
 | Synthetic epoch | 00:00 UTC daily |
-| Contract settlement | 08:00 UTC per expiry cycle |
+| Contract settlement | The instrument's published expiry (BTC/ETH 12:00 UTC at ratification) |
 | Funding | 00:00 / 08:00 / 16:00 UTC |
 | Strategy matrix | Exactly 20 strategies × 6 regimes = 120 buckets |
 | Memory | 7 calendar days; ≤ 2,016 five-minute bars |
@@ -175,7 +175,7 @@ Continuous trading ────────────────────�
   │ 00:00 UTC epoch open (05:30 IST)
   │      ledger seal, risk-day reset, daily report
   │
-  │ 08:00 UTC contract settlement (13:30 IST)
+  │ 12:00 UTC BTC/ETH option settlement (17:30 IST)
   │      expiring options settle/close; no expired contract carried
   │
   │ 16:00 UTC funding
@@ -188,7 +188,8 @@ Rules:
 
 1. No daily market open, close, entry blackout or forced liquidation.
 2. The synthetic accounting epoch is 00:00 UTC daily.
-3. Contract settlement follows the venue's expiry cycle at 08:00 UTC.
+3. Contract settlement follows each instrument's published expiry
+   (BTC/ETH 12:00 UTC at ratification).
 4. Perpetual funding accrues at 00:00, 08:00 and 16:00 UTC.
 5. Multi-day holds are permitted. Options settle at expiry; perps do not expire.
 6. An expired contract may never remain open.
@@ -677,7 +678,7 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 **STRAT-15 — Expiry-Day 0DTE Gamma Scalp**
 
 - Structure: long deep-ITM call or put (Δ 0.70–0.80), expiring at the next
-  08:00 UTC settlement.
+  12:00 UTC settlement.
 - Entry: expiry day, inside the configured pre-settlement window; `REG-01`,
   `REG-02` or `REG-05`; breakout from the active range with a volume spike.
 - Exit: +50% premium; stop at −25%; 25-minute hard time stop; trail to breakeven

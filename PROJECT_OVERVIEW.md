@@ -35,7 +35,7 @@ used to fit or optimise a strategy.
 | Symbol format | `C-BTC-90000-261120`, `P-ETH-3200-261120` |
 | Trading calendar | 24/7/365 |
 | Synthetic accounting epoch | 00:00 UTC daily (05:30 IST) |
-| Contract settlement | 08:00 UTC (13:30 IST) per expiry cycle |
+| Contract settlement | The instrument's published expiry (BTC/ETH 12:00 UTC / 17:30 IST) |
 | Perpetual funding | 00:00 / 08:00 / 16:00 UTC |
 | Overnight / multi-day holds | Permitted; contracts settle at expiry |
 | Strategy matrix | Exactly 20 strategies × 6 regimes = 120 buckets |
@@ -72,8 +72,9 @@ Crypto does not have a daily market close. Sandwich therefore uses two clocks:
 1. **Synthetic accounting epoch — 00:00 UTC daily.** The ledger is sealed, the
    risk day resets, daily reporting closes, and the next epoch opens. This is an
    accounting boundary, not a trading halt.
-2. **Contract settlement — 08:00 UTC per expiry cycle.** Expiring options are
-   settled or closed; no expired contract may be carried.
+2. **Contract settlement — the instrument's published expiry.** Expiring
+   options are settled or closed; no expired contract may be carried. At
+   ratification BTC/ETH options settle at 12:00 UTC (17:30 IST).
 
 Perpetual funding is accrued at **00:00, 08:00 and 16:00 UTC**. Funding is part of
 risk equity and P&L; it is not a cosmetic report line.
@@ -239,7 +240,7 @@ self-daemonize and never starts a second server.
 ## 12. SUCCESS CRITERIA
 
 - the five governance documents are mirrored byte-identically and hash-pinned;
-- the physical schema supports BTC/ETH symbols, settlement currencies and
+- the physical schema supports the Annex A register, settlement currencies and
   integer scales;
 - `make verify` and `make test` pass;
 - no legacy venue or broker residue remains in tracked files;

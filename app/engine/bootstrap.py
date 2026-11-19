@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Dict, Mapping, Optional
 
 from app.adapters.delta_client import Ticker
+from app.domain import universe
 from app.domain.sentinel import (
     OracleState, PortfolioState, SentinelError, normalize_delta)
 
@@ -271,7 +272,7 @@ def _trade_underlying(conn: sqlite3.Connection, trade_id: str) -> Optional[str]:
     row = conn.execute(
         "SELECT underlying FROM positions WHERE trade_id = ?"
         " ORDER BY id LIMIT 1", (trade_id,)).fetchone()
-    if row is None or row[0] not in ("BTC", "ETH"):
+    if row is None or universe.normalize_underlying(row[0]) is None:
         return None
     return str(row[0])
 
@@ -324,9 +325,9 @@ def _equity_registers(conn: sqlite3.Connection, now: dt.datetime,
 def build_oracle(tickers: Mapping[str, Ticker], underlying: str,
                  now: Optional[dt.datetime] = None) -> Optional[OracleState]:
     """Underlying mark/index pair. Age is passed through so Sentinel can veto."""
-    if underlying not in ("BTC", "ETH"):
+    if universe.normalize_underlying(underlying) is None:
         return None
-    ticker = tickers.get(underlying + "USD")
+    ticker = tickers.get(universe.perpetual_symbol(underlying) or "")
     if ticker is None:
         return None
     mark = int(ticker.mark_price_micro_usdt)

@@ -476,3 +476,60 @@ synchronized five-minute snapshot.
 - The signal catalogue is pure and deterministic; it contains no backtesting,
   walk-forward or curve-fitting path.
 - Article VI is re-pinned at `1.2.0-LOCKED`.
+
+---
+
+## ADR-013 — VERIFIED-CHAIN UNIVERSE, LIQUIDITY GATE AND HEDGE-ONLY PERPETUALS
+
+**Status:** Accepted / locked (2026-11-19)  
+**Supersedes:** ADR-012's BTC/ETH-only universe statement; the R-multiple
+classifier is unchanged.
+
+### Context
+
+The owner asked whether the tradeable universe could expand beyond BTC and ETH
+across a 30-asset watchlist. A public-feed audit of all 1,323 live Delta
+Exchange India products (`DOC-SW-AUDIT-001`) established three facts:
+
+1. options are listed only on BTC, ETH and XAUT — there is no altcoin chain;
+2. fourteen watchlist underlyings have a perpetual, but a 6.4× liquidity cliff
+   separates XRP (11.0M USD/day) from DOGE (1.72M USD/day), and only BTC, ETH,
+   SOL and XRP clear 5M turnover, 1M OI and 5 bps spread;
+3. the resolver enforced no liquidity test, so a one-lot wide quote was a valid
+   candidate, and the adapter's prefix rule filed `ETHFIUSD` as `ETH`.
+
+### Decision
+
+1. **Universe register** — Article IV §4.5 is replaced by a pinned verified-chain
+   register (Constitution Annex A). Options are authorised on BTC and ETH.
+   Perpetuals are authorised as hedge or reference only on BTC, ETH, SOL and
+   XRP. XAUT is deferred. The register changes only by owner amendment and pin.
+2. **Liquidity Gate** — new §4.6 and `RISK_MANAGEMENT.md` §2B freeze L-1…L-7.
+   Spread is measured against the underlying index (5 bps), not against the
+   premium; expiry turnover/OI and leg OI are floors; a failing leg skips the
+   parent and is never substituted.
+3. **Variant B-0** — exactly 20 strategies and 120 buckets are preserved.
+   Perpetual futures stay hedge-only; a standalone funding/basis book would
+   require a separate amendment to Articles IV and V.
+4. **Schema** — `DATABASE_SCHEMA.md` 3.2.0 registers the four underlyings in the
+   `instruments`, `positions`, `market_candles` and `orders` CHECK constraints.
+   Migration 003 rebuilds those four tables transactionally, preserving rows,
+   indexes and triggers.
+5. **Settlement** — the fixed 08:00 UTC assumption is withdrawn. Settlement is
+   read from each instrument's `expiry_at`; BTC/ETH options settle at 12:00 UTC
+   (17:30 IST) at ratification.
+6. **Exact tokenisation** — `_underlying()` matches the exact register token.
+   Prefix matching is prohibited.
+
+### Consequences
+
+- The option universe cannot grow until the venue lists another chain; the
+  amendment authorises a procedure, not a market.
+- Ten listed perpetuals remain explicitly unauthorised by Annex A.3.
+- Perpetual execution and funding accrual are authorised but not wired; Gate 8
+  is reserved and dormant until a funding-bearing leg can exist.
+- Venue access remains public and read-only; no credential or private route is
+  added.
+- The Constitution is re-pinned at `1.3.0-LOCKED`, `RISK_MANAGEMENT.md` at
+  `1.8.0-LOCKED`, `MARKET_REGIMES.md` at `1.1.0-LOCKED` and
+  `DATABASE_SCHEMA.md` at `3.2.0-LOCKED`.

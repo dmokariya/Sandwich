@@ -116,8 +116,8 @@
     var evaluating = scan.state === "EVALUATING";
     setStatus("tb-scan", evaluating ? "EVALUATING 5m BAR..." : "IDLE",
       evaluating ? "info" : "muted");
-    setStatus("tb-regime", scan.regime_id || "—",
-      scan.regime_id ? "info" : "muted");
+    setStatus("tb-regime", scan.regime_id || scan.regime_code || "—",
+      scan.regime_id ? "info" : (scan.regime_code ? "warn" : "muted"));
 
     text("tb-active", caps.open_positions == null ? 0 : caps.open_positions);
     text("tb-active-limit", caps.open_positions_limit == null
@@ -228,12 +228,29 @@
 
   function renderRegime(regime) {
     var id = regime && regime.regime_id ? regime.regime_id : "";
+    var diagnostic = (regime && regime.diagnostic) || null;
+    var label = id || (diagnostic && diagnostic.code) || "INSUFFICIENT_DATA";
     var badge = byId("regime-badge");
     if (badge) {
       badge.setAttribute("data-regime", id);
-      badge.textContent = id || "INSUFFICIENT_DATA";
+      badge.setAttribute("data-diagnostic", diagnostic ? diagnostic.code : "");
+      badge.textContent = label;
     }
-    text("regime-label", id || "INSUFFICIENT_DATA");
+    text("regime-label", label);
+    var hint = byId("regime-hint");
+    if (hint) {
+      if (!id && diagnostic && diagnostic.detail) {
+        var missing = diagnostic.missing && diagnostic.missing.length
+          ? " Missing: " + diagnostic.missing.join(", ") + "."
+          : "";
+        hint.textContent = diagnostic.detail + missing +
+          (diagnostic.action ? " " + diagnostic.action : "");
+        hint.hidden = false;
+      } else {
+        hint.textContent = "";
+        hint.hidden = true;
+      }
+    }
     drawGauge("adx", regime && regime.adx != null ? Number(regime.adx) : null);
     drawGauge("bbw", regime && regime.bbw_percentile != null ? Number(regime.bbw_percentile) : null);
   }

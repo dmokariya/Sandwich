@@ -18,7 +18,11 @@ from typing import Dict, Set
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "db" / "migrations" / "001_schema.sql"
 MIGRATION_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
+MIGRATION_003 = ROOT / "db" / "migrations" / "003_underlying_check.sql"
 SEED = ROOT / "db" / "seeds" / "001_reference_data.sql"
+
+# Amendment 1.3.0: tables that must accept the Annex A underlying register.
+REGISTER_TABLES = ("instruments", "positions", "market_candles", "orders")
 
 WRITE_PRAGMAS = (
     "PRAGMA journal_mode = WAL",
@@ -96,12 +100,37 @@ def initialise(db_path: pathlib.Path) -> sqlite3.Connection:
     try:
         conn.executescript(MIGRATION.read_text(encoding="utf-8"))
         conn.executescript(MIGRATION_002.read_text(encoding="utf-8"))
+        if universe_widening_needed(conn):
+            try:
+                conn.executescript(MIGRATION_003.read_text(encoding="utf-8"))
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
         conn.executescript(SEED.read_text(encoding="utf-8"))
         verify_schema(conn)
     except Exception:
         conn.close()
         raise
     return conn
+
+
+def universe_widening_needed(conn: sqlite3.Connection) -> bool:
+    """True when any stored CHECK still predates amendment 1.3.0.
+
+    All four register tables are inspected. A partial application (for example a
+    lock failure between two table rebuilds) is therefore detected and repaired
+    on the next boot instead of being mistaken for a completed migration.
+    """
+    for table in REGISTER_TABLES:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,)).fetchone()
+        if row is None or not row[0]:
+            return False
+        if "'SOL'" not in row[0]:
+            return True
+    return False
 
 
 def verify_schema(conn: sqlite3.Connection) -> None:
@@ -137,6 +166,15 @@ def verify_schema(conn: sqlite3.Connection) -> None:
     if missing_triggers:
         raise BootError("missing triggers: {0}".format(
             ", ".join(sorted(missing_triggers))))
+
+    for table in REGISTER_TABLES:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,)).fetchone()
+        if row is None or not row[0] or "'SOL'" not in row[0]:
+            raise BootError(
+                "{0} does not accept the Annex A underlying register".format(
+                    table))
 
     financial = _financial_columns(conn)
     for table, column, declared in financial:

@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from app.domain import regimes, sentinel, strategies, triggers
 from app.domain import signals
+from app.domain import universe
 from app.engine import matcher
 
 UTC = dt.timezone.utc
@@ -27,10 +28,170 @@ MAX_PROPOSALS_PER_CYCLE = 200
 # tradable strike-width unit. Venue ladders widen in the wings and may insert
 # half-step strikes, so the width must come from the money, not the tail.
 ATM_WIDTH_WINDOW = 5
+# Constitution Article IV §4.6. The buffer matches Article IX §9.4.
+SETTLEMENT_BUFFER = dt.timedelta(minutes=15)
+MICRO = 1_000_000
 
 
 class PipelineError(ValueError):
     """Invalid pipeline input or dispatch state."""
+
+
+@dataclass(frozen=True)
+class LiquidityConfig:
+    """Frozen Liquidity Gate thresholds (Constitution Article IV §4.6).
+
+    Every value is an integer in the storage scale: money is micro-USDT and the
+    funding rate is ``_e8``. Nothing here is a float and nothing is advisory.
+    """
+    max_spread_bps: int = 5
+    min_leg_oi_micro_usdt: int = 50_000 * MICRO
+    min_expiry_turnover_micro_usdt: int = 1_000_000 * MICRO
+    min_expiry_oi_micro_usdt: int = 250_000 * MICRO
+    min_perp_turnover_micro_usdt: int = 5_000_000 * MICRO
+    min_perp_oi_micro_usdt: int = 1_000_000 * MICRO
+    max_funding_e8: int = 50_000  # 0.05% per 8-hour cycle
+    lmax_oi_ratio_pct: int = 25
+
+    def validate(self) -> None:
+        values = (
+            ("max_spread_bps", self.max_spread_bps),
+            ("min_leg_oi_micro_usdt", self.min_leg_oi_micro_usdt),
+            ("min_expiry_turnover_micro_usdt",
+             self.min_expiry_turnover_micro_usdt),
+            ("min_expiry_oi_micro_usdt", self.min_expiry_oi_micro_usdt),
+            ("min_perp_turnover_micro_usdt", self.min_perp_turnover_micro_usdt),
+            ("min_perp_oi_micro_usdt", self.min_perp_oi_micro_usdt),
+            ("max_funding_e8", self.max_funding_e8),
+            ("lmax_oi_ratio_pct", self.lmax_oi_ratio_pct),
+        )
+        for name, value in values:
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise PipelineError(
+                    "{0} must be a non-negative integer".format(name))
+        if not 0 < self.lmax_oi_ratio_pct <= 100:
+            raise PipelineError("lmax_oi_ratio_pct must be in (0, 100]")
+
+
+@dataclass(frozen=True)
+class LiquidityVerdict:
+    """One Gate decision. ``gate_id`` is empty when the leg is approved."""
+    approved: bool
+    gate_id: str = ""
+    reason: str = ""
+    metrics: Mapping[str, int] = field(default_factory=dict)
+
+    def as_veto(self, instrument_symbol: str) -> Dict[str, Any]:
+        return {
+            "candidate_id": instrument_symbol,
+            "gate_id": self.gate_id or "L-0",
+            "reason": self.reason or "LIQUIDITY_GATE_REJECTED",
+        }
+
+
+def _approved() -> LiquidityVerdict:
+    return LiquidityVerdict(True)
+
+
+class LiquidityGate:
+    """Declarative pre-trade contract selection (L-1 … L-7).
+
+    The Gate reads only public data. It never sizes, scores or orders; a
+    rejection means the parent candidate is skipped, never substituted. A
+    missing measurement fails closed.
+    """
+
+    def __init__(self, config: Optional[LiquidityConfig] = None) -> None:
+        self.config = config or LiquidityConfig()
+        self.config.validate()
+
+    def option_leg(self, symbol: str, ticker: Any, book: Optional[Any],
+                   quantity: int, index_micro_usdt: int,
+                   expiry_turnover_micro_usdt: int,
+                   expiry_oi_micro_usdt: int,
+                   side: str = "BUY") -> LiquidityVerdict:
+        """Apply L-2 … L-5 to one option leg."""
+        cfg = self.config
+        bid = ticker.best_bid_micro_usdt
+        ask = ticker.best_ask_micro_usdt
+        if not bid or not ask or ask <= bid:
+            return LiquidityVerdict(False, "L-2", "NO_TWO_SIDED_QUOTE")
+        if index_micro_usdt <= 0:
+            return LiquidityVerdict(False, "L-3", "NO_UNDERLYING_INDEX")
+
+        # L-3: spread measured against the underlying index, not the premium.
+        # Integer comparison: spread/index <= max_spread_bps/10_000.
+        if (ask - bid) * 10_000 > index_micro_usdt * cfg.max_spread_bps:
+            return LiquidityVerdict(
+                False, "L-3", "SPREAD_TOO_WIDE",
+                {"spread_micro_usdt": int(ask - bid)})
+
+        # L-4: top-of-book resting size covers the required quantity on the
+        # side being traded. L2 is preferred; the venue's quoted size is the
+        # accepted fallback and is never treated as deeper than one level.
+        buying = str(side).upper() != "SELL"
+        resting = 0
+        if book is not None:
+            levels = book.asks if buying else book.bids
+            if levels:
+                resting = levels[0].size_contracts
+        if resting < quantity:
+            quoted = (ticker.ask_size_contracts if buying
+                      else ticker.bid_size_contracts) or 0
+            resting = max(resting, quoted)
+        if resting < quantity:
+            return LiquidityVerdict(False, "L-4", "INSUFFICIENT_TOP_OF_BOOK")
+
+        # L-5: expiry-level turnover and open interest.
+        if expiry_turnover_micro_usdt < cfg.min_expiry_turnover_micro_usdt:
+            return LiquidityVerdict(
+                False, "L-5", "EXPIRY_TURNOVER_BELOW_MINIMUM",
+                {"turnover_micro_usdt": int(expiry_turnover_micro_usdt)})
+        if expiry_oi_micro_usdt < cfg.min_expiry_oi_micro_usdt:
+            return LiquidityVerdict(
+                False, "L-5", "EXPIRY_OI_BELOW_MINIMUM",
+                {"oi_micro_usdt": int(expiry_oi_micro_usdt)})
+        return _approved()
+
+    def leg_open_interest(self, symbol: str,
+                          ticker: Any, l_max_micro_usdt: int) -> LiquidityVerdict:
+        """L-6: leg OI against the lower of the fixed floor and 25% of L_max."""
+        cfg = self.config
+        oi = ticker.open_interest_micro_usdt
+        if oi is None:
+            return LiquidityVerdict(False, "L-6", "LEG_OI_UNAVAILABLE")
+        floor = min(
+            cfg.min_leg_oi_micro_usdt,
+            l_max_micro_usdt * cfg.lmax_oi_ratio_pct // 100)
+        if oi < max(0, floor):
+            return LiquidityVerdict(
+                False, "L-6", "LEG_OI_BELOW_MINIMUM",
+                {"oi_micro_usdt": int(oi), "floor_micro_usdt": int(floor)})
+        return _approved()
+
+    def perpetual(self, symbol: str, ticker: Any,
+                  funding_e8: Optional[int]) -> LiquidityVerdict:
+        """L-7: perpetual liquidity and funding bounds for a hedge leg."""
+        cfg = self.config
+        turnover = ticker.turnover_24h_micro_usdt
+        oi = ticker.open_interest_micro_usdt
+        bid = ticker.best_bid_micro_usdt
+        ask = ticker.best_ask_micro_usdt
+        index = ticker.index_price_micro_usdt
+        if turnover is None or oi is None:
+            return LiquidityVerdict(False, "L-7", "PERP_LIQUIDITY_UNAVAILABLE")
+        if turnover < cfg.min_perp_turnover_micro_usdt:
+            return LiquidityVerdict(False, "L-7", "PERP_TURNOVER_BELOW_MINIMUM")
+        if oi < cfg.min_perp_oi_micro_usdt:
+            return LiquidityVerdict(False, "L-7", "PERP_OI_BELOW_MINIMUM")
+        if not bid or not ask or ask <= bid or index <= 0:
+            return LiquidityVerdict(False, "L-7", "PERP_QUOTE_INVALID")
+        if (ask - bid) * 10_000 > index * cfg.max_spread_bps:
+            return LiquidityVerdict(False, "L-7", "PERP_SPREAD_TOO_WIDE")
+        if funding_e8 is not None and abs(funding_e8) > cfg.max_funding_e8:
+            return LiquidityVerdict(False, "L-7", "PERP_FUNDING_OUT_OF_BOUNDS")
+        return _approved()
+
 
 
 @dataclass(frozen=True)
@@ -148,12 +309,15 @@ class ForwardProposalResolver:
     def __init__(self, conn: sqlite3.Connection,
                  tickers: Optional[Mapping[str, Any]] = None,
                  directions: Optional[Mapping[str, str]] = None,
-                 planned_stop_micro_usdt: Optional[int] = None) -> None:
+                 planned_stop_micro_usdt: Optional[int] = None,
+                 liquidity_config: Optional[LiquidityConfig] = None) -> None:
         self.conn = conn
         self.tickers = tickers if tickers is not None else {}
         self.directions = dict(directions or {})
         self.planned_stop_micro_usdt = planned_stop_micro_usdt
         self.current_time_utc: Optional[dt.datetime] = None
+        self.gate = LiquidityGate(liquidity_config)
+        self.rejections: List[Dict[str, Any]] = []
 
     def _instruments(self, now: dt.datetime):
         rows = self.conn.execute(
@@ -170,12 +334,53 @@ class ForwardProposalResolver:
 
     def _expiry(self, rows: Sequence[sqlite3.Row], current: dt.datetime,
                 kind: str) -> Optional[str]:
-        expiries = sorted({row[6] for row in rows})
-        if not expiries:
+        usable = []
+        for text in sorted({row[6] for row in rows}):
+            try:
+                at = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                continue
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=UTC)
+            if at - current >= SETTLEMENT_BUFFER:
+                usable.append(text)
+        if not usable:
             return None
         if kind == "FAR":
-            return expiries[1] if len(expiries) > 1 else None
-        return expiries[0]
+            return usable[1] if len(usable) > 1 else None
+        return usable[0]
+
+    def _expiry_liquidity(self, underlying: str, expiry: str,
+                          rows: Sequence[sqlite3.Row]) -> Tuple[int, int]:
+        """Sum venue 24h turnover and OI across the instruments of one expiry.
+
+        Only measured tickers contribute. An expiry with no measured liquidity
+        sums to zero and fails L-5 closed.
+        """
+        turnover = 0
+        open_interest = 0
+        for row in rows:
+            if row[1] != underlying or row[6] != expiry:
+                continue
+            ticker = self.tickers.get(row[0])
+            if ticker is None:
+                continue
+            turnover += int(ticker.turnover_24h_micro_usdt or 0)
+            open_interest += int(ticker.open_interest_micro_usdt or 0)
+        return turnover, open_interest
+
+    def _reject(self, symbol: str, underlying: str,
+                verdict: LiquidityVerdict) -> None:
+        if len(self.rejections) >= 50:
+            return
+        entry = verdict.as_veto(symbol)
+        entry["underlying"] = underlying
+        self.rejections.append(entry)
+
+    def drain_rejections(self) -> List[Dict[str, Any]]:
+        drained = self.rejections
+        self.rejections = []
+        return drained
 
     def _bsm(self, ticker: Any, spot: int, strike: int,
              expiry: dt.datetime, now: dt.datetime, option_type: str,
@@ -222,6 +427,7 @@ class ForwardProposalResolver:
             return []
         now = self.current_time_utc or dt.datetime.now(UTC)
         now = _utc(now, "current_time_utc")
+        self.rejections = []
         grouped = self._instruments(now)
         proposals: List[CandidateProposal] = []
         for strategy_id in eligible_ids:
@@ -300,6 +506,8 @@ class ForwardProposalResolver:
         if width <= 0:
             return None
         by_key = {(row[6], row[2], row[3]): row for row in rows}
+        expiry_turnover, expiry_oi = self._expiry_liquidity(
+            underlying, chosen, rows)
         legs = []
         leg_meta = []
         for leg in resolved.legs:
@@ -322,6 +530,14 @@ class ForwardProposalResolver:
                 multiplier_e8 = int(row[5])
                 lot_size = int(row[4])
                 if multiplier_e8 <= 0 or lot_size <= 0:
+                    return None
+                verdict = self.gate.option_leg(
+                    symbol, ticker, order_books.get(symbol), leg.ratio,
+                    int(ticker.index_price_micro_usdt or spot),
+                    expiry_turnover, expiry_oi,
+                    side="BUY" if leg.side == "LONG" else "SELL")
+                if not verdict.approved:
+                    self._reject(symbol, underlying, verdict)
                     return None
                 order_leg = matcher.OrderLeg(
                     instrument_symbol=symbol, underlying=underlying,
@@ -357,6 +573,13 @@ class ForwardProposalResolver:
                 net_credit_atomic=net_credit, width_atomic=width_atomic,
                 friction_atomic=0, planned_stop_atomic=1, lots=1)
             lmax = strategies.l_max_atomic(spec, base)
+            for leg in legs:
+                leg_ticker = self.tickers[leg.instrument_symbol]
+                verdict = self.gate.leg_open_interest(
+                    leg.instrument_symbol, leg_ticker, lmax)
+                if not verdict.approved:
+                    self._reject(leg.instrument_symbol, underlying, verdict)
+                    return None
             stop = self.planned_stop_micro_usdt or lmax
             if stop <= 0 or stop > lmax:
                 return None
@@ -413,13 +636,15 @@ class ForwardExecutionPipeline:
                  proposal_provider: Optional[Callable[..., Sequence[CandidateProposal]]] = None,
                  tickers: Optional[Mapping[str, Any]] = None,
                  directions: Optional[Mapping[str, str]] = None,
-                 planned_stop_micro_usdt: Optional[int] = None) -> None:
+                 planned_stop_micro_usdt: Optional[int] = None,
+                 liquidity_config: Optional[LiquidityConfig] = None) -> None:
         self.conn = db_conn
         self.sentinel_config = sentinel_config
         self.matcher_config = matcher_config
         self._provider = proposal_provider
         self._resolver = ForwardProposalResolver(
-            db_conn, tickers, directions, planned_stop_micro_usdt)
+            db_conn, tickers, directions, planned_stop_micro_usdt,
+            liquidity_config)
 
     def eligible_strategy_ids(self, regime_id: str) -> List[str]:
         """Structural eligibility only; diagnostics never reorder trades."""
@@ -473,6 +698,8 @@ class ForwardExecutionPipeline:
         vetoed: List[Dict[str, Any]] = []
         triggered: List[Dict[str, Any]] = []
         executed_trades: List[Dict[str, Any]] = []
+        if self._provider is None:
+            vetoed.extend(self._resolver.drain_rejections())
         for proposal in proposals[:MAX_PROPOSALS_PER_CYCLE]:
             try:
                 proposal.validate()
@@ -547,7 +774,8 @@ class ForwardExecutionPipeline:
 
 __all__ = [
     "UTC", "DAILY_CEILING", "MAX_PROPOSALS_PER_CYCLE", "PipelineError",
-    "CandidateProposal", "PipelineRunResult", "daily_trade_count",
-    "eligible_strategy_ids", "ForwardProposalResolver",
+    "SETTLEMENT_BUFFER", "LiquidityConfig", "LiquidityGate",
+    "LiquidityVerdict", "CandidateProposal", "PipelineRunResult",
+    "daily_trade_count", "eligible_strategy_ids", "ForwardProposalResolver",
     "ForwardExecutionPipeline",
 ]

@@ -111,6 +111,7 @@ class SchemaSourceTests(unittest.TestCase):
         spec.loader.exec_module(module)
         expected_001 = module.extract_001()
         expected_002 = module.extract_002()
+        expected_003 = module.extract_003()
         self.assertEqual(
             expected_001,
             (ROOT / "db" / "migrations" / "001_schema.sql").read_text(
@@ -118,6 +119,10 @@ class SchemaSourceTests(unittest.TestCase):
         self.assertEqual(
             expected_002,
             (ROOT / "db" / "migrations" / "002_crypto_ledger.sql").read_text(
+                encoding="utf-8"))
+        self.assertEqual(
+            expected_003,
+            (ROOT / "db" / "migrations" / "003_underlying_check.sql").read_text(
                 encoding="utf-8"))
 
     def test_schema_document_owns_the_only_ddl_block(self) -> None:
