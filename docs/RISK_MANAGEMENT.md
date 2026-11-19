@@ -1,7 +1,7 @@
 # SANDWICH — RISK MANAGEMENT
 
 **Document ID:** `DOC-SW-RISK-001`  
-**Version:** `1.0.0-LOCKED`  
+**Version:** `1.1.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layer 4, out-of-band risk authorization.
 
@@ -104,13 +104,16 @@ Breach if TailRisk_U > 0.35 × WalletEquity
 ### Gate 7 — Vega and oracle integrity
 
 ```text
-NetVega_U = Σ (vega × quantity) + candidate_vega
-Breach if |NetVega_U| > MAX_NET_VEGA_MICRO_USDT_PER_VOL_POINT
+NetVega_U = Σ (vega_micro_usdt_per_vol_point × quantity) + candidate_vega
+Breach if |NetVega_U| > 5,000,000 micro-USDT per 1.0 vol point
 ```
 
-- The vega cap is a required versioned risk parameter. It is **not invented**
-  in this document. If the cap is unset, non-numeric or unavailable, Gate 7 is
-  `FAIL-CLOSED` and vetoes the candidate.
+- Owner E4 baseline: **5,000,000 micro-USDT** = 5.00 USDT per 1.0 implied-vol
+  point. This is the frozen test threshold that unlocks candidate evaluation.
+- The value remains a versioned risk parameter. If it is unset, non-numeric or
+  unavailable, Gate 7 is `FAIL-CLOSED` and vetoes the candidate.
+- The cap is a test baseline, not a claim that 5 USDT is optimal for every
+  BTC/ETH book; production calibration is an owner amendment.
 - The oracle guard also vetoes when:
   - absolute mark/index divergence exceeds **1.0%**;
   - mark or index is stale beyond **5 seconds**;
@@ -183,7 +186,7 @@ option_premium      = option_price × contract_multiplier × quantity
 | Component | Baseline |
 |---|---|
 | Taker | `min(0.0003 × notional_underlying, 0.10 × option_premium)` |
-| Maker | `min(0.0003 × notional_underlying, 0.10 × option_premium)`; tier 2 may use `0.0002` |
+| Maker | Tier 1: `min(0.0003 × notional_underlying, 0.10 × option_premium)`; tier 2 `0.0002` only by explicit schedule |
 | GST | `0.18 × exchange_fee` |
 | TDS (Section 194S) | `0.01 × applicable transfer consideration`, where applicable |
 | 30% VDA | external reporting note on gross positive P&L; not a net deduction |
@@ -205,15 +208,39 @@ slippage_atomic = max(
 
 Slippage is never a friction line.
 
-### 5.3 Net settlement
+### 5.3 TDS reserve and net paper capital
+
+Owner E3 baseline:
+
+- On a gross positive transfer settlement where Section 194S applies, move 1%
+  into an out-of-band `TDS_RESERVE` bucket.
+- The reserve is not available for margin, sizing or new entries.
+- Reported net realized paper capital is **post-TDS reserve**.
+- The reserve is a settlement/tax bucket, not a trading fee and not a reason to
+  duplicate the charge in the friction line.
+- The 30% VDA rate remains an external reporting note on gross positive paper
+  P&L; it is not deducted from net trading P&L.
 
 ```text
-net_pnl = gross_pnl − exchange_fee − GST − TDS − funding
+net_realized_paper_capital =
+    gross_pnl − exchange_fee − GST − funding − tds_reserve
 ```
 
 `0` is an exact scratch: `>0` WIN, `<0` LOSS.
 
-### 5.4 Versioned ambiguity
+### 5.4 Contract multipliers
+
+Instrument metadata is authoritative. For deterministic test fixtures only:
+
+| Underlying | Fallback contract multiplier |
+|---|---|
+| BTC | 0.001 BTC per option lot |
+| ETH | 0.01 ETH per option lot |
+
+A production candidate with missing or invalid metadata is `VETO`; the fallback
+never overrides a live instrument spec.
+
+### 5.5 Versioned ambiguity
 
 The maker tier, TDS applicability/base and per-contract funding convention are
 versioned configuration. They are not guessed in code. If the relevant schedule

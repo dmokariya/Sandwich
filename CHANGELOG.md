@@ -4,6 +4,34 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.4.0-INIT — OWNER DETERMINATIONS E1–E6
+
+### Recorded
+
+- OD-E1: `_micro_usdt` primary contract ledger; `_paise` for INR; optional
+  explicit `fx_conversions` bridge.
+- OD-E2: Tier 1 taker and maker at 0.03% of notional, capped at 10% of premium.
+- OD-E3: 1% TDS reserve on gross positive transfer settlements, out-of-band and
+  excluded from margin; net paper capital reported post-TDS.
+- OD-E4: net vega cap 5,000,000 micro-USDT per 1.0 vol point as the test baseline;
+  unset remains fail-closed.
+- OD-E5: contract multipliers come from instrument metadata; BTC 0.001 and ETH
+  0.01 are test fallbacks only; missing production metadata is a veto.
+- OD-E6: ADR-008 freezes `POST /api/power/state` as the loopback-only
+  PowerStation control contract, with the existing State Sentinel and power
+  guard as the only authority.
+
+### Governance
+
+- `OPEN_QUESTIONS.md` now maps the owner E1–E6 labels to the older OQ IDs.
+- `DECISIONS.md` adds ADR-008 and updates ADR-006/007.
+- No application code, strategy file or database migration was generated.
+- Phase 2 remains locked until an explicit “proceed” instruction.
+
+---
+
+---
+
 ## 2026-11-19 — 0.3.0-INIT — CONSTITUTION & CRYPTO-MATH FREEZE
 
 ### Added

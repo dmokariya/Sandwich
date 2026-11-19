@@ -42,6 +42,8 @@ These rules apply to every agent working in this repository.
   `status <> 'CLOSED'`. The rule exists in `app/state.py` and in a database
   trigger; never weaken either copy.
 - Transitions are audited in `constitutional_audit_log`.
+- PowerStation control uses only `POST /api/power/state`; it must call the same
+  State Sentinel path and never bypass the power guard.
 
 ## 4. GOVERNANCE
 

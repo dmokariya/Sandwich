@@ -1,7 +1,7 @@
 # SANDWICH — PROJECT OVERVIEW
 
 **Document ID:** `DOC-SW-OVERVIEW-001`  
-**Version:** `3.0.0-LOCKED`  
+**Version:** `3.1.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.2.0-INIT`
 
@@ -114,7 +114,7 @@ crypto volatility:
 - concurrent positions: ≤ 8 portfolio, ≤ 2 per strategy;
 - net directional delta: ≤ 2.50 normalised contracts per underlying;
 - aggregate tail risk: ≤ 35.0% of equity per underlying;
-- net vega: configured cap; unset cap = fail-closed;
+- net vega: 5,000,000 micro-USDT (5.00 USDT) per 1.0 vol point; unset cap = fail-closed;
 - mark/index divergence: veto above 1.0% or stale oracle > 5 s;
 - funding and perpetual exposure included in equity and tail risk.
 
@@ -132,9 +132,9 @@ settlement. Non-calendar families exit by `min(family cap, expiry − 15 min)`.
 ## 7. FEES AND TAXES
 
 - Delta option taker: `min(0.0003 × notional_underlying, 0.10 × option_premium)`.
-- Delta option maker: same cap; tier 2 may use `0.0002`.
+- Delta option maker: Tier 1 same cap (`0.0003`); tier 2 `0.0002` only by explicit schedule.
 - GST is 18% of applicable exchange/brokerage fees.
-- TDS under Section 194S is 1% where applicable; scope and base are versioned.
+- TDS under Section 194S is a 1% reserve on gross positive transfer settlement where applicable; it is held out-of-band, excluded from margin, and net capital is reported post-TDS.
 - The 30% VDA flat-tax rate is a reporting provision on gross positive paper P&L;
   it is not silently deducted from net trading P&L.
 - Perpetual funding is accrued every 8 hours.

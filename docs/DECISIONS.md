@@ -1,7 +1,7 @@
 # SANDWICH — DECISIONS
 
 **Document ID:** `DOC-SW-DEC-001`  
-**Version:** `4.0.0-LOCKED`  
+**Version:** `4.1.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.3.0-INIT`
 
@@ -17,6 +17,7 @@ crypto-baseline ADR register with seven binding decisions.
 | ADR-005 | Pure +10 / −5 experience scoring | Accepted |
 | ADR-006 | Crypto fees, funding and integer settlement | Accepted |
 | ADR-007 | Risk sentinel, holding horizons and fail-closed freeze | Accepted |
+| ADR-008 | PowerStation inbound state webhook | Accepted for Phase 2 |
 
 ---
 
@@ -148,10 +149,13 @@ crypto-baseline ADR register with seven binding decisions.
 ### Decision
 
 - Taker: `min(0.0003 × notional_underlying, 0.10 × option_premium)`.
-- Maker: `min(0.0003 × notional_underlying, 0.10 × option_premium)`;
-  tier 2 may use `0.0002`.
+- Maker: Tier 1 `min(0.0003 × notional_underlying, 0.10 × option_premium)`;
+  tier 2 `0.0002` only by explicit schedule.
 - GST: `0.18 × exchange_fee`.
-- TDS: `0.01 × applicable transfer consideration`, where applicable.
+- TDS: 1% reserve on gross positive transfer settlement where applicable,
+  held out-of-band and excluded from margin.
+- Primary contract ledger: `_micro_usdt`; INR uses `_paise`; every bridge is an
+  explicit `fx_conversions` row.
 - 30% VDA: external reporting note on gross positive P&L; not a net deduction.
 - Slippage:
   `max(ceil(0.25 × spread), ceil(0.0020 × LTP))`, applied once in the fill.
@@ -183,8 +187,9 @@ The seven pre-trade gates are frozen:
 4. `|net delta| ≤ 2.50` normalized contracts per underlying.
 5. ≤ 8 concurrent parents; ≤ 2 per strategy.
 6. Aggregate `R_contract` ≤ 35.0% of equity per underlying.
-7. Net vega ≤ configured cap; unset cap = `FAIL-CLOSED`. Mark/index divergence
-   > 1.0% or stale > 5 seconds = veto.
+7. Net vega ≤ `5,000,000` micro-USDT per 1.0 vol point (owner test baseline);
+   unset cap = `FAIL-CLOSED`. Mark/index divergence > 1.0% or stale > 5 seconds
+   = veto.
 
 The mandatory maximum holding horizon is:
 
@@ -207,3 +212,42 @@ The 50-trade daily target is a hunting ceiling subordinate to every gate.
 - No gate may be disabled by configuration.
 - No forced trade, synthetic quote or fabricated fill is permitted.
 - `POWER_OFF` remains refused while any position is non-`CLOSED`.
+
+---
+
+## ADR-008 — POWERSTATION INBOUND STATE WEBHOOK
+
+**Status:** Accepted for Phase 2  
+**Date:** 2026-11-19  
+**Supersedes:** none
+
+### Context
+
+PowerStation needs a stable local control contract to start, stop and inspect
+Sandwich without bypassing the State Sentinel or the terminal-position guard.
+
+### Decision
+
+1. Add loopback-only `POST /api/power/state` on `127.0.0.1:6262`.
+2. Payload:
+
+   ```json
+   {"target": "POWER_OFF | POWER_ON | AUTOTRADER_RUNNING | TAKE_BREAK",
+    "reason": "operator note"}
+   ```
+
+3. The endpoint calls the same State Sentinel transition path as the dashboard;
+   there is no second state authority.
+4. `POWER_OFF` is refused with `409` while any position has
+   `status <> 'CLOSED'`; `trg_power_off_guard` remains the database backstop.
+5. Request body is capped, JSON-object-only and loopback-only.
+6. Every accepted/refused transition writes `constitutional_audit_log`.
+7. No credential, token or remote caller is accepted.
+8. The existing dashboard endpoint may remain, but PowerStation uses the
+   canonical `/api/power/state` contract.
+
+### Consequences
+
+- PowerStation can drive lifecycle without a new privileged path.
+- The webhook cannot weaken the power guard.
+- Implementation is Phase 2; this ADR freezes the contract only.

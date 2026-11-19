@@ -1,7 +1,7 @@
 # SANDWICH — LEARNING ENGINE
 
 **Document ID:** `DOC-SW-MATH-001`  
-**Version:** `1.0.0-LOCKED`  
+**Version:** `1.1.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Authority:** Layers 1, 2 and 3. Layer 4 is in `RISK_MANAGEMENT.md`.
 
@@ -40,6 +40,9 @@ outcome. Layer 1 mutates one bucket.
 - `R_i` and other dimensionless diagnostics may be floating point; they never
   feed a monetary column.
 - Exact scratch is `net_pnl_atomic == 0`, never a floating-point epsilon.
+- Owner E1 baseline: **micro-USDT is the primary contract ledger unit**. INR
+  values use `_paise`; a currency conversion is recorded explicitly in an
+  optional `fx_conversions` ledger and never applied implicitly.
 
 ---
 
@@ -155,13 +158,16 @@ Reported to four decimal places. `R_i` is a diagnostic scalar, never money.
 ### 4.3 Net settlement
 
 ```text
-NetRealizedPnL_atomic =
+NetRealizedPaperCapital_atomic =
     GrossPnL_atomic
   − ExchangeFee_atomic
   − GST_atomic
-  − TDS_atomic
   − Funding_atomic
+  − TDSReserve_atomic
 ```
+
+The TDS reserve is a separate tax bucket, not a duplicate friction line. The
+score uses post-TDS net realized paper capital.
 
 Slippage is not a fee line. It is applied once inside the fill price.
 
@@ -170,9 +176,9 @@ Slippage is not a fee line. It is applied once inside the fill price.
 | Component | Baseline |
 |---|---|
 | Taker fee | `0.0003 × notional_underlying`, capped at `0.10 × option_premium` |
-| Maker fee | `0.0003 × notional_underlying` (tier 2: `0.0002`), same cap |
+| Maker fee | Tier 1: `0.0003 × notional_underlying`, same cap; tier 2 `0.0002` only by explicit schedule |
 | GST | `0.18 × exchange_fee` |
-| TDS (Section 194S) | `0.01 × applicable transfer consideration`, where applicable |
+| TDS (Section 194S) | 1% reserve on gross positive transfer settlement where applicable; out-of-band, not a trading fee |
 | VDA 30% | external reporting note on gross positive P&L; **not** a net-P&L deduction |
 | Funding | per 8-hour cycle, see `RISK_MANAGEMENT.md` |
 
@@ -335,9 +341,12 @@ Primary key: `(strategy_id, regime_id)`.
 
 ```text
 trade_id, strategy_id, regime_id, instrument_symbol, underlying,
-settlement_currency, lots (=1 baseline), status,
-entry_at, exit_at, gross_pnl_atomic, friction_atomic, funding_atomic,
-net_pnl_atomic, r_plan_atomic, r_contract_atomic, cost_model_version
+settlement_currency, contract_multiplier, fx_conversion_id, lots (=1 baseline),
+status, entry_at, exit_at, gross_pnl_atomic, exchange_fee_atomic, gst_atomic,
+funding_atomic, tds_reserve_atomic, net_pnl_atomic, r_plan_atomic,
+r_contract_atomic, cost_model_version
 ```
 
 `status = 'CLOSED'` requires `exit_at`; entry risk fields are immutable.
+`contract_multiplier` comes from instrument metadata; the BTC/ETH test fallbacks
+are defined in `RISK_MANAGEMENT.md` and never override a live specification.

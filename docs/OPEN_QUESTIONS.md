@@ -1,12 +1,31 @@
 # SANDWICH — OPEN QUESTIONS
 
 **Document ID:** `DOC-SW-OQ-001`  
-**Version:** `4.0.0-LOCKED`  
+**Version:** `5.0.0-LOCKED`  
 **Status:** `FROZEN SCOPE — OWNER VALUES REQUIRED FOR LISTED PARAMETERS`  
 **Phase:** `0.2.0-INIT`
 
 No unresolved item may be inferred, defaulted or coded by an agent. A resolved
 item is recorded with its determination and the specification it changed.
+
+---
+
+## PART 0 — OWNER DETERMINATIONS (E1–E6, 2026-11-19)
+
+The owner's Phase 2 baseline is recorded below. The E1–E6 labels in that memo
+are distinct from the older OQ E-numbers; this table maps them explicitly.
+
+| Owner ID | Determination | Maps to |
+|---|---|---|
+| OD-E1 | `_micro_usdt` primary contract ledger (10^6); `_paise` for INR; explicit optional `fx_conversions` | Ledger/schema |
+| OD-E2 | Tier 1 taker 0.03% of notional, capped at 10% premium; Tier 1 maker 0.03% | OQ E1 |
+| OD-E3 | 1% TDS reserve on gross positive transfer settlements; out-of-band, excluded from margin; net capital reported post-TDS | OQ E2 |
+| OD-E4 | Net vega cap 5,000,000 micro-USDT (5.00 USDT) per 1.0 vol point, test baseline; unset = fail-closed | OQ E12 |
+| OD-E5 | Contract multiplier from instrument metadata; test fallbacks BTC 0.001, ETH 0.01; missing production metadata = veto | OQ E6 |
+| OD-E6 | PowerStation `POST /api/power/state`, loopback-only, same State Sentinel and power guard | ADR-008 |
+
+These are frozen as owner amendments. They do not authorise Phase 2 code or
+migrations until the owner explicitly says “proceed”.
 
 ---
 
@@ -107,25 +126,29 @@ Exactly six regimes with the deterministic G0–G7 waterfall.
 
 ### E1 — Exact Delta fee schedule
 
-**Question:** What are the current maker/taker rates for BTC/ETH options and
-perpetuals, the fee cap convention, and the effective date?
+**Determination:** `RESOLVED` by OD-E2
 
-**Current position:** formula is fixed; rates are versioned configuration. The
-baseline range is documented but not frozen.
+Tier 1 taker: `min(0.0003 × notional_underlying, 0.10 × option_premium)`.
+Tier 1 maker: same formula and cap. Tier 2 maker `0.0002` is available only by an
+explicit versioned schedule. Effective dates are operational metadata, not a
+formula change.
 
-**Blocks:** cost model, net P&L, risk equity, strategy comparison.
+**Blocks:** none; cost model is unlocked for Phase 2 implementation.
 
 ---
 
 ### E2 — TDS applicability and base
 
-**Question:** For which paper derivative events does 1% Section 194S TDS apply,
-and on what consideration base?
+**Determination:** `RESOLVED` by OD-E3
 
-**Current position:** TDS is modelled as a conditional versioned charge. The
-scope and base are not defaulted.
+A 1% Section 194S reserve applies to gross positive transfer settlements where
+applicable. It is held in a separate `TDS_RESERVE` bucket, excluded from margin
+and buying power. Net realized paper capital is reported post-TDS. The 30% VDA
+rate remains an external reporting note and is not deducted from net trading
+P&L.
 
-**Blocks:** tax reporting, net settlement, ledger reconciliation.
+**Blocks:** none for the reserve contract; exact applicability remains a versioned
+schedule value.
 
 ---
 
@@ -166,13 +189,14 @@ venue-specific and open.
 
 ### E6 — Contract metadata defaults
 
-**Question:** What are the canonical BTC/ETH strike-width, tick-size, lot-size and
-multiplier defaults for strategy construction when metadata is unavailable?
+**Determination:** `RESOLVED` by OD-E5
 
-**Current position:** metadata is authoritative; no default is hard-coded. If
-metadata is missing, the candidate is rejected.
+Instrument metadata is authoritative. Deterministic test fixtures may use BTC
+`0.001` and ETH `0.01` contract multipliers. A production candidate with missing
+or invalid metadata is `VETO`; the fallback never overrides a live instrument
+specification.
 
-**Blocks:** strategy width `W`, `L_max`, sizing.
+**Blocks:** none; width, `L_max` and sizing read metadata.
 
 ---
 
@@ -239,13 +263,13 @@ pending.
 
 ### E12 — Net vega cap value
 
-**Question:** What numeric crypto cap applies to `|net vega|` per underlying per
-1.0 implied-vol point?
+**Determination:** `RESOLVED` by OD-E4
 
-**Current position:** the gate is frozen in `RISK_MANAGEMENT.md`; an unset or
-non-numeric cap is `FAIL-CLOSED`. No default is invented.
+`MAX_NET_VEGA_MICRO_USDT_PER_VOL_POINT = 5,000,000` (5.00 USDT) per 1.0 vol point
+is the frozen test baseline. It is a versioned risk parameter; if unset or
+non-numeric, Gate 7 remains `FAIL-CLOSED`.
 
-**Blocks:** Gate 7 authorization until the owner sets the versioned value.
+**Blocks:** none; candidate evaluation is unlocked in Phase 2.
 
 ---
 
@@ -283,15 +307,15 @@ answer, never the reverse.
 | Q3 | 50-trade hunting ceiling | `RESOLVED` | — |
 | Q4 | Fee/tax/funding structure | `RESOLVED` | — |
 | Q5 | Regime model | `RESOLVED` | — |
-| E1 | Delta rate schedule | `OPEN` | Cost model |
-| E2 | TDS scope/base | `OPEN` | Tax reporting |
+| E1 | Delta rate schedule | `RESOLVED` | — |
+| E2 | TDS scope/base | `RESOLVED` | — |
 | E3 | Slippage calibration | `OPEN` | Fill realism |
 | E4 | Divergence thresholds | `OPEN` | Oracle guard |
 | E5 | Funding convention | `OPEN` | Perp accounting |
-| E6 | Contract metadata defaults | `OPEN` | Width/sizing |
+| E6 | Contract metadata defaults | `RESOLVED` | — |
 | E7 | Expiry settlement offline | `OPEN` | Settlement recovery |
 | E8 | SIGKILL recovery | `OPEN` | Recovery |
 | E9 | Tick fragmentation | `OPEN` | Ingestion |
 | E10 | VDA reporting | `OPEN` | Tax report |
 | E11 | Break disposition modal | `OPEN` | Break enforcement |
-| E12 | Net vega cap value | `OPEN` | Gate 7 (unset = veto) |
+| E12 | Net vega cap value | `RESOLVED` | — |

@@ -1,16 +1,16 @@
 {
   "note": "Pinned SHA-256 hashes for frozen governance documents. Update only with an owner amendment and `make pin`.",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "protected": {
-    "docs/SANDWICH_CONSTITUTION.md": "b5deb2c187b6566d82358fdfbe7342b796bcb3fd798a5c72b82667bdb5ef1028",
-    "docs/PROJECT_OVERVIEW.md": "f4c7dcd81175f1a2d583be29640bbb86817cf6055c50c5f34e7824238daa330a",
-    "docs/LEARNING_ENGINE.md": "f848d34124769806212951e5aba1936160359ac4e50e9479a502a3eb1757a144",
-    "docs/RISK_MANAGEMENT.md": "83426b09175af46c6f51bf459c3f596b51b062590370a94884c9969026372c1a",
+    "docs/SANDWICH_CONSTITUTION.md": "fb6088a43c429f0b14333f93d87a53f16f6963083d717fbc6b82666d8b4f963d",
+    "docs/PROJECT_OVERVIEW.md": "e28589e55ac8b85c5db2ad3e2fa86946778a9e3b4d3d5a085e6e76a2a3675ba2",
+    "docs/LEARNING_ENGINE.md": "45ff5677a6af219199d20df7893479bdbde4f6aa378c0ecbc6f938ef2cd68989",
+    "docs/RISK_MANAGEMENT.md": "067fe76cea99d1e6d1eed5e226cdf19a0e136cfa197aeaae35b13fb995104981",
     "docs/MARKET_REGIMES.md": "820bde27d211787e1ebbadb91c2e7bd457550b48a3a9111c301dd8f43359c77c",
-    "docs/ARCHITECTURE.md": "b8bc337726d8e3190e8fa461405e5175c9f8e7bce73a5d448a3a573a8c82ef8e",
-    "docs/DECISIONS.md": "4e3d1564dcd801e279c023598ae6577fdb83b115d89728d81097ae5e1ec3c6cb",
-    "docs/OPEN_QUESTIONS.md": "87a9549221b98e0235bd86a0823403a391c9f66e7c311c63f44cad6a23bc188a",
-    "docs/DATABASE_SCHEMA.md": "91eae82676660bbb1a8874951e4ff6fb42ca9b920b32ff4914bc15dc58010297",
-    "docs/AGENTS.md": "390d6cfa403da7953ea00739e46e624a65d72e332d4d0ed15f451eb893334dae"
+    "docs/ARCHITECTURE.md": "a4b7e1d29f842f2e5efa8f85126d07f2c8ac53abb441505fa7674385f77fcecd",
+    "docs/DECISIONS.md": "f289fa3420fad3bd9cd3906600e1ca4e505289cfe7d47da1acedcc51b6434c5e",
+    "docs/OPEN_QUESTIONS.md": "818579fce011e4065ad6dd6f61a06dcd64a618c175baa74e9d6c6ccab6433f54",
+    "docs/DATABASE_SCHEMA.md": "2368e2e36ccf6d192277957199adde7300a8b7143fcd39ce51d397effb4041fb",
+    "docs/AGENTS.md": "345389c22a13f428c472dec681f606f5611afc6844eb843fc0719ef4b3b51365"
   }
 }

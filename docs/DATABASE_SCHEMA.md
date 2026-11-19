@@ -1,7 +1,7 @@
 # SANDWICH — DATABASE SCHEMA
 
 **Document ID:** `DOC-SW-DB-001`  
-**Version:** `2.1.0-LOCKED`  
+**Version:** `2.2.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.3.0-INIT`
 
@@ -283,10 +283,10 @@ Columns: `id`, `trade_id` (UNIQUE), `strategy_id`, `regime_id`,
 ### 6.4 `trades` — parent lifecycle
 
 Columns: `trade_id`, `strategy_id`, `regime_id`, `instrument_symbol`,
-`underlying`, `settlement_currency`, `lots` (baseline 1), `status`,
-`entry_at`, `exit_at`, `gross_pnl_atomic`, `exchange_fee_atomic`,
-`gst_atomic`, `tds_atomic`, `funding_atomic`, `net_pnl_atomic`,
-`r_plan_atomic`, `r_contract_atomic`, `cost_model_version`.
+`underlying`, `settlement_currency`, `contract_multiplier`, `fx_conversion_id`,
+`lots` (baseline 1), `status`, `entry_at`, `exit_at`, `gross_pnl_atomic`,
+`exchange_fee_atomic`, `gst_atomic`, `tds_reserve_atomic`, `funding_atomic`,
+`net_pnl_atomic`, `r_plan_atomic`, `r_contract_atomic`, `cost_model_version`.
 `CLOSED` requires `exit_at`. Entry risk fields are immutable.
 `0 < r_plan_atomic ≤ r_contract_atomic`.
 
@@ -314,7 +314,27 @@ Columns: `instrument_symbol`, `candle_open_at`, `status`, `regime_id`,
 `previous_regime_id`, `transition_flag`, `evaluated_at`.
 Unique `(instrument_symbol, candle_open_at)`.
 
-### 6.8 Migration rule
+### 6.8 `fx_conversions` — optional explicit currency bridge
+
+Columns: `conversion_id`, `from_currency` (`USDT`/`INR`), `to_currency`,
+`rate_e8` (conversion rate × 10^8), `amount_from_atomic`, `amount_to_atomic`,
+`reference`, `converted_at`.
+Unique `conversion_id`. A conversion is never implicit; every paise/micro-USDT
+bridge cites one row.
+
+### 6.9 `tax_reserve_entries` — TDS reserve bucket
+
+Columns: `id`, `trade_id`, `currency`, `amount_atomic`, `rate_e8`,
+`basis`, `created_at`. Append-only. The TDS reserve is excluded from margin and
+new-entry buying power. The 30% VDA reporting note is not posted here.
+
+### 6.10 Contract metadata
+
+`contract_multiplier` is authoritative from `instruments`. The BTC `0.001` and
+ETH `0.01` test fallbacks are not production defaults and never override a live
+contract specification. Missing metadata is a veto.
+
+### 6.11 Migration rule
 
 No second DDL source and no hand-written migration. The reviewed Phase 2
 migration must be generated from this document only after owner sign-off.

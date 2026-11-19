@@ -1,7 +1,7 @@
 # SANDWICH — ARCHITECTURE
 
 **Document ID:** `DOC-SW-ARCH-001`  
-**Version:** `3.0.0-LOCKED`  
+**Version:** `3.1.0-LOCKED`  
 **Status:** `PERMANENT — CRYPTO OPTIONS FREEZE`  
 **Phase:** `0.2.0-INIT`
 
@@ -346,8 +346,8 @@ Every candidate must pass every gate. One failure is a veto.
    hedge.
 6. **Aggregate tail risk** — `Σ R_contract` per underlying ≤ 35.0% of equity.
 7. **Vega and oracle integrity**:
-   - veto if `|net vega|` exceeds the configured crypto cap; an unset cap is
-     `FAIL-CLOSED`;
+   - veto if `|net vega|` exceeds `5,000,000` micro-USDT per 1.0 vol point;
+     an unset cap is `FAIL-CLOSED`;
    - veto if absolute mark/index divergence exceeds 1.0%;
    - veto if mark or index is stale beyond 5 seconds;
    - no non-crypto volatility index is used;
@@ -370,9 +370,9 @@ friction_atomic = exchange_fee
 
 | Component | Formula / source |
 |---|---|
-| Exchange fee (options) | `min(0.0003 × notional_underlying, 0.10 × option_premium)`; maker tier 2 may use `0.0002` |
+| Exchange fee (options) | Taker `min(0.0003 × notional_underlying, 0.10 × option_premium)`; Tier 1 maker same; tier 2 `0.0002` only by explicit schedule |
 | GST | 18.0% of applicable exchange/brokerage fees |
-| TDS (Section 194S) | `0.01 × applicable transfer consideration`, where applicable |
+| TDS (Section 194S) | 1% reserve on gross positive transfer settlement; out-of-band, excluded from margin; net capital post-TDS |
 | VDA 30% | reporting provision on gross positive paper P&L; not silently deducted |
 | Funding | not a fee; accrued at 00/08/16 UTC into P&L |
 
@@ -725,6 +725,8 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 - `TAKE_BREAK`: modal state pushed; scanning paused.
 - Every state transition, risk verdict, funding accrual, settlement and trade
   close writes an audit row.
+- PowerStation control: `POST /api/power/state` (ADR-008), loopback-only,
+  same State Sentinel and `trg_power_off_guard` backstop.
 - Backups: atomic SHA-256 zip, WAL checkpoint, no `.env`.
 
 ---
