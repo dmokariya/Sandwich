@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import re
 import subprocess
 import unittest
 
@@ -13,6 +14,29 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 LEGACY_IDENTITY = ["run" + "ningman", "dra" + "gon"]
 LEGACY_PORT = "50" + "02"
+LEGACY_VENUE = [
+    "ns" + "e",
+    "nif" + "ty",
+    "bank" + "nif" + "ty",
+    "fin" + "nif" + "ty",
+    "zero" + "dha",
+    "ki" + "te",
+    "se" + "bi",
+    "st" + "t",
+    "stamp" + " duty",
+    "securities " + "transaction tax",
+    "equity " + "option",
+    "equity " + "index",
+    "equity " + "market",
+    "equity" + "-era",
+    "equity " + "volatility",
+    "equity" + "-currency",
+    "equity " + "inputs",
+]
+LEGACY_VENUE_PATTERNS = [
+    re.compile(r"(?i)\b" + re.escape(token) + r"\b")
+    for token in LEGACY_VENUE
+]
 BACKGROUND_PATTERNS = (
     "threading.Thread(",
     "ThreadPoolExecutor",
@@ -119,12 +143,23 @@ class IdentityTests(unittest.TestCase):
                     hits.append(str(path.relative_to(ROOT)))
             if LEGACY_PORT in text:
                 hits.append(str(path.relative_to(ROOT)) + ":legacy-port")
+            for pattern in LEGACY_VENUE_PATTERNS:
+                if pattern.search(text):
+                    hits.append(
+                        str(path.relative_to(ROOT)) + ":" + pattern.pattern)
         self.assertEqual(hits, [])
+
+    def test_delta_public_endpoints_are_pinned(self) -> None:
+        architecture = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        project = (ROOT / "PROJECT_OVERVIEW.md").read_text(encoding="utf-8")
+        for url in ("https://api.india.delta.exchange",
+                    "wss://socket.india.delta.exchange"):
+            self.assertIn(url, architecture)
+            self.assertIn(url, project)
 
     def test_no_domain_modules_were_carried_over(self) -> None:
         forbidden = [
             "app/strategies",
-            "app/kite.py",
             "app/instruments.py",
             "app/friction.py",
             "app/execution.py",
@@ -132,6 +167,9 @@ class IdentityTests(unittest.TestCase):
             "app/regimes.py",
             "app/risk_sentinel.py",
             "app/learning_engine.py",
+            "app/delta.py",
+            "app/delta_client.py",
+            "app/ingestion.py",
         ]
         present = [name for name in forbidden if (ROOT / name).exists()]
         self.assertEqual(present, [])

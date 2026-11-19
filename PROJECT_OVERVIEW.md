@@ -1,25 +1,23 @@
 # SANDWICH — PROJECT OVERVIEW
 
 **Document ID:** `DOC-SW-OVERVIEW-001`  
-**Version:** `1.1.0-DRAFT`  
-**Status:** `OWNER BASELINE — PENDING RATIFICATION`  
-**Phase:** `0.1.1-INIT`
+**Version:** `2.0.0-DRAFT`  
+**Status:** `OWNER BASELINE — CRYPTO PIVOT, PENDING RATIFICATION`  
+**Phase:** `0.2.0-INIT`
 
 ---
 
 ## 1. MISSION
 
-Sandwich is a deterministic, local paper-execution engine for Indian index
-options. It exists to evaluate a fixed set of defined-risk structures against a
-fixed taxonomy of market regimes, using read-only market data and integer-paise
-simulation. It cannot route a live order.
+Sandwich is a deterministic, local paper-execution engine for crypto
+derivatives on **Delta Exchange India**. It evaluates a fixed set of defined-risk
+BTC/ETH option structures against a fixed regime taxonomy, using public read-only
+market data and integer simulation. It cannot route a live order, move funds, or
+use a private trading key.
 
-The system learns forward, not backward: every closed paper trade updates an
-isolated experience bucket. Historical data is capped at seven calendar days and
-is never used to fit or optimise a strategy.
-
-> Quantitative discretion still open is recorded in `OPEN_QUESTIONS.md`.
-> It is never defaulted silently in code.
+Learning is forward-only. Every closed paper trade updates one isolated
+experience bucket. Historical data is capped at seven calendar days and is never
+used to fit or optimise a strategy.
 
 ---
 
@@ -27,33 +25,72 @@ is never used to fit or optimise a strategy.
 
 | Dimension | Resolution |
 |---|---|
-| Venue | NSE indices via read-only Zerodha Kite endpoints |
-| Universe | NIFTY 50, BANKNIFTY, FINNIFTY |
-| Instruments | European-style, cash-settled index options (`CE` / `PE`) |
-| Session | 09:15–15:30 IST, intraday only |
-| Pre-market | 08:30–09:00 IST instrument sync and warm-up |
-| Entry freeze | 14:45 IST |
-| Terminal square-off | 15:15 IST |
-| Ledger seal | 15:30 IST |
-| Overnight positions | Zero |
+| Exchange | Delta Exchange India |
+| REST | `https://api.india.delta.exchange` |
+| WebSocket | `wss://socket.india.delta.exchange` |
+| Access | Public market data only; no private execution or transfer API |
+| Underlyings | BTC, ETH |
+| Instruments | European cash-settled Calls/Puts; perpetual futures for reference/hedge |
+| Settlement | USDT or INR per contract metadata |
+| Symbol format | `C-BTC-90000-261120`, `P-ETH-3200-261120` |
+| Trading calendar | 24/7/365 |
+| Synthetic accounting epoch | 00:00 UTC daily (05:30 IST) |
+| Contract settlement | 08:00 UTC (13:30 IST) per expiry cycle |
+| Perpetual funding | 00:00 / 08:00 / 16:00 UTC |
+| Overnight / multi-day holds | Permitted; contracts settle at expiry |
 | Strategy matrix | Exactly 20 strategies × 6 regimes = 120 buckets |
-| Daily hunting target | 50 paper trades; never a forced quota |
-| Risk authority | Layer 4 Sentinel, unconditional veto |
-| Lookback | 7 calendar days; ≤ 375 five-minute bars |
-| Warm-up | 160 bars |
-| Currency | Integer paise only |
+| Lookback | 7 calendar days; ≤ 2,016 five-minute bars |
+| Warm-up | 160 five-minute bars (≈ 13 h 20 min) |
+| Currency scales | paise (INR), micro-USDT (USDT), satoshi (BTC base) |
 | Runtime | `http://localhost:6262` / `127.0.0.1:6262` only |
 
 ---
 
-## 3. FORWARD-LEARNING MODEL
+## 3. INSTRUMENTS AND CONTRACT METADATA
 
-Sandwich does not backtest. It observes the next closed five-minute bar, builds a
-regime classification from indicators inside the seven-day window, evaluates the
-strategies eligible for that regime, submits candidates to the risk sentinel, and
-records the outcome of any paper trade after all legs close.
+Sandwich supports only:
 
-The **experience score** is deliberately decoupled from money:
+- **BTC options** — European cash-settled calls and puts;
+- **ETH options** — European cash-settled calls and puts;
+- **BTC/ETH perpetual futures** — reference pricing or synthetic delta hedge,
+  never a standalone directional strategy.
+
+Contract strike width, tick size, lot size, multiplier, settlement currency and
+expiry are read from Delta instrument metadata. The strategy layer uses a width
+unit `W` derived from that metadata; no legacy fiat constant is hard-coded.
+
+Contract symbols follow the venue format. The engine must never synthesize a
+symbol, strike or expiry that is absent from the validated instrument cache.
+
+---
+
+## 4. CONTINUOUS SESSION MODEL
+
+Crypto does not have a daily market close. Sandwich therefore uses two clocks:
+
+1. **Synthetic accounting epoch — 00:00 UTC daily.** The ledger is sealed, the
+   risk day resets, daily reporting closes, and the next epoch opens. This is an
+   accounting boundary, not a trading halt.
+2. **Contract settlement — 08:00 UTC per expiry cycle.** Expiring options are
+   settled or closed; no expired contract may be carried.
+
+Perpetual funding is accrued at **00:00, 08:00 and 16:00 UTC**. Funding is part of
+risk equity and P&L; it is not a cosmetic report line.
+
+Positions may be held across epochs and across days. There is no 14:45 entry
+blackout and no 15:15 forced liquidation. Expiring options must settle; perps may
+remain open subject to risk limits.
+
+---
+
+## 5. FORWARD-LEARNING MODEL
+
+Sandwich does not backtest. It observes closed five-minute bars, classifies one of
+six regimes from indicators inside the seven-day window, evaluates the strategies
+eligible for that regime, submits every candidate to Layer 4, and records the
+outcome after the paper trade closes.
+
+The experience score is deliberately decoupled from money:
 
 - every `(strategy, regime)` pair is an isolated bucket;
 - ten wins produce `+10` score points and reset the win counter;
@@ -62,25 +99,47 @@ The **experience score** is deliberately decoupled from money:
 - a negative score never retires a strategy.
 
 The score measures operational repeatability, not profitability. It is not a
-Sharpe ratio, an expected return, or permission to bypass risk.
+return forecast and it never grants risk permission.
 
 ---
 
-## 4. SEARCH MECHANICS AND THE 50-TRADE TARGET
+## 6. RISK POSTURE
 
-The daily target is **50 paper trades**, described as a hunting ceiling. It is
-never a forced quota. When setups are sparse, the dashboard reports the shortfall
-and the exact halt reason. The system must never:
+Layer 4 Risk Sentinel is out-of-band and has unconditional veto. It is adapted to
+crypto volatility:
 
-- force a low-conviction entry to reach 50;
-- fabricate a quote, fill or signal;
-- override a risk veto to improve the count.
+- daily net loss cap: 5.0% of start-of-epoch equity;
+- trailing drawdown: 10.0% of high-water equity;
+- margin utilisation: ≤ 80.0%;
+- concurrent positions: ≤ 8 portfolio, ≤ 2 per strategy;
+- net directional delta: ≤ 2.50 normalised contracts per underlying;
+- aggregate tail risk: ≤ 35.0% of equity per underlying;
+- mark/index divergence: veto above 1.0% or stale oracle > 5 s;
+- funding and perpetual exposure included in equity and tail risk.
 
-Risk veto precedence is absolute: `Layer 4 veto > 50-trade target`.
+A missing, stale or indeterminate verdict is a veto. There is no forced daily
+trade quota; the hunting ceiling is an operational limit, never a reason to force
+a low-conviction entry or fabricate a fill.
 
 ---
 
-## 5. OPERATIONAL RUNTIME
+## 7. FEES AND TAXES
+
+- Delta maker/taker fees are versioned parameters, not hard-coded constants.
+- GST is 18% of applicable exchange/brokerage fees.
+- TDS under Section 194S is 1% where applicable; scope and base are versioned.
+- The 30% VDA flat-tax rate is a reporting provision on gross positive paper P&L;
+  it is not silently deducted from net trading P&L.
+- Perpetual funding is accrued every 8 hours.
+- Slippage is applied once inside the fill using L2 depth.
+- No legacy fiat statutory schedule is carried.
+
+Exact rates, caps and effective dates remain owner-verifiable parameters in
+`OPEN_QUESTIONS.md`.
+
+---
+
+## 8. OPERATIONAL RUNTIME
 
 | Item | Value |
 |---|---|
@@ -90,7 +149,7 @@ Risk veto precedence is absolute: `Layer 4 veto > 50-trade target`.
 | Busy port | Hard exit; never fall back |
 | Exposure | Loopback only |
 | Persistence | Local SQLite, WAL, `synchronous = FULL` |
-| Time | ISO-8601 UTC; session logic in IST |
+| Time | ISO-8601 UTC; IST is presentation only |
 | Dashboard | Read-only in `POWER_OFF` except explicit power-on |
 
 The dashboard has no automatic polling in `POWER_OFF`. Telemetry is on demand;
@@ -98,11 +157,11 @@ any live stream is lifecycle-gated (ADR-002).
 
 ---
 
-## 6. RESOURCE FOOTPRINT
+## 9. RESOURCE FOOTPRINT
 
-- **`POWER_OFF`:** zero application CPU, zero background workers, zero polling
-  loops, zero retrying sockets. The process blocks on the listening socket.
-- **`POWER_ON`:** database and read-only ingestion available; scanning paused.
+- **`POWER_OFF`:** zero application CPU, zero background workers, zero polling,
+  zero open sockets, zero reconnect attempts.
+- **`POWER_ON`:** database and public ingestion available; scanning paused.
 - **`AUTOTRADER_RUNNING`:** the only state permitted to own evaluation workers.
 - **`TAKE_BREAK`:** scanning paused; open positions require explicit disposition.
 
@@ -111,7 +170,7 @@ request, and no scheduler exists in the scaffold.
 
 ---
 
-## 7. PROCESS LIFECYCLE & POWERSTATION COMPATIBILITY
+## 10. PROCESS LIFECYCLE & POWERSTATION COMPATIBILITY
 
 Sandwich is a foreground process managed by PowerStation. It does not
 self-daemonize and never starts a second server.
@@ -129,27 +188,28 @@ self-daemonize and never starts a second server.
 
 ---
 
-## 8. PHASE STATUS
+## 11. PHASE STATUS
 
 | Area | State |
 |---|---|
-| Governance documents | Owner baseline, pending ratification |
+| Governance documents | Crypto baseline, pending ratification |
 | Runtime shell, port, PowerGate, SQLite harness | Implemented scaffold |
-| 20-strategy contracts and 6-regime waterfall | Specified in `ARCHITECTURE.md`; implementation pending |
-| Cost/friction engine | Specified; implementation pending |
+| Crypto schema and integer scales | Implemented in this phase |
+| 20 BTC/ETH strategy contracts and 6 regimes | Specified; implementation pending |
+| Delta public ingestion | Pending |
 | Layer 4 Sentinel | Specified; implementation pending |
-| Instrument master, tick ingestion, paper execution | Pending |
-| Live order routing / backtesting | Prohibited |
+| Fee/tax/funding engine | Specified; implementation pending |
+| Paper multi-leg execution | Pending |
+| Private execution / deposits / withdrawals | Prohibited |
 
 ---
 
-## 9. SUCCESS CRITERIA
-
-Phase 1.1 is complete when:
+## 12. SUCCESS CRITERIA
 
 - the five governance documents are mirrored byte-identically and hash-pinned;
-- `make verify` passes;
-- `make test` passes;
-- the resolved baseline is recorded without contradicting any law;
-- residual discretion is listed in `OPEN_QUESTIONS.md`;
-- no live order path, backtest engine or premature domain implementation exists.
+- the physical schema supports BTC/ETH symbols, settlement currencies and
+  integer scales;
+- `make verify` and `make test` pass;
+- no legacy venue or broker residue remains in tracked files;
+- no private execution path, deposit/withdrawal path or backtest engine exists;
+- residual crypto parameters are listed in `OPEN_QUESTIONS.md`.

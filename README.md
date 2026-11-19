@@ -1,15 +1,16 @@
 # SANDWICH
 
-Sandwich is a deterministic local paper-execution engine for Indian index
-options. The governance baseline fixes the venue, session, twenty strategy
-contracts, six-regime waterfall, cost model, risk sentinel and integer-paise
-ledger. The runtime still contains no domain implementation: the specifications
-are frozen in documentation, while execution, ingestion and scoring remain
-Phase 2 work.
+Sandwich is a deterministic local paper-execution engine for crypto derivatives
+on Delta Exchange India. The governance baseline fixes the venue, 24/7 lifecycle,
+twenty BTC/ETH strategy contracts, six-regime waterfall, fee/funding model, risk
+sentinel and multi-asset integer ledger. The runtime still contains no domain
+implementation: the specifications are frozen in documentation, while public
+ingestion, execution and scoring remain Phase 2 work.
 
 - **Runtime:** scaffold on Python 3.9+; Phase 2 target Python 3.11+ (ADR-001)
 - **Address:** `http://localhost:6262` (`127.0.0.1:6262`, fixed)
-- **Database:** SQLite, WAL mode, `synchronous = FULL`
+- **Venue:** Delta Exchange India, public read-only REST/WebSocket data
+- **Database:** SQLite, WAL mode, `synchronous = FULL`, paise/micro-USDT/satoshi integers
 - **Backups:** `~/Dashboard/TradingBackups/Sandwich/`
 - **Mode:** `SCAFFOLD_ONLY`
 

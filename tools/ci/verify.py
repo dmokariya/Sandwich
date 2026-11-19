@@ -6,10 +6,11 @@ Checks:
   T-DOC-02  root/docs mirror parity
   T-DOC-03  paper isolation: no order-capability or overfitting tokens in code
   T-DOC-07  migration is generated from the canonical schema document
-  T-DOC-08  identity scrub (no source-project or legacy-port residue)
-  T-DOC-09  domain implementation purge (no premature domain modules)
+  T-DOC-08  identity scrub (source identity, legacy port, legacy venue)
+  T-DOC-09  domain implementation purge (no premature crypto modules)
   T-DOC-10  zero background work in POWER_OFF
   T-DOC-11  port 6262 is pinned across config and environment template
+  T-DOC-12  Delta India public endpoint is pinned in the architecture
   T-OPS-09  .env is untracked and its values never appear in tracked files
 
 Exit code 0 only if every check passes. Stdlib only.
@@ -39,9 +40,31 @@ LEGACY_IDENTITY = [
     "dra" + "gon",
 ]
 LEGACY_PORT = "50" + "02"
+LEGACY_VENUE = [
+    "ns" + "e",
+    "nif" + "ty",
+    "bank" + "nif" + "ty",
+    "fin" + "nif" + "ty",
+    "zero" + "dha",
+    "ki" + "te",
+    "se" + "bi",
+    "st" + "t",
+    "stamp" + " duty",
+    "securities " + "transaction tax",
+    "equity " + "option",
+    "equity " + "index",
+    "equity " + "market",
+    "equity" + "-era",
+    "equity " + "volatility",
+    "equity" + "-currency",
+    "equity " + "inputs",
+]
+LEGACY_VENUE_PATTERNS = [
+    re.compile(r"(?i)\b" + re.escape(token) + r"\b")
+    for token in LEGACY_VENUE
+]
 FORBIDDEN_MODULES = (
     "app/strategies",
-    "app/kite.py",
     "app/instruments.py",
     "app/friction.py",
     "app/execution.py",
@@ -49,6 +72,9 @@ FORBIDDEN_MODULES = (
     "app/regimes.py",
     "app/risk_sentinel.py",
     "app/learning_engine.py",
+    "app/delta.py",
+    "app/delta_client.py",
+    "app/ingestion.py",
 )
 BACKGROUND_PATTERNS = (
     "threading.Thread(",
@@ -63,6 +89,7 @@ CODE_SUFFIXES = {".py", ".js", ".ts", ".sql", ".sh"}
 CAPABILITY_PATTERN = re.compile(
     r"(?i)place_order|modify_order|cancel_order|order_placement|"
     r"submit_order|broker_write|live_trading|enable_live|"
+    r"/v2/orders|withdraw|deposit|api_key|api_secret|private_key|trading_key|"
     r"backtest|back_test|forward_test|forwardtest|walk_forward|walkforward|"
     r"curve_fit|hyperopt")
 CAPABILITY_ALLOW = {"tools/ci/verify.py"}
@@ -145,6 +172,22 @@ def check_paper_isolation():
         pass_("T-DOC-03", "paper-only: no order routing or overfitting tokens")
 
 
+def check_delta_venue():
+    architecture = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    project = (ROOT / "PROJECT_OVERVIEW.md").read_text(encoding="utf-8")
+    required = (
+        "https://api.india.delta.exchange",
+        "wss://socket.india.delta.exchange",
+    )
+    missing = [url for url in required
+               if url not in architecture or url not in project]
+    if missing:
+        fail("T-DOC-12", "Delta India public endpoint missing: {0}".format(
+            ", ".join(missing)))
+    else:
+        pass_("T-DOC-12", "Delta India public REST/WS endpoints pinned")
+
+
 def check_schema_sync():
     spec = importlib.util.spec_from_file_location(
         "sync_schema", ROOT / "tools" / "ci" / "sync_schema.py")
@@ -174,10 +217,13 @@ def check_identity():
                 hits.append("{0}:{1}".format(relative, token))
         if LEGACY_PORT in text:
             hits.append("{0}:legacy-port".format(relative))
+        for pattern in LEGACY_VENUE_PATTERNS:
+            if pattern.search(text):
+                hits.append("{0}:{1}".format(relative, pattern.pattern))
     if hits:
         fail("T-DOC-08", "identity residue: {0}".format(", ".join(hits[:5])))
     else:
-        pass_("T-DOC-08", "no source identity or legacy port residue")
+        pass_("T-DOC-08", "no source identity, legacy port or legacy venue residue")
 
 
 def check_domain_purge():
@@ -187,7 +233,7 @@ def check_domain_purge():
         fail("T-DOC-09", "premature domain implementation: {0}".format(
             ", ".join(present)))
     else:
-        pass_("T-DOC-09", "no premature domain implementation modules")
+        pass_("T-DOC-09", "no premature crypto implementation modules")
 
 
 def check_zero_cpu():
@@ -279,6 +325,7 @@ def main():
     check_protected()
     check_mirrors()
     check_paper_isolation()
+    check_delta_venue()
     check_schema_sync()
     check_identity()
     check_domain_purge()

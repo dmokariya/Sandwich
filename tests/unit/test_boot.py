@@ -81,12 +81,14 @@ class DatabaseBootTests(unittest.TestCase):
                 conn.close()
         financial = [
             item for item in columns
-            if any(word in item[1].lower()
-                   for word in db.CURRENCY_WORDS)
+            if "rate" not in item[1].lower()
+            and not item[1].lower().endswith("_at")
+            and any(word in item[1].lower() for word in db.CURRENCY_WORDS)
         ]
         self.assertTrue(financial)
         for table, column, declared in financial:
-            self.assertTrue(column.endswith("_paise"), (table, column))
+            self.assertTrue(
+                column.endswith(db.ATOMIC_SUFFIXES), (table, column))
             self.assertIn("INT", declared.upper(), (table, column, declared))
         self.assertEqual([c for c in columns if c[2].upper() == "REAL"], [])
 

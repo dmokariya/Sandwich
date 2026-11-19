@@ -1,23 +1,28 @@
 # SANDWICH — DECISIONS
 
 **Document ID:** `DOC-SW-DEC-001`  
-**Version:** `2.0.0-DRAFT`  
-**Status:** `OWNER BASELINE — PENDING RATIFICATION`  
-**Phase:** `0.1.1-INIT`
+**Version:** `3.0.0-DRAFT`  
+**Status:** `OWNER BASELINE — CRYPTO PIVOT, PENDING RATIFICATION`  
+**Phase:** `0.2.0-INIT`
 
 Architectural Decision Records are append-only. A superseded decision is marked
 `SUPERSEDED` and linked to its replacement; it is never rewritten away.
+
+> **Domain pivot:** the legacy fiat-equity baseline is withdrawn. ADR-003 and
+> ADR-004 below are the active Delta Exchange India decisions. ADR-005–007 are
+> foundational invariants retained across the pivot. ADR-008 records residual
+> discretion.
 
 | ADR | Title | Status |
 |---|---|---|
 | ADR-001 | Language runtime and concurrency model | Accepted (Phase 2) |
 | ADR-002 | Telemetry: SSE vs WebSockets | Accepted (Phase 2) |
-| ADR-003 | Instrument-master synchronization | Accepted (Phase 2) |
-| ADR-004 | Indian statutory cost computation | Accepted (Phase 2) |
+| ADR-003 | Delta Exchange India public gateway and 24/7 sessions | Accepted |
+| ADR-004 | Crypto fee, tax and funding engine | Accepted |
 | ADR-005 | Independent identity and port 6262 | Accepted (foundational) |
-| ADR-006 | Integer-only financial storage | Accepted (foundational) |
+| ADR-006 | Integer-only multi-asset storage | Accepted (foundational) |
 | ADR-007 | Terminal position predicate | Accepted (foundational) |
-| ADR-008 | Residual quantitative discretion | Open |
+| ADR-008 | Residual crypto parameters | Open |
 
 ---
 
@@ -29,37 +34,29 @@ Architectural Decision Records are append-only. A superseded decision is marked
 
 ### Context
 
-Sandwich must ingest read-only ticks and 5-minute bars, classify six regimes,
-evaluate twenty strategies, authorize every candidate through an out-of-band risk
-sentinel, and write multi-leg paper trades atomically to SQLite. The process is a
-single local daemon; it must be near-zero CPU in `POWER_OFF` and recover cleanly
-from restart.
-
-Candidate runtimes were Python with `asyncio`, a Rust daemon, and a Go daemon.
+Sandwich must ingest public Delta Exchange India data, build five-minute bars,
+classify six regimes, evaluate twenty BTC/ETH structures, authorize every
+candidate through an out-of-band risk sentinel, and write multi-leg paper trades
+atomically. It is a single local daemon and must be near-zero CPU in `POWER_OFF`.
 
 ### Decision
 
 1. Runtime: **Python 3.11+**, standard library first.
-2. Network I/O: a single `asyncio` event loop for read-only tick ingestion,
-   reconnects and session timers.
-3. Evaluation: one bounded worker task for regime and strategy computation; no
-   unbounded thread creation.
-4. Persistence: one SQLite writer path. Connections are never shared for
-   concurrent writes across threads.
-5. HTTP: loopback-only server on `127.0.0.1:6262`; no second server, no bundled
-   web framework requirement.
-6. Rust/Go rewrite: rejected for this phase on delivery speed and SQLite
-   simplicity; not foreclosed forever.
+2. Network I/O: one `asyncio` loop for public REST/WebSocket ingestion, reconnects
+   and lifecycle timers.
+3. Evaluation: one bounded worker task for regime and strategy computation.
+4. Persistence: one SQLite writer path; no shared write connection across threads.
+5. HTTP: loopback-only server on `127.0.0.1:6262`; no second server.
+6. Rust/Go rewrite rejected for this phase; not foreclosed forever.
 
 ### Consequences
 
-- The current scaffold remains Python 3.9-compatible until Phase 2 raises the
+- The Phase 1 scaffold remains Python 3.9-compatible until Phase 2 raises the
   floor to 3.11.
-- Concurrency bugs are prevented by a single writer and bounded workers rather
-  than by locks scattered through the domain.
-- `POWER_OFF` must cancel every task and close every reconnect loop; no task may
-  survive the transition.
-- Third-party dependencies are limited to read-only market-data transport; the
+- Concurrency is controlled by a single writer and bounded workers, not by locks
+  scattered through the domain.
+- `POWER_OFF` must cancel every task and close every public socket.
+- Third-party dependencies are limited to public market-data transport; the
   application core stays stdlib.
 
 ---
@@ -72,115 +69,113 @@ Candidate runtimes were Python with `asyncio`, a Rust daemon, and a Go daemon.
 
 ### Context
 
-The local dashboard needs state, position, risk and ledger updates. It must show
-`POWER_OFF` without keeping a background stream or polling loop alive, because
-`POWER_OFF` must remain zero-CPU with zero background workers.
-
-Options were Server-Sent Events (SSE), WebSockets, and on-demand fetch only.
+The local dashboard needs state, position, risk, funding and ledger updates. It
+must show `POWER_OFF` without keeping a background stream or polling loop alive.
 
 ### Decision
 
-1. **`POWER_OFF`:** on-demand `GET /api/snapshot` only. No SSE connection, no
-   WebSocket, no client polling, no keep-alive timer.
-2. **`POWER_ON` and `AUTOTRADER_RUNNING`:** Server-Sent Events for one-way
-   server-to-browser updates. The browser reconnects automatically.
-3. Browser-to-server actions remain ordinary `POST` requests.
-4. WebSockets are rejected for the UI: they add bidirectional complexity that the
-   control surface does not need.
-5. The stream is closed before entering `POWER_OFF` or `TAKE_BREAK`.
+1. **`POWER_OFF`:** on-demand `GET /api/snapshot` only. No SSE, no WebSocket, no
+   polling, no keep-alive timer.
+2. **`POWER_ON` / `AUTOTRADER_RUNNING`:** Server-Sent Events for one-way
+   server-to-browser updates.
+3. Browser actions remain ordinary `POST` requests.
+4. WebSockets are rejected for the UI; bidirectional complexity is not needed.
+5. The stream is closed before `POWER_OFF` or `TAKE_BREAK`.
 
 ### Consequences
 
-- `POWER_OFF` satisfies the zero-thread rule; the dashboard still works.
-- SSE is simpler than WebSockets and works over the existing loopback HTTP path.
-- A dropped SSE connection is recoverable by reconnect; it never becomes a source
-  of trading authority.
-- The dashboard must not implement `setInterval` polling as a fallback.
+- `POWER_OFF` satisfies the zero-socket, zero-thread rule.
+- A dropped SSE connection is recoverable by reconnect; it never becomes trading
+  authority.
+- The dashboard must not use `setInterval` polling as a fallback.
 
 ---
 
-## ADR-003 — INSTRUMENT-MASTER SYNCHRONIZATION
+## ADR-003 — DELTA EXCHANGE INDIA PUBLIC GATEWAY AND 24/7 SESSIONS
 
-**Status:** Accepted for Phase 2  
+**Status:** Accepted  
 **Date:** 2026-11-19  
-**Supersedes:** none
+**Supersedes:** the prior instrument-master ADR (legacy venue)
 
 ### Context
 
-Index option contracts, expiries and strike listings change daily. Sandwich needs
-a correct local instrument cache before 09:15 IST, and must not mutate the cache
-while trades are live.
+Sandwich is pivoting exclusively to crypto derivatives on Delta Exchange India.
+The venue is continuous, has public REST and WebSocket surfaces, and exposes
+contracts whose strike width, lot, tick, multiplier, settlement currency and
+expiry are metadata, not constants.
 
 ### Decision
 
-1. **08:30–09:00 IST:** fetch the read-only NSE instrument dump through Kite.
-2. Validate completeness: required underlyings, unexpired contracts, valid lot
-   sizes, strike steps and unique instrument tokens.
-3. Build the new cache in a staging table; swap atomically only after validation.
-4. On failure, retain the last-known-good cache, mark it `STALE`, and block new
-   entries requiring missing contracts. Never fall back to a partial dump.
-5. Cache TTL is one trading session. No mid-session refresh.
-6. Record `synced_at`, source, row counts and validation verdict in the audit log.
-7. No strategy may hard-code a strike, token, expiry or lot size.
+1. **Venue:** Delta Exchange India.
+2. **Public REST:** `https://api.india.delta.exchange`.
+3. **Public WebSocket:** `wss://socket.india.delta.exchange`.
+4. **Allowed data:** L2 book, public trades, mark price, index price, open
+   interest, funding rates, instrument specifications, public candles.
+5. **Forbidden:** every private execution endpoint, order submission,
+   modification or cancellation, deposit/withdrawal API, and any API key or secret
+   with trading or transfer privilege.
+6. **Universe:** BTC and ETH options; BTC/ETH perpetual futures only as reference
+   or synthetic delta hedge.
+7. **Sessions:** continuous 24/7. Synthetic accounting epoch at 00:00 UTC; option
+   settlement at 08:00 UTC per expiry cycle; funding at 00:00, 08:00 and 16:00
+   UTC. No daily market close, no forced daily liquidation, no blanket overnight
+   ban.
+8. **Instrument cache:** validated from public metadata, swapped atomically, with
+   last-known-good fallback. No mid-trade metadata mutation.
+9. A stale, fragmented or out-of-order feed is a data-quality event; a bar is
+   never fabricated.
 
 ### Consequences
 
-- A failed 08:30 sync degrades safely: read-only visibility, no entries on
-  unresolved contracts.
-- Instrument changes are a daily, atomic event, not an in-trade mutation.
-- The cache is a derived read-only artefact; it is never a source of truth for
-  historical prices.
+- The old daily session model and its entry/liquidation times are gone.
+- Open option positions must settle at expiry; perpetual positions accrue funding.
+- Multi-day holds are legitimate.
+- The gateway cannot mint, sign or send a private request.
+- Legacy venue identifiers are removed by the CI scrub.
 
 ---
 
-## ADR-004 — INDIAN STATUTORY COST COMPUTATION
+## ADR-004 — CRYPTO FEE, TAX AND FUNDING ENGINE
 
-**Status:** Accepted for Phase 2  
+**Status:** Accepted  
 **Date:** 2026-11-19  
-**Supersedes:** none
+**Supersedes:** the prior statutory-cost ADR (legacy venue)
 
 ### Context
 
-Paper P&L is meaningless without an explicit, auditable cost model. Rates change
-by regulation; the formula must not. Slippage must be applied exactly once.
+Delta India charges maker/taker fees on options and perpetual futures. Indian
+crypto taxation adds GST on fees, TDS under Section 194S where applicable, and a
+30% VDA reporting regime. Perpetual funding is an economic cash flow, not a fee.
+Slippage must reflect crypto L2 depth.
 
 ### Decision
 
-1. Permanent formula:
+1. Permanent friction identity:
 
    ```text
-   friction = brokerage + STT + exchange + SEBI + stamp + GST
-   net_pnl_paise = gross_pnl_paise - friction_paise
+   friction = exchange_fee + GST + TDS
+   net_pnl = gross_pnl - friction - funding
    ```
 
-2. Current baseline rates:
-
-   | Component | Baseline |
-   |---|---|
-   | Brokerage | 2,000 paise per executed leg |
-   | STT (options premium, sell side) | 0.0010 |
-   | Exchange fee (NSE premium turnover) | 0.0003503 |
-   | SEBI turnover fee | 0.000001 |
-   | Stamp duty (buy side) | 0.00003 |
-   | GST | 0.18 × (brokerage + exchange + SEBI) |
-
-3. All components use fixed-point decimal, `ROUND_HALF_UP` to whole paise, then
-   sum.
-4. Slippage is applied once inside the fill:
-   `max(ceil(0.25 × spread_paise), ceil(0.0020 × ltp_paise))`. It is never a
-   friction line.
-5. Rates live in a versioned `fee_schedule`; `cost_model_version` is stored on
-   every order, position and trade.
-6. A regulatory change creates a new version; it never edits an old row.
-7. No floating-point currency calculation is permitted.
+2. Exchange fees are versioned Delta maker/taker parameters, not hard-coded.
+3. GST is 18% of applicable exchange/brokerage fees.
+4. TDS is 1% where applicable; derivative scope and base are versioned.
+5. The 30% VDA rate is a reporting provision on gross positive paper P&L, not a
+   silent deduction from net trading P&L.
+6. Funding is accrued at 00:00, 08:00 and 16:00 UTC:
+   `funding = round(notional × funding_rate_e8 / 10^8)`, signed by side.
+7. Slippage is applied once in the fill:
+   `max(half_spread, depth_impact, mark_floor)` in the settlement atomic unit.
+8. All money is fixed-point integer; each component is rounded `ROUND_HALF_UP` to
+   the settlement unit and stored with `cost_model_version`.
+9. No legacy statutory schedule is carried.
 
 ### Consequences
 
-- Cost changes are auditable by version.
+- Rate changes create a new version; old trades remain reproducible.
+- Funding must be included in equity before risk checks.
 - Slippage cannot be double-charged.
-- Historical P&L remains reproducible against the version that produced it.
-- The exact effective date of a rate change is an operational deployment fact,
-  not a code edit.
+- The tax report and net P&L are separate outputs.
 
 ---
 
@@ -192,57 +187,54 @@ by regulation; the formula must not. Slippage must be applied exactly once.
 
 ### Context
 
-Sandwich is a clean extraction of the domain-agnostic harness proven in the
-predecessor project. Carrying the old identity, port, data or commit history would
-create operator confusion and accidental inheritance of unapproved behaviour.
-
-The predecessor's source identifier is deliberately not reproduced in tracked
-files; the identity-purge gate forbids legacy names.
+Sandwich is an independent local application with its own repository, history and
+runtime identity. The predecessor's source name is deliberately not reproduced in
+tracked files.
 
 ### Decision
 
-1. Independent repository, fresh root commit, no inherited data or history.
+1. Independent repository and fresh root commit.
 2. Identity: `Sandwich` in prose, `sandwich` in paths, `SANDWICH` in constants.
-3. Fixed local address: `127.0.0.1:6262`.
+3. Fixed address: `127.0.0.1:6262`.
 4. `APP_PORT` must equal `6262`; any other value is refused.
-5. A busy port is a hard exit; no fallback and no second instance.
-6. Only domain-agnostic patterns were retained: SQLite harness, PowerGate,
-   governance gates, redaction and backup pipeline.
+5. A busy port is a hard exit; no fallback or second instance.
+6. No inherited data, databases or commit history.
 
 ### Consequences
 
 - All links, callbacks, health probes and smoke tests use 6262.
-- Identity residue and legacy-port residue fail CI.
-- The application never silently moves to another port.
+- Identity and legacy-venue residue fail CI.
+- The application never silently moves ports.
 
 ---
 
-## ADR-006 — INTEGER-ONLY FINANCIAL STORAGE
+## ADR-006 — INTEGER-ONLY MULTI-ASSET STORAGE
 
 **Status:** Accepted (foundational)  
 **Date:** 2026-11-19  
-**Supersedes:** none
+**Supersedes:** prior single-currency integer decision
 
 ### Context
 
-Binary floating point cannot represent decimal money exactly. Accumulated error in
-balances, margins, fees and P&L is unacceptable in an audited simulation.
+Sandwich now handles INR-settled and USDT-settled contracts, plus BTC base
+quantity. Binary floating point cannot represent these values exactly.
 
 ### Decision
 
-1. Money is an integer atomic unit in columns named `*_paise`.
-2. SQLite affinity is `INTEGER`; `REAL` columns are prohibited.
-3. In-memory money uses fixed-point decimal quantised to paise with
-   `ROUND_HALF_UP`.
-4. Display formatting converts to decimal text only at the presentation boundary.
-5. Percentages and ratios may be floating point only when they are not money and
-   never feed a monetary column without an explicit conversion rule.
+1. INR money: integer `*_paise` at 1/100.
+2. USDT money: integer `*_micro_usdt` at 1/1,000,000.
+3. BTC base quantity: integer `*_satoshi` at 1/100,000,000.
+4. Funding rates: integer `funding_rate_e8` at 1/100,000,000.
+5. No `REAL` column; no floating-point money in application state.
+6. A row declares one settlement currency; mixed-scale columns are rejected.
+7. In-memory arithmetic uses fixed-point decimal, `ROUND_HALF_UP`.
+8. Conversions are recorded explicitly at the settlement mark.
 
 ### Consequences
 
-- Schema and boot verification fail on a non-integer financial column.
-- Every future cost, margin and P&L component must declare its rounding.
-- Fee models are reproducible across platforms.
+- Schema and boot verification fail on a wrong-scale financial column.
+- Every fee, funding and P&L component declares its rounding.
+- Cross-currency comparisons require an explicit conversion row.
 
 ---
 
@@ -265,33 +257,32 @@ restarting or entering break mode while it exists risks losing the exposure reco
    status <> 'CLOSED'
    ```
 
-2. Applies to every power guard, square-off, break-disposition check and restart
-   reconciler.
+2. Applies to every power guard, settlement check, break-disposition check and
+   restart reconciler.
 3. `POWER_OFF` is refused while the predicate matches.
-4. The rule exists in application logic and in `trg_power_off_guard`; neither may
-   be weakened.
+4. The rule exists in application logic and in `trg_power_off_guard`.
 5. `CLOSED` requires a close timestamp.
 6. Future code reuses the predicate; it must not narrow it to `status = 'OPEN'`.
 
 ### Consequences
 
 - Partially closed and manually controlled positions still block power-off.
+- Expired but not settled options block power-off.
 - Restart reconciliation must resolve or explicitly preserve them.
-- Application and database tests cover both layers.
 
 ---
 
-## ADR-008 — RESIDUAL QUANTITATIVE DISCRETION
+## ADR-008 — RESIDUAL CRYPTO PARAMETERS
 
 **Status:** Open  
 **Date:** 2026-11-19  
-**Supersedes:** ADR-004 of the Phase 1 register (deferred mathematics), in part
+**Supersedes:** none
 
 ### Context
 
-The owner baseline resolves venue, session, cadence, costs, the twenty strategy
-contracts, the six-regime waterfall, scoring and risk limits. A small set of
-micro-parameters and recovery behaviours remains genuinely undefined.
+The crypto baseline resolves venue, instruments, 24/7 clocks, integer scales,
+regimes, strategy contracts and risk ratios. Several venue-specific calibrations
+cannot be frozen without exact Delta India data.
 
 ### Decision
 
@@ -299,19 +290,24 @@ The following remain `PENDING_REVIEW` and must not be defaulted in code:
 
 | Item | Status |
 |---|---|
-| FINNIFTY strike width, lot size and tick conventions | `PENDING_REVIEW` |
-| Exact definition of “tick surge baseline” for STRAT-20 | `PENDING_REVIEW` |
-| Exact swing-high/low and reversal-candle definitions where prose remains | `PENDING_REVIEW` |
-| Dynamic slippage under severe liquidity contraction | `PENDING_REVIEW` |
+| Exact Delta maker/taker rates, caps and effective dates | `PENDING_REVIEW` |
+| TDS applicability and base for each derivative type | `PENDING_REVIEW` |
+| Crypto L2 slippage-impact calibration | `PENDING_REVIEW` |
+| Mark/index divergence calibration beyond 1.0% / 5 s | `PENDING_REVIEW` |
+| Funding sign/rounding per contract | `PENDING_REVIEW` |
+| BTC/ETH strike-width, lot, tick and multiplier defaults | `PENDING_REVIEW` |
+| Multi-day hold and expiry-settlement edge cases | `PENDING_REVIEW` |
 | `SIGKILL` mid-trade reconciliation | `PENDING_REVIEW` |
 | Fragmented tick-packet handling | `PENDING_REVIEW` |
-| `TAKE_BREAK` disposition modal persistence/UI | `PENDING_REVIEW` |
+| 30% VDA reporting presentation | `PENDING_REVIEW` |
+| `TAKE_BREAK` disposition persistence/UI | `PENDING_REVIEW` |
 
-Everything else in the baseline is frozen by the Constitution and this register.
+Everything else in the crypto baseline is frozen by the Constitution and this
+register.
 
 ### Consequences
 
-- Implementation may proceed only on frozen areas.
+- Implementation may proceed on frozen areas.
 - A pending item cannot be resolved by a code comment or a “reasonable default”.
-- Each resolution updates `OPEN_QUESTIONS.md`, then the affected specification,
-  then the manifest pin.
+- Each resolution updates `OPEN_QUESTIONS.md`, the affected specification, and
+  the manifest pin.

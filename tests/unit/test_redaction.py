@@ -33,7 +33,7 @@ class RedactorTests(unittest.TestCase):
 
     def test_assignment_shape_is_masked(self) -> None:
         redactor = Redactor()
-        text = redactor.redact("api_key=abcd1234efgh5678")
+        text = redactor.redact("client_secret=abcd1234efgh5678")
         self.assertNotIn("abcd1234efgh5678", text)
         self.assertIn(MASK, text)
 

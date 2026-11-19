@@ -1,47 +1,55 @@
 # SANDWICH — OPEN QUESTIONS
 
 **Document ID:** `DOC-SW-OQ-001`  
-**Version:** `2.0.0-DRAFT`  
-**Status:** `Q1–Q5 RESOLVED; EDGE QUESTIONS OPEN`  
-**Phase:** `0.1.1-INIT`
+**Version:** `3.0.0-DRAFT`  
+**Status:** `Q1–Q5 RESOLVED FOR CRYPTO; EDGE PARAMETERS OPEN`  
+**Phase:** `0.2.0-INIT`
 
 No unresolved item may be inferred, defaulted or coded by an agent. A resolved
 item is recorded with its determination and the specification it changed.
 
 ---
 
-## PART A — RESOLVED BASELINE (2026-11-19)
+## PART A — RESOLVED BASELINE (DELTA INDIA CRYPTO)
 
 ### Q1 — Asset class and venue
 
 **Determination:** `RESOLVED`
 
-NSE indices **NIFTY 50, BANKNIFTY and FINNIFTY**, European-style cash-settled
-index options (`CE` / `PE`), accessed through **read-only Zerodha Kite endpoints**.
+**Delta Exchange India** only. Universe: **BTC and ETH** derivatives:
 
-Read-only means no order placement, modification or cancellation capability may
-exist.
+- European cash-settled BTC/ETH calls and puts;
+- BTC/ETH perpetual futures for underlying reference or synthetic delta hedge.
 
-**Affects:** `ARCHITECTURE.md` §1, §11; `SANDWICH_CONSTITUTION.md` Law 1 and Law 7.
+Public read-only access only:
+
+```text
+REST       https://api.india.delta.exchange
+WebSocket  wss://socket.india.delta.exchange
+```
+
+No private execution, order, deposit, withdrawal or transfer endpoint may be
+bound. No API key with trading privileges may exist.
+
+**Affects:** `ARCHITECTURE.md` §1–2; `SANDWICH_CONSTITUTION.md` Law 1 and Law 4.
 
 ---
 
-### Q2 — Session boundaries
+### Q2 — Session and settlement boundaries
 
 **Determination:** `RESOLVED`
 
-Discrete intraday session, **09:15–15:30 IST**:
+Crypto trades **24/7/365**.
 
-| IST | Event |
-|---|---|
-| 08:30–09:00 | Instrument-master sync and warm-up |
-| 09:15 | Market open |
-| 14:45 | Hard entry blackout |
-| 15:15 | Mandatory terminal square-off |
-| 15:20 | Zero-open-positions assertion |
-| 15:30 | Ledger lock and daily seal |
+| Clock | Boundary | Purpose |
+|---|---|---|
+| Synthetic accounting epoch | 00:00 UTC daily (05:30 IST) | Ledger seal, risk-day reset, reporting |
+| Option settlement | 08:00 UTC per expiry cycle (13:30 IST) | Expiry settlement/close |
+| Perpetual funding | 00:00, 08:00, 16:00 UTC | Funding accrual |
 
-Zero overnight positions.
+No daily market close, no forced daily liquidation, no blanket overnight ban.
+Options may be held to expiry; their settlement is mandatory. Perpetuals have no
+expiry and accrue funding. Multi-day holds are permitted.
 
 **Affects:** `ARCHITECTURE.md` §5; `SANDWICH_CONSTITUTION.md` Law 7.
 
@@ -51,152 +59,183 @@ Zero overnight positions.
 
 **Determination:** `RESOLVED`
 
-**50 paper trades per day** is a hunting ceiling, never a forced quota. Risk veto
-precedence is absolute. Sparse setups are reported honestly; no synthetic quotes
-or fabricated fills.
+No fixed daily trade quota is imposed. Evaluation is opportunity-driven and
+bounded by risk, liquidity and the 20-strategy matrix. A hunting ceiling may be
+configured as an operational limit, but it is never a forced target and never
+overrides risk.
 
-**Affects:** `PROJECT_OVERVIEW.md` §4; `SANDWICH_CONSTITUTION.md` Law 6.
+Synthetic quotes, fabricated fills and low-conviction entries are prohibited.
+
+**Affects:** `PROJECT_OVERVIEW.md` §6; `SANDWICH_CONSTITUTION.md` Law 6.
 
 ---
 
-### Q4 — Statutory costs and commissions
+### Q4 — Fees, taxes and funding
 
-**Determination:** `RESOLVED`
+**Determination:** `RESOLVED IN STRUCTURE; EXACT RATES VERSIONED`
 
-| Component | Baseline |
-|---|---|
-| Brokerage | 2,000 paise per executed leg |
-| STT (options premium, sell side) | 0.0010 |
-| Exchange fee | 0.0003503 of premium turnover |
-| SEBI turnover fee | 0.000001 |
-| Stamp duty (buy side) | 0.00003 |
-| GST | 18.0% of (brokerage + exchange + SEBI) |
-| Slippage | max(ceil(0.25 × spread), ceil(0.0020 × LTP)) |
+- Exchange maker/taker fees: versioned Delta India schedule; no hard-coded rate.
+- GST: 18% of applicable exchange/brokerage fees.
+- TDS under Section 194S: 1% where applicable; scope/base versioned.
+- 30% VDA flat tax: reporting provision on gross positive paper P&L; not silently
+  deducted from net trading P&L.
+- Perpetual funding: accrued at each 8-hour cycle and included in equity.
+- Slippage: L2 depth-aware, applied once inside the fill.
 
-Rates are versioned; `cost_model_version` is stored per order, position and trade.
-Slippage is applied once inside the fill, never as a friction line.
+Exact Delta rates, caps, effective dates and TDS applicability remain E1/E2.
 
 **Affects:** `ARCHITECTURE.md` §9; ADR-004.
 
 ---
 
-### Q5 — Regime classification model
+### Q5 — Regime classification
 
 **Determination:** `RESOLVED`
 
-Exactly six regimes with the deterministic G0–G7 waterfall, 160-bar warm-up and
-seven-calendar-day cap. `INSUFFICIENT_DATA` is a refusal, never a trading label.
+Exactly six regimes with the deterministic G0–G7 waterfall.
 
-**Regimes:** `REG-01` strong bull, `REG-02` strong bear, `REG-03` low-vol range,
-`REG-04` high-vol range, `REG-05` expansion breakout, `REG-06` contraction squeeze.
+- Lookback: 7 calendar days; **≤ 2,016 five-minute bars**.
+- Warm-up: **160 bars** (≈ 13 h 20 min); 20 ATR-percentile samples.
+- Calibration: percentile/relative measures (ATR percentile, BBW percentile,
+  ADX, EMA slope) computed on BTC/ETH's own distribution.
+- No non-crypto volatility index is used.
+- `INSUFFICIENT_DATA` is a refusal, never a trading label.
 
 **Affects:** `ARCHITECTURE.md` §10; `SANDWICH_CONSTITUTION.md` Law 3 and Law 4.
 
 ---
 
-## PART B — OPEN EDGE QUESTIONS
+## PART B — OPEN CRYPTO PARAMETERS
 
-### E1 — Slippage under severe liquidity contraction
+### E1 — Exact Delta fee schedule
 
-**Question:** When the quoted spread is wide, depth is thin, or the book is
-one-sided, does the current slippage formula still apply, or does the engine veto
-the fill?
+**Question:** What are the current maker/taker rates for BTC/ETH options and
+perpetuals, the fee cap convention, and the effective date?
 
-**Current position:** the baseline formula is mandatory for normal books; severe
-contraction behaviour is `PENDING_REVIEW`.
+**Current position:** formula is fixed; rates are versioned configuration. The
+baseline range is documented but not frozen.
 
-**Blocks:** paper matching under stressed liquidity; any claim of realistic fills
-in illiquid strikes.
-
-**Must not be defaulted:** a “reasonable” multiplier or a silent no-fill.
+**Blocks:** cost model, net P&L, risk equity, strategy comparison.
 
 ---
 
-### E2 — Crash reconciliation after SIGKILL mid-trade
+### E2 — TDS applicability and base
 
-**Question:** If the process is killed between leg fills, what is the authoritative
-recovery procedure? Which partial state is rolled back, adopted as manual, or
-squared off at the next session?
+**Question:** For which paper derivative events does 1% Section 194S TDS apply,
+and on what consideration base?
 
-**Current position:** multi-leg writes are atomic, so a committed parent must be
-complete; the recovery policy for an uncommitted intent and an orphan broker-side
-view is `PENDING_REVIEW`.
+**Current position:** TDS is modelled as a conditional versioned charge. The
+scope and base are not defaulted.
 
-**Blocks:** restart reconciler, `POWER_ON` hydration, audit replay.
-
-**Constraints:** the terminal predicate `status <> 'CLOSED'` applies; no position
-may be silently discarded.
+**Blocks:** tax reporting, net settlement, ledger reconciliation.
 
 ---
 
-### E3 — Kite tick packet fragmentation and gaps
+### E3 — L2 slippage calibration
 
-**Question:** How are fragmented, out-of-order, duplicated or missing tick packets
-handled before a 5-minute bar is closed?
+**Question:** How should the depth-impact coefficient be calibrated for BTC and
+ETH option books across expiries and strikes?
 
-**Current position:** evaluation is idempotent per closed bar; fragment handling,
-gap fill and stale-feed detection beyond the 5.0-second latency gate are
-`PENDING_REVIEW`.
+**Current position:** the formula is fixed; `impact_bps_e8` and depth windows are
+versioned parameters.
 
-**Blocks:** ingestion gateway, bar builder, `INSUFFICIENT_DATA` circuit breaker.
-
-**Prohibited:** fabricating a bar to preserve a cadence.
+**Blocks:** realistic fills in thin strikes.
 
 ---
 
-### E4 — FINNIFTY contract conventions
+### E4 — Mark/index divergence guard
 
-**Question:** What are the FINNIFTY strike width unit, lot size, tick size and
-expiry conventions for the strategy width `W`?
+**Question:** Is the 1.0% divergence / 5-second stale baseline correct for every
+BTC/ETH contract and venue condition?
 
-**Current position:** NIFTY uses 100 points and BANKNIFTY 200 points. FINNIFTY is
-not yet fixed, so FINNIFTY strategies cannot compute a width-dependent `L_max`.
+**Current position:** baseline veto guard is specified; calibration is open.
 
-**Blocks:** FINNIFTY eligibility, vertical/condor/butterfly construction.
-
----
-
-### E5 — Discretionary trigger terms
-
-**Question:** Which exact definitions govern the remaining prose triggers?
-
-- STRAT-20 “tick surge > 3× baseline” — baseline window and unit;
-- “preceding 5-minute swing high/low” — pivot width;
-- “bullish/bearish reversal candle” — accepted candle shapes;
-- “stalling” and “trend exhaustion” — numeric thresholds;
-- “highest combined open interest strike” — snapshot time and aggregation rule.
-
-**Current position:** `PENDING_REVIEW`.
-
-**Blocks:** deterministic entry/exit evaluation for the affected strategies.
+**Blocks:** oracle circuit breaker, risk sentinel tuning.
 
 ---
 
-### E6 — TAKE_BREAK disposition persistence and UI
+### E5 — Funding accrual convention
 
-**Question:** What is the exact persistence and modal contract for
-`EXIT_NOW`, `CONTINUE_AUTO_MANAGEMENT` and `TRANSFER_TO_MANUAL`, including
-override and expiry behaviour?
+**Question:** What is the exact sign, rounding and settlement convention for each
+perpetual contract's funding payment?
+
+**Current position:** 8-hour cycle and formula are specified; sign convention is
+venue-specific and open.
+
+**Blocks:** perp hedge accounting, equity, risk checks.
+
+---
+
+### E6 — Contract metadata defaults
+
+**Question:** What are the canonical BTC/ETH strike-width, tick-size, lot-size and
+multiplier defaults for strategy construction when metadata is unavailable?
+
+**Current position:** metadata is authoritative; no default is hard-coded. If
+metadata is missing, the candidate is rejected.
+
+**Blocks:** strategy width `W`, `L_max`, sizing.
+
+---
+
+### E7 — Multi-day hold and expiry settlement
+
+**Question:** What is the exact settlement flow for an option held to expiry,
+including auto-settlement, ledger posting and audit evidence? What happens if the
+process is down at 08:00 UTC?
+
+**Current position:** expiry settlement is mandatory; offline settlement recovery
+is open.
+
+**Blocks:** settlement worker, restart reconciliation.
+
+---
+
+### E8 — Crash reconciliation after SIGKILL
+
+**Question:** If the process is killed between leg fills or during funding
+accrual, what is the authoritative recovery procedure?
+
+**Current position:** committed multi-leg bundles are atomic; uncommitted intent
+and orphaned venue views are open.
+
+**Blocks:** `POWER_ON` hydration, audit replay.
+
+---
+
+### E9 — Fragmented tick packets
+
+**Question:** How are fragmented, duplicated, out-of-order or missing public tick
+packets handled before a five-minute bar closes?
+
+**Current position:** evaluation is idempotent per closed bar; fragment handling
+and gap detection beyond the 5-second latency gate are open.
+
+**Blocks:** ingestion gateway, bar builder.
+
+---
+
+### E10 — 30% VDA reporting
+
+**Question:** How should the 30% VDA flat-tax provision be presented: gross
+positive P&L only, per epoch, per contract, or per settlement currency?
+
+**Current position:** reporting-only, not a net P&L deduction.
+
+**Blocks:** tax report, dashboard, export.
+
+---
+
+### E11 — TAKE_BREAK disposition persistence
+
+**Question:** What is the exact persistence and UI contract for `EXIT_NOW`,
+`CONTINUE_AUTO_MANAGEMENT` and `TRANSFER_TO_MANUAL`, including override and
+expiry behaviour?
 
 **Current position:** specified in `ARCHITECTURE.md` §4.2; implementation is
-`PENDING IMPLEMENTATION`.
+pending.
 
-**Blocks:** break-mode enforcement, audit completeness, resumption.
-
----
-
-### E7 — Multi-leg fill when one leg is unavailable
-
-**Question:** If one leg of a 2- or 4-leg structure has no executable depth, does
-the engine reject the entire trade, retry the basket, or fill the available legs
-and hedge?
-
-**Current position:** atomicity law requires all-or-nothing at the transaction
-boundary; the retry/backoff policy and fill-attempt limit are `PENDING_REVIEW`.
-
-**Blocks:** paper matching, partial-fill semantics, audit events.
-
-**Prohibited:** exposing a partial structure as an open trade.
+**Blocks:** break enforcement, audit completeness, resumption.
 
 ---
 
@@ -229,15 +268,19 @@ answer, never the reverse.
 
 | ID | Topic | Status | Blocks |
 |---|---|---|---|
-| Q1 | Asset class and venue | `RESOLVED` | — |
-| Q2 | Session boundaries | `RESOLVED` | — |
+| Q1 | Crypto venue and instruments | `RESOLVED` | — |
+| Q2 | 24/7 epochs and settlement | `RESOLVED` | — |
 | Q3 | Hunting cadence | `RESOLVED` | — |
-| Q4 | Costs and commissions | `RESOLVED` | — |
+| Q4 | Fee/tax/funding structure | `RESOLVED` | — |
 | Q5 | Regime model | `RESOLVED` | — |
-| E1 | Severe-liquidity slippage | `OPEN` | Fill realism |
-| E2 | SIGKILL reconciliation | `OPEN` | Recovery |
-| E3 | Tick fragmentation | `OPEN` | Ingestion |
-| E4 | FINNIFTY conventions | `OPEN` | Width-dependent strategies |
-| E5 | Discretionary triggers | `OPEN` | Determinism |
-| E6 | Break disposition modal | `OPEN` | Break enforcement |
-| E7 | Multi-leg unavailable leg | `OPEN` | Atomic execution |
+| E1 | Delta rate schedule | `OPEN` | Cost model |
+| E2 | TDS scope/base | `OPEN` | Tax reporting |
+| E3 | Slippage calibration | `OPEN` | Fill realism |
+| E4 | Divergence thresholds | `OPEN` | Oracle guard |
+| E5 | Funding convention | `OPEN` | Perp accounting |
+| E6 | Contract metadata defaults | `OPEN` | Width/sizing |
+| E7 | Expiry settlement offline | `OPEN` | Settlement recovery |
+| E8 | SIGKILL recovery | `OPEN` | Recovery |
+| E9 | Tick fragmentation | `OPEN` | Ingestion |
+| E10 | VDA reporting | `OPEN` | Tax report |
+| E11 | Break disposition modal | `OPEN` | Break enforcement |

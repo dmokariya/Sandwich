@@ -11,15 +11,24 @@ These rules apply to every agent working in this repository.
   back when the port is busy.
 - Do not introduce another web framework or a second server process.
 
-## 2. SCAFFOLD BOUNDARY
+## 2. CRYPTO SCOPE AND SCAFFOLD BOUNDARY
 
-- This stage is architectural only. Do not add domain execution logic, pricing
-  formulas, broker integrations or asset-specific rules without an explicit
-  owner decision recorded in `CHANGELOG.md`.
+- Venue: **Delta Exchange India** only. Public read-only REST
+  `https://api.india.delta.exchange` and WebSocket
+  `wss://socket.india.delta.exchange`.
+- Never add private execution, order submission, deposit, withdrawal or transfer
+  endpoints, or any API key with trading privileges.
+- This stage is architectural only. Do not add ingestion, strategy, scoring,
+  execution or fee code without an explicit owner decision recorded in
+  `CHANGELOG.md`.
+- Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;
+  option settlement is 08:00 UTC; perpetual funding is 00:00/08:00/16:00 UTC.
+  Multi-day holds are permitted; expired options must settle.
+- Never reintroduce legacy venue vocabulary into tracked files.
 - Do not add background threads, timers, pollers or client-side polling loops.
-  `POWER_OFF` must remain zero-CPU idle.
-- Financial values are integer atomic units in `*_paise` columns. Floating-point
-  money is prohibited.
+  `POWER_OFF` must remain zero-CPU idle with zero open sockets.
+- Money is integer atomic units: `*_paise` (INR), `*_micro_usdt` (USDT),
+  `*_satoshi` (BTC base quantity). Floating-point money is prohibited.
 
 ## 3. STATE MACHINE
 

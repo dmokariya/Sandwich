@@ -1,8 +1,8 @@
 # SANDWICH — DEVELOPMENT GUIDE
 
 **Document ID:** `DOC-SW-DEV-001`  
-**Version:** `1.0.0`  
-**Status:** `ACTIVE — SCAFFOLD`
+**Version:** `2.0.0-DRAFT`  
+**Status:** `ACTIVE — DELTA INDIA CRYPTO SCAFFOLD`
 
 ---
 
@@ -14,6 +14,20 @@
 - macOS, Linux or Windows WSL2.
 
 No virtual environment is required, but one is fine.
+
+---
+
+## 1.1 CRYPTO DOMAIN
+
+- Venue: **Delta Exchange India** only.
+- Public REST: `https://api.india.delta.exchange`.
+- Public WebSocket: `wss://socket.india.delta.exchange`.
+- Instruments: BTC/ETH calls, puts and perpetuals (perps only for reference or
+  delta hedge).
+- Trading is 24/7. Synthetic accounting epoch 00:00 UTC; option settlement
+  08:00 UTC; funding 00:00/08:00/16:00 UTC. Multi-day holds are permitted.
+- Money is integer: `_paise` (INR), `_micro_usdt` (USDT), `_satoshi` (BTC base).
+- No private execution, deposit, withdrawal or trading-key path may exist.
 
 ---
 
@@ -44,7 +58,7 @@ Sandwich binds exactly `127.0.0.1:6262`.
 - `APP_PORT` must be `6262`. Any other value raises `ConfigError` before the
   server starts.
 - If 6262 is busy, Sandwich exits. It never selects a fallback port.
-- The dashboard, API, smoke tests and OAuth-style callbacks must all use 6262.
+- The dashboard, API, smoke tests and any future callback must all use 6262.
 
 Inspect the port:
 

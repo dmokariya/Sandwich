@@ -1,8 +1,9 @@
 # SANDWICH — DATABASE SCHEMA
 
 **Document ID:** `DOC-SW-DB-001`  
-**Version:** `1.0.0`  
-**Status:** `ACTIVE — SCAFFOLD`
+**Version:** `2.0.0-DRAFT`  
+**Status:** `OWNER BASELINE — CRYPTO PIVOT`  
+**Phase:** `0.2.0-INIT`
 
 This document owns the canonical DDL. `db/migrations/001_schema.sql` is generated
 from the block below by `tools/ci/sync_schema.py`; a hand edit to the migration is
@@ -14,27 +15,46 @@ a defect and `make verify` fails.
 
 1. SQLite in WAL mode (`PRAGMA journal_mode = WAL`).
 2. Full synchronous durability (`PRAGMA synchronous = FULL`).
-3. Currency is stored only as integer atomic units in columns named `*_paise`.
-   Floating-point currency is prohibited. There are no `REAL` columns.
-4. Timestamps are ISO-8601 UTC strings, produced by
-   `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` or `app.state.now_iso()`.
-5. The migration file is generated; the document is the single source of truth.
+3. Integer-only financial and asset storage. No `REAL` column exists.
+4. Timestamps are ISO-8601 UTC. IST is presentation only.
+5. The migration file is generated; this document is the single DDL source.
+6. The PowerGate invariant is enforced by `trg_power_off_guard` and application
+   logic: `POWER_OFF` is refused while any position has `status <> 'CLOSED'`.
 
 ---
 
-## 2. TABLES
+## 2. CRYPTO DOMAIN
 
-| Table | Purpose |
-|---|---|
-| `system_state` | One row. Holds the current PowerGate state and boot/shutdown markers. |
-| `positions` | Generic active-position register used by the `POWER_OFF` invariant. |
-| `ledger_entries` | Append-only integer-currency ledger demonstrating the `*_paise` convention. |
-| `constitutional_audit_log` | Append-only governance audit trail. |
-| `system_logs` | Operational log sink. |
-| `backups` | Verified SHA-256 backup register. |
+### 2.1 Instruments
 
-The schema contains no trading, instrument, strategy, exchange or statutory-cost
-objects. Those are deliberately out of scope for the scaffold.
+- Underlyings: `BTC`, `ETH`.
+- Types: `CALL`, `PUT`, `PERP`.
+- Settlement: `USDT` or `INR`.
+- Symbols follow the venue format, e.g. `C-BTC-90000-261120`,
+  `P-ETH-3200-261120`.
+- Strike width, tick size, lot size and multiplier are metadata, never
+  hard-coded constants.
+
+### 2.2 Integer scales
+
+| Denomination | Column suffix | Scale | Example |
+|---|---|---|---|
+| INR | `_paise` | 1 INR = 100 paise | ₹25,000 = `2500000` |
+| USDT | `_micro_usdt` | 1 USDT = 1,000,000 micro-USDT | 2,500 USDT = `2500000000` |
+| BTC base quantity | `_satoshi` | 1 BTC = 100,000,000 satoshi | 0.01 BTC = `1000000` |
+| Funding rate | `_e8` | rate × 100,000,000 | 0.01% = `10000` |
+
+A row declares one settlement currency. USDT and INR monetary columns may not be
+populated together. BTC-settled P&L is converted to micro-USDT at the settlement
+mark; BTC base quantity is recorded in satoshi.
+
+### 2.3 Time model
+
+- Continuous 24/7 trading.
+- Synthetic accounting epoch: 00:00 UTC daily.
+- Option settlement: 08:00 UTC per expiry cycle.
+- Perpetual funding: 00:00, 08:00, 16:00 UTC.
+- Multi-day holds are permitted; expired options must settle or close.
 
 ---
 
@@ -45,35 +65,101 @@ CREATE TABLE IF NOT EXISTS system_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_power_state TEXT NOT NULL CHECK (app_power_state IN ('POWER_OFF', 'POWER_ON', 'AUTOTRADER_RUNNING', 'TAKE_BREAK')),
     shutdown_clean INTEGER NOT NULL DEFAULT 0 CHECK (shutdown_clean IN (0, 1)),
+    session_epoch_started_at TEXT,
+    last_settlement_at TEXT,
+    last_funding_at TEXT,
     last_boot_at TEXT,
     last_shutdown_at TEXT,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS instruments (
+    instrument_symbol TEXT PRIMARY KEY,
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH')),
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP')),
+    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
+    tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
+    strike_price_micro_usdt INTEGER,
+    lot_size INTEGER NOT NULL CHECK (lot_size > 0),
+    contract_multiplier INTEGER NOT NULL CHECK (contract_multiplier > 0),
+    expiry_at TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (
+        (instrument_type = 'PERP' AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_instruments_underlying ON instruments (underlying, expiry_at);
+CREATE INDEX IF NOT EXISTS idx_instruments_active ON instruments (is_active);
+
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference TEXT NOT NULL UNIQUE,
+    trade_id TEXT,
+    instrument_symbol TEXT,
+    underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH')),
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP')),
+    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
+    strike_price_micro_usdt INTEGER,
+    contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),
+    lot_size INTEGER CHECK (lot_size IS NULL OR lot_size > 0),
+    btc_quantity_satoshi INTEGER CHECK (btc_quantity_satoshi IS NULL OR btc_quantity_satoshi >= 0),
     status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_CLOSED', 'CLOSED', 'MANUAL_CONTROL')),
     quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
     entry_price_paise INTEGER,
     exit_price_paise INTEGER,
+    entry_price_micro_usdt INTEGER,
+    exit_price_micro_usdt INTEGER,
+    premium_micro_usdt INTEGER,
+    fees_micro_usdt INTEGER,
+    funding_micro_usdt INTEGER,
+    pnl_micro_usdt INTEGER,
     opened_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     closed_at TEXT,
     metadata_json TEXT NOT NULL DEFAULT '{}',
-    CHECK ((status = 'CLOSED') = (closed_at IS NOT NULL))
+    CHECK ((status = 'CLOSED') = (closed_at IS NOT NULL)),
+    CHECK (settlement_currency <> 'USDT' OR (entry_price_paise IS NULL AND exit_price_paise IS NULL)),
+    CHECK (settlement_currency <> 'INR' OR (entry_price_micro_usdt IS NULL AND exit_price_micro_usdt IS NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_positions_status ON positions (status);
+CREATE INDEX IF NOT EXISTS idx_positions_trade ON positions (trade_id);
+CREATE INDEX IF NOT EXISTS idx_positions_instrument ON positions (instrument_symbol);
 CREATE INDEX IF NOT EXISTS idx_positions_opened ON positions (opened_at);
 
 CREATE TABLE IF NOT EXISTS ledger_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entry_type TEXT NOT NULL,
-    amount_paise INTEGER NOT NULL,
-    balance_after_paise INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR' CHECK (currency IN ('USDT', 'INR')),
+    amount_paise INTEGER,
+    balance_after_paise INTEGER,
+    amount_micro_usdt INTEGER,
+    balance_after_micro_usdt INTEGER,
     description TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (
+        (currency = 'INR' AND amount_paise IS NOT NULL AND balance_after_paise IS NOT NULL
+         AND amount_micro_usdt IS NULL AND balance_after_micro_usdt IS NULL)
+        OR
+        (currency = 'USDT' AND amount_micro_usdt IS NOT NULL AND balance_after_micro_usdt IS NOT NULL
+         AND amount_paise IS NULL AND balance_after_paise IS NULL)
+    )
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_created ON ledger_entries (created_at);
+
+CREATE TABLE IF NOT EXISTS funding_rates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    instrument_symbol TEXT NOT NULL,
+    funding_at TEXT NOT NULL,
+    funding_rate_e8 INTEGER NOT NULL,
+    mark_price_micro_usdt INTEGER,
+    index_price_micro_usdt INTEGER,
+    recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (instrument_symbol, funding_at),
+    CHECK (mark_price_micro_usdt IS NULL OR mark_price_micro_usdt > 0),
+    CHECK (index_price_micro_usdt IS NULL OR index_price_micro_usdt > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_funding_at ON funding_rates (funding_at);
 
 CREATE TABLE IF NOT EXISTS constitutional_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,10 +227,13 @@ BEGIN SELECT RAISE(ABORT, 'ledger_entries is append-only'); END;
 
 ## 4. INVARIANTS
 
-- `trg_power_off_guard` makes the `POWER_OFF` invariant impossible to bypass,
-  even with direct SQL.
+- `trg_power_off_guard` makes the `POWER_OFF` invariant impossible to bypass.
 - Audit and ledger tables reject `UPDATE` and `DELETE`.
 - A position may only be `CLOSED` when `closed_at` is set.
+- USDT and INR monetary columns are mutually exclusive on a row.
+- Options require strike and expiry; perpetuals forbid both.
+- Financial and asset columns are integer; no `REAL` column exists.
+- `funding_rates` is unique per instrument and funding timestamp.
 - The schema is seeded with exactly one `system_state` row in `POWER_OFF`.
 
 ---
@@ -158,13 +247,10 @@ make verify   # fail if the migration is stale
 
 ---
 
-## 6. TARGET PHASE 2 LEDGER CONTRACT (LOGICAL)
+## 6. TARGET POST-PHASE LEDGER CONTRACT (LOGICAL)
 
-`ARCHITECTURE.md` §6 defines the target core ledger: `trades`, `positions`,
-`bucket_scores` and `audit_log`, plus the supporting `orders`, `score_events`,
-`risk_events`, `ledger_entries`, `instruments`, `market_regime_history`,
-`system_state`, `system_logs` and `backups` tables.
-
-That contract is logical only. The Phase 1 physical schema above remains the sole
-DDL source until a reviewed replacement migration is produced. No second DDL
-document, hand-written migration or parallel ledger may be introduced.
+`ARCHITECTURE.md` §6 defines the target `trades`, `bucket_scores`, `audit_log`,
+`orders`, `score_events`, `risk_events` and `market_regime_history` contracts.
+The physical schema above is the current canonical DDL; a reviewed replacement
+migration will add the remaining target tables. No second DDL document,
+hand-written migration or parallel ledger may be introduced.

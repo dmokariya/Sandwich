@@ -1,16 +1,16 @@
 # SANDWICH — ARCHITECTURE
 
 **Document ID:** `DOC-SW-ARCH-001`  
-**Version:** `1.1.0-DRAFT`  
-**Status:** `OWNER BASELINE — PENDING RATIFICATION`  
-**Phase:** `0.1.1-INIT`
+**Version:** `2.0.0-DRAFT`  
+**Status:** `OWNER BASELINE — CRYPTO PIVOT, PENDING RATIFICATION`  
+**Phase:** `0.2.0-INIT`
 
-This document fixes the topology, state machine, persistence contract, cost
-engine, risk sentinel, regime waterfall and the twenty strategy contracts.
+This document fixes the Delta Exchange India gateway, 24/7 lifecycle, PowerGate,
+persistence, risk, fees, regimes and the twenty BTC/ETH strategy contracts.
 
-> Physical implementation of the quantitative layers is Phase 2. The Phase 1
-> runtime remains the governed scaffold: port 6262, SQLite harness, PowerGate and
-> governance gates only.
+> Runtime implementation of ingestion, evaluation, risk and execution is Phase 2.
+> Phase 1 remains the governed scaffold: loopback port 6262, SQLite harness,
+> PowerGate and governance gates only. No live trading code is added here.
 
 ---
 
@@ -18,103 +18,116 @@ engine, risk sentinel, regime waterfall and the twenty strategy contracts.
 
 | Vector | Resolution |
 |---|---|
-| Venue | NSE indices via read-only Zerodha Kite endpoints |
-| Universe | NIFTY 50, BANKNIFTY, FINNIFTY |
-| Instruments | European-style cash-settled index options |
-| Session | 09:15–15:30 IST, intraday only |
-| Pre-market | 08:30–09:00 IST sync and warm-up |
-| Entry freeze | 14:45 IST |
-| Terminal square-off | 15:15 IST |
-| Portfolio seal | 15:30 IST |
-| Daily target | 50 paper trades, never forced |
-| Matrix | Exactly 20 strategies × 6 regimes = 120 buckets |
-| Risk | Layer 4 out-of-band veto |
-| Memory | 7 calendar days; ≤ 375 five-minute bars |
+| Exchange | Delta Exchange India |
+| REST | `https://api.india.delta.exchange` |
+| WebSocket | `wss://socket.india.delta.exchange` |
+| Access | Public, read-only only |
+| Underlyings | BTC, ETH |
+| Instruments | European cash-settled Calls/Puts; perpetual futures for reference/hedge |
+| Settlement | USDT or INR as supported by the contract |
+| Trading calendar | 24/7/365 |
+| Synthetic epoch | 00:00 UTC daily |
+| Contract settlement | 08:00 UTC per expiry cycle |
+| Funding | 00:00 / 08:00 / 16:00 UTC |
+| Strategy matrix | Exactly 20 strategies × 6 regimes = 120 buckets |
+| Memory | 7 calendar days; ≤ 2,016 five-minute bars |
 | Warm-up | 160 bars |
-| Money | Integer paise |
+| Money | paise / micro-USDT / satoshi; no floats |
 | Runtime | Python 3.11+ (ADR-001); `127.0.0.1:6262` |
 | Telemetry | On-demand in `POWER_OFF`; SSE when live (ADR-002) |
 
+No legacy fiat venue, session, statutory schedule or contract width is carried.
+
 ---
 
-## 2. TOPOLOGY
+## 2. GATEWAY TOPOLOGY
 
 ```text
-                    Operator browser (localhost)
-                               │
-                               ▼
-                    ┌─────────────────────┐
-                    │ Web Server :6262    │
-                    │ loopback only       │
-                    └─────────┬───────────┘
-                              │
-                              ▼
-                    ┌─────────────────────┐
-                    │ State Sentinel      │
-                    │ four-tier PowerGate │
-                    └─────────┬───────────┘
-                              │
-                              ▼
-                    ┌─────────────────────┐
-                    │ SQLite WAL + FULL   │
-                    │ integer-paise ledger│
-                    └─────────┬───────────┘
-                              │
-                              ▼
-                    ┌─────────────────────┐
-                    │ Ingestion Gateway   │  read-only
-                    │ Kite ticks/candles  │  Phase 2
-                    └─────────┬───────────┘
-                              │
-                              ▼
-                    ┌─────────────────────┐
-                    │ Execution Engine    │  paper only
-                    │ multi-leg atomic    │  Phase 2
-                    └─────────────────────┘
-
-     ┌──────────────────────────────────────────────┐
-     │ Layer 4 Risk Sentinel (out-of-band)          │
-     │ unconditional veto over every candidate      │
-     └──────────────────────────────────────────────┘
-                    ─── veto ───► execution gate
+                  Delta Exchange India
+        REST  https://api.india.delta.exchange
+        WS    wss://socket.india.delta.exchange
+                       │ public only
+                       ▼
+              ┌─────────────────────┐
+              │ Ingestion Gateway   │
+              │ L2 / trades / mark  │
+              │ OI / funding / specs│
+              └─────────┬───────────┘
+                        │ normalized ticks + closed bars
+                        ▼
+              ┌─────────────────────┐
+              │ Regime Classifier   │
+              │ G0–G7 waterfall     │
+              └─────────┬───────────┘
+                        │ one regime or INSUFFICIENT_DATA
+                        ▼
+              ┌─────────────────────┐
+              │ Strategy Evaluators │
+              │ exactly 20          │
+              └─────────┬───────────┘
+                        │ candidate intents
+                        ▼
+              ┌─────────────────────┐
+              │ Layer 4 Sentinel    │ out-of-band
+              │ unconditional veto  │
+              └─────────┬───────────┘
+                        │ approve / veto
+                        ▼
+              ┌─────────────────────┐
+              │ Paper Execution     │
+              │ atomic multi-leg    │
+              └─────────┬───────────┘
+                        │
+                        ▼
+              ┌─────────────────────┐
+              │ SQLite WAL + FULL   │
+              │ integer ledger      │
+              └─────────────────────┘
 ```
 
-Rules:
+The Web Server on port 6262 is the only local listener. It reads state and writes
+operator commands; it does not bypass the State Sentinel.
 
-1. The Web Server is the only listener and binds `127.0.0.1:6262`.
-2. The State Sentinel is the sole authority for operational state.
-3. Every state change, risk verdict and trade outcome is persisted.
-4. Ingestion is read-only; no order-submission path exists.
-5. Risk is out-of-band and cannot be overridden by strategy or score.
-6. A missing risk verdict is a veto.
+### 2.1 Gateway rules
+
+1. Only public endpoints may be bound. No private execution, deposit or
+   withdrawal route may exist.
+2. API keys with trading or transfer privileges are prohibited. If a forbidden
+   credential is detected, boot fails closed.
+3. The public WebSocket feeds L2 book, public trades, mark price, index price,
+   open interest and funding.
+4. REST supplies instrument specifications, candles and reference data.
+5. A stale, fragmented or out-of-order feed is a data-quality event; it never
+   becomes a synthetic bar.
 
 ---
 
 ## 3. PROCESS AND CONCURRENCY MODEL
 
-**ADR-001:** Python 3.11+ single-process daemon with:
+**ADR-001:** Python 3.11+ single process.
 
-- an `asyncio` event loop for read-only tick ingestion and timers;
+- one `asyncio` loop for public WebSocket/REST I/O and lifecycle timers;
 - one bounded evaluator worker for regime and strategy computation;
-- one SQLite writer path; no shared connection across concurrent writers;
-- no Rust/Go rewrite, no second server, no bundled web framework.
+- one SQLite writer path; no shared write connection across threads;
+- no second server, no bundled web framework requirement;
+- no private-key client and no execution SDK.
 
-`POWER_OFF` owns no event-loop tasks and no workers. The listener blocks on
-`accept`; there is no keep-alive bus, retry loop or scheduler in that state.
+`POWER_OFF` owns no loop tasks, no sockets and no workers. The listener blocks on
+`accept`; there is no keep-alive bus, reconnect loop or scheduler in that state.
 
-Telemetry follows **ADR-002**: on-demand snapshot in `POWER_OFF`; Server-Sent
-Events only while `POWER_ON` or `AUTOTRADER_RUNNING`; no client polling.
+Telemetry follows **ADR-002**: on-demand snapshot in `POWER_OFF`; SSE only while
+`POWER_ON` or `AUTOTRADER_RUNNING`; no client polling.
 
 ---
 
 ## 4. FOUR-TIER POWERGATE
 
-| State | Dashboard | Workers | Entries |
-|---|---|---|---|
-| `POWER_OFF` | Read-only except explicit `POWER_ON` | None | None |
-| `POWER_ON` | Controls + telemetry | Ingestion init only | Paused |
-| `AUTOTRADER_RUNNING` | Controls + live telemetry | Evaluation loop permitted | Active (paper) |
-| `TAKE_BREAK` | Mandatory disposition modal | Scanning paused | Paused |
+| State | Dashboard | Workers | Sockets | Entries |
+|---|---|---|---|---|
+| `POWER_OFF` | Read-only except explicit `POWER_ON` | None | None | None |
+| `POWER_ON` | Controls + telemetry | Ingestion init only | Public only | Paused |
+| `AUTOTRADER_RUNNING` | Controls + live telemetry | Evaluation permitted | Public only | Active paper |
+| `TAKE_BREAK` | Mandatory disposition modal | Scanning paused | Management only | Paused |
 
 ### 4.1 Transitions
 
@@ -131,11 +144,12 @@ Events only while `POWER_ON` or `AUTOTRADER_RUNNING`; no client polling.
 | `TAKE_BREAK` | `POWER_OFF` | Zero terminal positions |
 
 Any other edge is illegal. `POWER_OFF` is refused while any row in `positions`
-has `status <> 'CLOSED'`.
+has `status <> 'CLOSED'`. The guard exists in application logic and in
+`trg_power_off_guard`; neither may be weakened.
 
 ### 4.2 `TAKE_BREAK` dispositions
 
-Every open position must receive exactly one immutable disposition:
+Each open position requires exactly one immutable disposition:
 
 | Disposition | Meaning |
 |---|---|
@@ -143,31 +157,43 @@ Every open position must receive exactly one immutable disposition:
 | `CONTINUE_AUTO_MANAGEMENT` | Keep under declared automatic rules |
 | `TRANSFER_TO_MANUAL` | Remove from automatic decisions |
 
-The modal cannot be dismissed while an open position is undisposed. Dispositions
-are append-only and audited. Leaving break mode returns to `POWER_ON`; resuming
-automatic trading is a separate transition.
+The modal cannot close while an open position is undisposed. Dispositions are
+append-only and audited. Leaving break mode returns to `POWER_ON`.
 
-**Phase boundary:** the current scaffold implements the four labels, legal edges,
-audit and `POWER_OFF` guard. The disposition modal and its persistence are
+**Phase boundary:** the scaffold implements the four labels, legal edges, audit
+and `POWER_OFF` guard. The disposition modal and persistence are
 `PENDING IMPLEMENTATION`.
 
 ---
 
-## 5. INTRADAY LIFECYCLE
+## 5. 24/7 SESSION AND SETTLEMENT MODEL
 
-| IST | Event |
-|---|---|
-| 08:30–09:00 | Instrument-master sync; read-only auth check; cache warm-up |
-| 09:15 | Open; evaluation may begin once 160 bars exist |
-| 09:15–14:45 | Candidate entries permitted |
-| 14:45 | Hard entry blackout; no new candidate evaluation |
-| 15:15 | Terminal square-off of every open position |
-| 15:20 | Assert `COUNT(status <> 'CLOSED') == 0` |
-| 15:30 | Session close; ledger lock and daily seal |
+```text
+Continuous trading ──────────────────────────────────────────────►
+  │ 00:00 UTC epoch open (05:30 IST)
+  │      ledger seal, risk-day reset, daily report
+  │
+  │ 08:00 UTC contract settlement (13:30 IST)
+  │      expiring options settle/close; no expired contract carried
+  │
+  │ 16:00 UTC funding
+  │
+  │ next 00:00 UTC epoch
+  ▼
+```
 
-A full session is 75 five-minute bars. Warm-up is 160 bars; a fresh database
-returns `INSUFFICIENT_DATA` until the contract is met. It is never satisfied by
-shortening a window. Zero overnight positions are permitted.
+Rules:
+
+1. No daily market open, close, entry blackout or forced liquidation.
+2. The synthetic accounting epoch is 00:00 UTC daily.
+3. Contract settlement follows the venue's expiry cycle at 08:00 UTC.
+4. Perpetual funding accrues at 00:00, 08:00 and 16:00 UTC.
+5. Multi-day holds are permitted. Options settle at expiry; perps do not expire.
+6. An expired contract may never remain open.
+7. `POWER_OFF` still refuses while any position is non-`CLOSED`.
+
+A full-day bar count is 288 five-minute bars. The seven-day ceiling is 2,016
+bars; 160 bars is the warm-up, not a session boundary.
 
 ---
 
@@ -182,238 +208,210 @@ shortening a window. Zero overnight positions are permitted.
 | Durability | `PRAGMA synchronous = FULL` |
 | Lock wait | `PRAGMA busy_timeout = 5000` |
 | Foreign keys | `PRAGMA foreign_keys = ON` |
-| Money | integer `*_paise`; no `REAL` |
+| Money | integer atomic units; no `REAL` |
 | Time | ISO-8601 UTC |
 | DDL source | `DATABASE_SCHEMA.md` (generated migration) |
 
-The existing scaffold has a generic subset (`system_state`, `positions`,
-`ledger_entries`, `constitutional_audit_log`, `system_logs`, `backups`). The
-contract below is normative for the Phase 2 migration; it is not yet physical DDL.
+### 6.2 Integer scales
 
-### 6.2 Core table contracts
+| Denomination | Suffix | Scale |
+|---|---|---|
+| INR settlement | `_paise` | 1 INR = 100 |
+| USDT settlement | `_micro_usdt` | 1 USDT = 1,000,000 |
+| BTC base quantity | `_satoshi` | 1 BTC = 100,000,000 |
 
-**`trades`** — one row per multi-leg paper trade.
+`funding_rate_e8` stores `rate × 10^8`. It is a rate, not money. No settlement row
+mixes currencies without an explicit conversion record.
+
+### 6.3 Core table contracts
+
+**`system_state`** — one row: PowerGate state, epoch/settlement/funding markers,
+boot and shutdown timestamps.
+
+**`instruments`** — validated public contract cache.
 
 | Column | Type | Rule |
 |---|---|---|
-| `trade_id` | TEXT | Primary key; idempotency key |
-| `strategy_id` | TEXT | `STRAT-01`…`STRAT-20` |
-| `regime_id` | TEXT | `REG-01`…`REG-06`, fixed at entry |
-| `underlying_symbol` | TEXT | `NIFTY` / `BANKNIFTY` / `FINNIFTY` |
-| `expiry` | TEXT | ISO date |
-| `lots` | INTEGER | ≥ 1 |
-| `status` | TEXT | `OPEN` / `CLOSED` / `MANUAL_CONTROL` |
-| `entry_at` | TEXT | ISO-8601 UTC |
-| `exit_at` | TEXT | ISO-8601 UTC; required when closed |
-| `gross_pnl_paise` | INTEGER | Signed |
-| `friction_paise` | INTEGER | Signed, ≥ 0 |
-| `net_pnl_paise` | INTEGER | `gross - friction` |
-| `plan_risk_paise` | INTEGER | Immutable at entry |
-| `max_contractual_risk_paise` | INTEGER | Immutable `L_max` |
-| `cost_model_version` | TEXT | Rate-table version |
-| `exit_reason` | TEXT | SL / TP / TIME / EOD / MANUAL |
+| `instrument_symbol` | TEXT | Primary key; e.g. `C-BTC-90000-261120` |
+| `underlying` | TEXT | `BTC` / `ETH` |
+| `instrument_type` | TEXT | `CALL` / `PUT` / `PERP` |
+| `settlement_currency` | TEXT | `USDT` / `INR` |
+| `tick_size_micro_usdt` | INTEGER | > 0 |
+| `strike_price_micro_usdt` | INTEGER | Required for options |
+| `lot_size` | INTEGER | > 0 |
+| `contract_multiplier` | INTEGER | > 0 |
+| `expiry_at` | TEXT | Null for perpetuals |
+| `is_active` | INTEGER | 0 / 1 |
+| `synced_at` | TEXT | ISO-8601 UTC |
 
-`status = 'CLOSED'` requires `exit_at`; entry-time risk fields are immutable.
+**`positions`** — one row per leg; the PowerGate terminal predicate uses `status`.
 
-**`positions`** — one row per leg.
+Key crypto fields: `instrument_symbol`, `underlying`, `instrument_type`,
+`settlement_currency`, `strike_price_micro_usdt`, `contract_multiplier`,
+`lot_size`, `btc_quantity_satoshi`, `entry_price_micro_usdt`,
+`exit_price_micro_usdt`, `premium_micro_usdt`, `fees_micro_usdt`,
+`funding_micro_usdt`, `pnl_micro_usdt`, and the corresponding INR `_paise`
+fields. A row declares one settlement currency; the wrong-scale columns are null.
 
-| Column | Type | Rule |
-|---|---|---|
-| `position_id` | INTEGER | Primary key |
-| `parent_trade_id` | TEXT | FK → `trades` |
-| `leg_index` | INTEGER | 1…4 |
-| `instrument_token` | INTEGER | Read-only instrument key |
-| `tradingsymbol` | TEXT | Contract symbol |
-| `side` | TEXT | `LONG` / `SHORT` |
-| `option_type` | TEXT | `CE` / `PE` |
-| `strike_paise` | INTEGER | Strike × 100 |
-| `quantity` | INTEGER | ≥ 0 |
-| `lot_size` | INTEGER | ≥ 1 |
-| `entry_price_paise` | INTEGER | Fill price |
-| `exit_price_paise` | INTEGER | Nullable |
-| `status` | TEXT | `OPEN` / `PARTIALLY_CLOSED` / `CLOSED` / `MANUAL_CONTROL` |
-| `stop_loss_paise` | INTEGER | Nullable |
-| `target_price_paise` | INTEGER | Nullable |
-| `mfe_paise` / `mae_paise` | INTEGER | Monitoring |
-| `opened_at` / `closed_at` | TEXT | ISO-8601 UTC |
+**`funding_rates`** — one row per instrument and funding timestamp.
 
-`status = 'CLOSED'` requires `closed_at`. The terminal predicate is universal:
-`status <> 'CLOSED'`.
+Columns: `instrument_symbol`, `funding_at`, `funding_rate_e8`,
+`mark_price_micro_usdt`, `index_price_micro_usdt`, `recorded_at`; unique
+`(instrument_symbol, funding_at)`.
 
-**`bucket_scores`** — exactly 120 rows, one per `(strategy, regime)`.
+**`ledger_entries`** — append-only cash ledger. `currency` is `USDT` or `INR`;
+exactly one of the `_micro_usdt` or `_paise` pairs is populated.
 
-| Column | Type | Rule |
-|---|---|---|
-| `strategy_id` | TEXT | FK → strategy registry |
-| `regime_id` | TEXT | `REG-01`…`REG-06` |
-| `wins_counter` | INTEGER | `0..9` |
-| `losses_counter` | INTEGER | `0..9` |
-| `experience_score` | INTEGER | Unbounded signed |
-| `total_promotions` | INTEGER | ≥ 0 |
-| `total_demotions` | INTEGER | ≥ 0 |
-| `updated_at` | TEXT | ISO-8601 UTC |
+**`constitutional_audit_log` / `audit_log`** — append-only state, verdict,
+refusal and settlement evidence.
 
-Primary key `(strategy_id, regime_id)`. There is no cross-bucket update path.
+**`system_logs`** — operational log sink.
 
-**`audit_log`** — append-only governance trail.
-
-| Column | Type | Rule |
-|---|---|---|
-| `id` | INTEGER | Primary key |
-| `created_at` | TEXT | ISO-8601 UTC |
-| `rule_id` | TEXT | e.g. `LAW-3`, `RISK-4` |
-| `subsystem` | TEXT | Component name |
-| `event` | TEXT | State/verdict/refusal |
-| `details_json` | TEXT | Structured evidence |
-
-`UPDATE` and `DELETE` are rejected. The existing
-`constitutional_audit_log` is the Phase 1 analogue.
-
-### 6.3 Supporting tables
-
-| Table | Purpose |
-|---|---|
-| `orders` | Per-leg paper order state machine |
-| `score_events` | Immutable terminal trade outcome; unique `trade_id` |
-| `risk_events` | Append-only risk verdicts and metrics |
-| `ledger_entries` | Append-only integer-paise cash ledger |
-| `instruments` | Daily read-only contract cache |
-| `market_regime_history` | One row per evaluated closed bar |
-| `system_state` | One row; PowerGate + shutdown marker |
-| `system_logs` | Operational log sink |
-| `backups` | Verified archive register |
+**`backups`** — verified archive register.
 
 ### 6.4 Multi-leg atomicity
 
-A parent trade and all its legs commit as one unit:
+One parent trade and all its legs commit in one transaction:
 
 ```text
 BEGIN IMMEDIATE
-  insert trade
+  insert trade header
   insert every order and position leg
-  write entry ledger effect
+  apply premium, fee, funding and cash effects
   write risk/audit evidence
 COMMIT
 ```
 
-If any leg fails construction or fill validation, the whole trade rolls back.
-No partial multi-leg structure is ever visible. `trade_id` is unique and
-idempotent. Position status changes are guarded by SQLite triggers; invalid
-transitions abort the transaction.
+If any leg fails validation, the whole bundle rolls back. No partial structure is
+visible. `trade_id` is unique and idempotent. Position transitions are guarded.
 
-### 6.5 Database invariants
+### 6.5 Invariants
 
-- `POWER_OFF` is blocked while a non-`CLOSED` position exists.
-- `status = 'CLOSED'` requires a close timestamp.
-- Entry risk fields (`max_contractual_risk_paise`, `plan_risk_paise`,
-  entry price, regime) are immutable after insert.
-- `audit_log`, `score_events` and `ledger_entries` reject update/delete.
-- Financial columns are integer `*_paise`; no `REAL` column exists.
-- `bucket_scores` is exactly 120 rows; counters stay in `0..9`.
+- `POWER_OFF` blocked while any non-`CLOSED` position exists.
+- `CLOSED` requires a close timestamp.
+- Entry-time risk fields are immutable after insert.
+- Audit, score and ledger tables reject update/delete.
+- No `REAL` column; every monetary/asset column is integer with a declared scale.
+- `bucket_scores` has exactly 120 rows; counters stay in `0..9`.
+- `(instrument_symbol, candle_open_at)` is unique for regime evaluation.
 
 ---
 
-## 7. FOUR-LAYER MATHEMATICAL MODEL
+## 7. LAYERED MATHEMATICAL MODEL
 
 | Layer | Function | Coupling |
 |---|---|---|
-| 1 | Experience scorecard, 120 buckets | Receives closed outcomes only |
-| 2 | Realized P&L, R-multiples, costs | Emits immutable closed outcome |
-| 3 | Welford diagnostics, LCB | Read-only observation |
+| 1 | Experience scorecard, 120 buckets | Closed outcomes only |
+| 2 | Realized P&L, R-multiples, fees, funding | Emits immutable closed outcome |
+| 3 | Welford diagnostics, confidence bound | Read-only observation |
 | 4 | Risk authorization | One-way veto into execution |
 
-Layer 4 never reads Layer 1 score for permission. Layers 1–3 never mutate risk
-limits. A risk verdict is recorded before any dependent order step.
+Layer 4 never reads Layer 1 for permission. Layers 1–3 never mutate risk limits.
+A risk verdict is recorded before dependent execution.
 
 ---
 
-## 8. LAYER 4 RISK SENTINEL
+## 8. LAYER 4 CRYPTO RISK SENTINEL
 
-Every candidate must pass all seven gates simultaneously. One failure is a veto.
+Every candidate must pass every gate. One failure is a veto.
 
-### 8.1 Checks and thresholds
-
-1. **Daily portfolio net loss** — realized + unrealized must not breach
-   `2,500,000` paise (₹25,000). Breach: veto, `DEFENSIVE_HALT`, no new entries
-   for the rest of the day; manage existing positions.
-2. **Trailing drawdown** — peak-to-current equity drawdown ≤ 10.0%. Breach:
-   permanent halt until explicit owner re-authorization.
-3. **Margin utilisation** — projected utilisation ≤ 80.0%; at least 20.0% cash
-   buffer remains.
+1. **Daily net loss** — realized + unrealized + accrued funding must not breach
+   5.0% of start-of-epoch equity. Breach: veto, defensive halt for the epoch.
+2. **Trailing drawdown** — peak-to-current equity ≤ 10.0%. Breach: permanent halt
+   until owner re-authorization.
+3. **Margin utilisation** — projected ≤ 80.0%; at least 20.0% buffer remains.
 4. **Concurrent positions** — ≤ 8 portfolio; ≤ 2 per strategy. Live means
-   `status <> 'CLOSED'`, including `MANUAL_CONTROL` and `PARTIALLY_CLOSED`.
-5. **Net directional delta** — `|Σ Δ × qty / lot_size| ≤ 2.50` normalised lots
-   per underlying, including the candidate. If an IV/delta solver fails, use the
-   conservative proxy: deep ITM 0.90, ITM 0.70, ATM 0.50, OTM 0.30, deep OTM 0.10.
-6. **Aggregate tail risk** — `Σ R_contract` per underlying ≤ 35.0% of total
-   equity.
-7. **Net vega and volatility breakers** — `|Σ ν × qty| ≤ ₹5,000` per 1.0% IV
-   move. India VIX > +15.0% intraday or > 28.0 → halt. Five-minute ATR above its
-   99th percentile of the 7-day distribution → suspend single-leg directional
-   entries (`STRAT-01`, `STRAT-02`).
+   `status <> 'CLOSED'`.
+5. **Net directional delta** — `|Σ delta × qty / contract_multiplier| ≤ 2.50`
+   normalised contracts per underlying, including the candidate and any perp
+   hedge.
+6. **Aggregate tail risk** — `Σ R_contract` per underlying ≤ 35.0% of equity.
+7. **Oracle and volatility guards**:
+   - veto if absolute mark/index divergence exceeds 1.0%;
+   - veto if mark or index is stale beyond 5 seconds;
+   - No non-crypto volatility index is used;
+   - the net vega cap and volatility-shock thresholds are versioned crypto
+     parameters, not fiat-currency constants;
+   - funding accrual is included in equity before the check.
 
-### 8.2 Fail-closed rule
-
-Missing data, a failed solver, an indeterminate verdict or an unavailable
-sentinel is a veto. The system never interprets absence of a veto as approval.
+A missing, failed or indeterminate verdict is a veto. A perp hedge counts toward
+delta, tail risk and margin; it is not exempt exposure.
 
 ---
 
-## 9. COST AND FRICTION ENGINE (ADR-004)
+## 9. FEES, TAXES, FUNDING AND SLIPPAGE
 
-Let `turnover_buy` and `turnover_sell` be sums of integer-paise fill price ×
-quantity. `W` is the strike width unit.
-
-| Component | Formula |
-|---|---|
-| Brokerage | `2,000 paise × executed order legs` |
-| STT (options premium) | `0.0010 × turnover_sell` (current baseline) |
-| Exchange fee | `0.0003503 × (turnover_buy + turnover_sell)` |
-| SEBI fee | `0.000001 × (turnover_buy + turnover_sell)` |
-| Stamp duty | `0.00003 × turnover_buy` |
-| GST | `0.18 × (brokerage + exchange + SEBI)` |
-| Friction | sum of the six components |
-| Slippage | applied once inside the fill, never a friction line |
-
-Slippage per fill:
+### 9.1 Charges
 
 ```text
-slippage_paise = max(ceil(0.25 × bid_ask_spread_paise),
-                     ceil(0.0020 × ltp_paise))
+friction_atomic = exchange_fee
+                + gst
+                + tds
 ```
 
-Rules:
+| Component | Formula / source |
+|---|---|
+| Exchange fee | versioned maker/taker rate on premium or futures notional; Delta schedule |
+| GST | 18.0% of applicable exchange/brokerage fees |
+| TDS (Section 194S) | 1.0% where applicable; scope/base from versioned schedule |
+| VDA 30% | reporting provision on gross positive paper P&L; not silently deducted |
+| Funding | not a fee; accrued at 00/08/16 UTC into P&L |
 
-- Each component is computed in decimal, rounded `ROUND_HALF_UP` to whole paise,
-  then summed.
-- `net_pnl_paise = gross_pnl_paise − friction_paise`.
-- `cost_model_version` is stored on every order and position.
-- Rates live in versioned configuration; a regulatory change creates a new
-  version, never a silent in-place edit.
-- Slippage is applied once, to the fill price. It is never added to both fill and
-  friction.
+Each component is computed in fixed-point decimal and rounded
+`ROUND_HALF_UP` to the settlement atomic unit. `cost_model_version` is stored on
+every order, position and trade.
+
+### 9.2 Slippage
+
+Slippage is applied once, inside the fill price:
+
+```text
+slippage_atomic = max(
+    ceil(0.5 × spread_atomic),
+    ceil(impact_bps_e8 × notional_atomic / depth_atomic / 10^8),
+    ceil(0.0010 × mark_price_atomic)
+)
+```
+
+`spread_atomic` comes from the L2 book, `depth_atomic` is the executable depth at
+the touch, and `impact_bps_e8` is a versioned calibration parameter. It is never
+added to the friction line.
+
+### 9.3 Funding
+
+At each funding timestamp:
+
+```text
+funding_atomic = round(notional_atomic × funding_rate_e8 / 10^8)
+```
+
+The sign follows the position side and the venue's funding convention. Funding is
+accrued into the position and ledger before risk equity is evaluated.
 
 ---
 
-## 10. REGIME WATERFALL
+## 10. REGIME WATERFALL — CRYPTO CALIBRATION
 
 ### 10.1 Six canonical regimes
 
 | ID | Machine name | Short definition |
 |---|---|---|
-| `REG-01` | `STRONG_BULL_TREND` | ADX ≥ 25, price above EMA20, rising slope |
-| `REG-02` | `STRONG_BEAR_TREND` | ADX ≥ 25, price below EMA20, falling slope |
-| `REG-03` | `LOW_VOL_RANGEBOUND` | ADX < 20, ATR percentile < 35, flat MAs |
+| `REG-01` | `STRONG_BULL_TREND` | ADX ≥ 25, close above EMA20, rising slope |
+| `REG-02` | `STRONG_BEAR_TREND` | ADX ≥ 25, close below EMA20, falling slope |
+| `REG-03` | `LOW_VOL_RANGEBOUND` | ADX < 20, ATR percentile < 35, flat MA |
 | `REG-04` | `HIGH_VOL_RANGEBOUND` | ADX < 20, ATR percentile > 65, choppy |
 | `REG-05` | `VOLATILITY_EXPANSION_BREAKOUT` | BBW crosses p80 + volume + ATR surge |
 | `REG-06` | `VOLATILITY_CONTRACTION_SQUEEZE` | Bands inside Keltner, BBW < p20, ATR falling |
 
-### 10.2 Indicator contract (5-minute bars, ≤ 7 days)
+Thresholds are percentile or relative, so they self-calibrate to BTC/ETH's own
+seven-day distribution. No non-crypto volatility index is used.
+
+### 10.2 Indicator contract
 
 | Construct | Definition |
 |---|---|
-| Bar | 5 minutes; 75 per session; ≤ 375 in the window |
-| Warm-up | 160 bars; 20 ATR-percentile samples |
+| Bar | 5 minutes; 288 per day; ≤ 2,016 in the seven-day window |
+| Warm-up | 160 consecutive bars; 20 ATR-percentile samples |
 | EMA/SMA short | 20 bars |
 | EMA/SMA long | 50 bars |
 | ADX / ±DI / ATR / RSI | 14 bars, Wilder |
@@ -421,8 +419,8 @@ Rules:
 | Keltner | EMA20 ± 1.5 × ATR20 |
 | MACD | 12 / 26 / 9 |
 | BBW percentile | most recent 150 bars |
-| ATR percentile | 7-day 5-minute population; 0–100, ties lower |
-| Session VWAP | anchored at 09:15 IST |
+| ATR percentile | seven-day 5-minute population; 0–100, ties lower |
+| Epoch VWAP | anchored at 00:00 UTC |
 | Slope(EMA20) | `(EMA20[t] − EMA20[t−3]) / 3` |
 | `ATR_surge` | `ATR14[t] > 1.5 × mean(ATR14 over 7d)` |
 | `Vol_expansion` | `Volume[t] > 1.5 × SMA20(Volume)` |
@@ -467,33 +465,38 @@ G7 NO MATCH
    -> INSUFFICIENT_DATA (reason NO_REGIME_MATCH)
 ```
 
-`ADX < 20` with `35 ≤ ATR_pct ≤ 65` is deliberately unclassified. No regime is
-inferred from absence of data. Evaluation runs once per closed bar and is
-idempotent per `(underlying, candle_open_at)`.
+`ADX < 20` with `35 ≤ ATR_pct ≤ 65` is deliberately unclassified. Evaluation is
+once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 
 ---
 
-## 11. STRATEGY MATRIX — TWENTY DEFINED-RISK CONTRACTS
+## 11. STRATEGY MATRIX — TWENTY BTC/ETH DEFINED-RISK CONTRACTS
 
 ### 11.1 Universal invariants
 
-1. Exactly the twenty contracts below exist. All others are unregistered.
+1. Exactly twenty contracts exist. All others are unregistered.
 2. Every structure is defined-risk. Naked short options are prohibited.
-3. One width unit: `W = 100` points for NIFTY and `200` points for BANKNIFTY.
-   FINNIFTY width and lot conventions remain open (see `OPEN_QUESTIONS.md`).
-4. `L_max` is computed at construction, frozen in
-   `max_contractual_risk_paise`, and never widened.
-5. Universal sizing, replacing conflicting per-strategy lot hints:
+3. `W` is the strike-width unit read from the instrument's metadata. No fixed
+   point value is hard-coded for BTC or ETH.
+4. `L_max` is computed at construction in the settlement atomic unit, frozen in
+   `max_contractual_risk_atomic`, and never widened.
+5. Universal sizing:
 
    ```text
-   lots = floor( min(0.02 × equity, 75,000 INR) / L_max )
+   lots = floor( min(0.02 × equity_atomic, per_trade_cap_atomic)
+                 / L_max_atomic )
    ```
 
-   Minimum one lot is permitted only when that lot's `L_max` fits the cap.
-6. Entry is permitted only 09:15–14:45 IST. Every position is flat by 15:15.
+   The absolute per-trade cap is a versioned owner parameter; one lot is allowed
+   only when its `L_max` fits the cap.
+6. Perpetual futures may be used only as a delta hedge or reference. They count
+   toward all risk limits and cannot be a standalone strategy.
 7. Indicators use only the canonical parameters in §10.2.
-8. Regime eligibility is exactly the listed set; every other regime is ineligible.
+8. Regime eligibility is exactly the listed set; every other regime is
+   ineligible.
 9. A trade is attributed to its entry regime forever.
+10. Options may be held to settlement; no daily forced close is implied by these
+    contracts.
 
 ### 11.2 Contract register
 
@@ -512,13 +515,13 @@ idempotent per `(underlying, candle_open_at)`.
 | 11 | Broken-wing call fly, 1×2×1 | 03, 06 | `W × lot − C + F` |
 | 12 | Long slight-OTM call, Δ 0.30–0.40 | 01 | `premium + F` |
 | 13 | Long ATM put | 02 | `premium + F` |
-| 14 | Calendar/diagonal, near vs next week | 03 | `D + F` |
-| 15 | Long deep-ITM 0DTE, Δ 0.70–0.80 | 01, 02, 05 | `premium + F` |
+| 14 | Calendar/diagonal, near vs far expiry | 03 | `D + F` |
+| 15 | Long deep-ITM expiry-day option, Δ 0.70–0.80 | 01, 02, 05 | `premium + F` |
 | 16 | OTM debit vertical, ATM+1 to ATM+3 | 05 | `D + F` |
 | 17 | 1×2 put backspread | 02, 05 | `3W × lot − C + F` |
 | 18 | 1×2 call backspread | 01, 05 | `3W × lot − C + F` |
-| 19 | Long butterfly at SMA20 ± 1W | 04 | `D + F` |
-| 20 | Long ATM option, 09:15–09:30 only | 01, 02 | `premium + F` |
+| 19 | Long butterfly at epoch SMA20 ± 1W | 04 | `D + F` |
+| 20 | Long ATM option, epoch open 00:00–00:30 UTC | 01, 02 | `premium + F` |
 
 ### 11.3 Exact entry / exit contracts
 
@@ -528,8 +531,8 @@ idempotent per `(underlying, candle_open_at)`.
 - Entry: `REG-01` or `REG-05`; `Close > EMA9 > EMA20`; Supertrend (10, 2)
   bullish; volume > 1.5 × SMA20(volume); `RSI14 ∈ [60, 75]`.
 - Exit: stop at −20% premium or below the preceding 5-minute swing low; target
-  +35% premium; trail activates at +20%; exit on a 5-minute close below EMA20
-  or `RSI14 > 80`.
+  +35% premium; trail at +20%; exit on a 5-minute close below EMA20 or
+  `RSI14 > 80`.
 
 **STRAT-02 — Bear Momentum Long Put**
 
@@ -544,24 +547,24 @@ idempotent per `(underlying, candle_open_at)`.
 - Structure: long ATM call, short OTM call at exactly 1W.
 - Entry: `REG-01` or `REG-05`; `Close > EMA20 > EMA50`; MACD line > signal with
   positive histogram; net debit ≤ 45% of width.
-- Exit: take profit at 50% of maximum theoretical profit
-  (`W − debit`); stop at 40% of debit paid; MACD bearish crossover on 15 minutes.
+- Exit: 50% of maximum theoretical profit (`W − debit`); stop at 40% of debit;
+  MACD bearish crossover on 15 minutes.
 
 **STRAT-04 — Bear Put Debit Spread**
 
 - Structure: long ATM put, short OTM put at exactly 1W.
 - Entry: `REG-02` or `REG-05`; `Close < EMA20 < EMA50`; MACD line < signal with
   negative histogram; net debit ≤ 45% of width.
-- Exit: take profit at 50% of maximum theoretical profit; stop at 40% of debit;
-  MACD bullish crossover on 15 minutes.
+- Exit: 50% of maximum theoretical profit; stop at 40% of debit; MACD bullish
+  crossover on 15 minutes.
 
 **STRAT-05 — Bull Put Credit Spread**
 
 - Structure: short OTM put (Δ ≈ −0.20), long far-OTM put (Δ ≈ −0.05), 1W.
 - Entry: `REG-01` or `REG-03`; bounce from S1 or lower Bollinger Band; RSI14
   hooks from below 45 to above 50; credit ≥ 25% of width.
-- Exit: capture 70% of credit; stop when spread value reaches 2.5× credit
-  (loss = 1.5× credit); exit if underlying breaks the short strike.
+- Exit: capture 70% of credit; stop when spread value reaches 2.5× credit;
+  exit if the underlying breaks the short strike.
 
 **STRAT-06 — Bear Call Credit Spread**
 
@@ -573,15 +576,17 @@ idempotent per `(underlying, candle_open_at)`.
 
 **STRAT-07 — Market Neutral Iron Condor**
 
-- Structure: short 15Δ put, long 5Δ put, short 15Δ call, long 5Δ call; 2W each side.
+- Structure: short 15Δ put, long 5Δ put, short 15Δ call, long 5Δ call; 2W each
+  side.
 - Entry: `REG-03` or `REG-06`; 15-minute `ADX14 < 18`; range < 1.0% for ≥ 6
   hours; combined credit ≥ 30% of one wing width.
-- Exit: 60% of credit captured; stop at 100% of credit; exit on either short-strike
-  breach.
+- Exit: 60% of credit captured; stop at 100% of credit; exit on either short
+  strike breach.
 
 **STRAT-08 — Pinned ATM Iron Butterfly**
 
-- Structure: short ATM call + short ATM put, long OTM call + long OTM put; 1W wings.
+- Structure: short ATM call + short ATM put, long OTM call + long OTM put; 1W
+  wings.
 - Entry: `REG-03` or `REG-06`; spot within ±0.15% of the highest combined OI
   strike; `ADX14 < 15`; credit ≥ 60% of wing width.
 - Exit: +40% of credit; stop at −40% of credit; exit if spot drifts > 0.5% from
@@ -604,49 +609,50 @@ idempotent per `(underlying, candle_open_at)`.
 
 **STRAT-11 — Broken-Wing Butterfly (Skewed Call Fly)**
 
-- Structure: same expiry, `K1 < K2 < K3`, with `K1→K2 = 1W` and `K2→K3 = 2W`;
-  buy 1 call K1, sell 2 calls K2, buy 1 call K3. No naked leg.
+- Structure: same expiry, `K1 < K2 < K3`, `K1→K2 = 1W`, `K2→K3 = 2W`; buy 1
+  call K1, sell 2 calls K2, buy 1 call K3. No naked leg.
 - Entry: `REG-03` or `REG-06`; spot within ±0.25% of K2; `BBW < BBW_p20` and
   `ADX14 < 25`; net credit ≥ 0; modelled `L_max ≤ 2%` of equity.
 - Exit: 60% of maximum theoretical profit; structural stop at
-  `L_max = W − credit`; rejected if `L_max ≤ 0`; terminal 15:15.
+  `L_max = W − credit`; rejected if `L_max ≤ 0`.
 
-**STRAT-12 — VWAP Pullback Long Call**
+**STRAT-12 — Epoch VWAP Pullback Long Call**
 
 - Structure: long slight-OTM call (Δ 0.30–0.40).
-- Entry: `REG-01`; above VWAP through the morning; pullback to VWAP ±0.1%;
-  bullish reversal candle; `RSI14 ≥ 45`.
+- Entry: `REG-01`; above epoch VWAP through the active epoch; pullback to VWAP
+  ±0.1%; bullish reversal candle; `RSI14 ≥ 45`.
 - Exit: −20% premium or a close below VWAP by > 0.25%; target +35%; prior swing
   high rejection also exits.
 
-**STRAT-13 — VWAP Rejection Long Put**
+**STRAT-13 — Epoch VWAP Rejection Long Put**
 
 - Structure: long ATM put.
-- Entry: `REG-02`; below VWAP; rally to VWAP ±0.1% with a bearish reversal
+- Entry: `REG-02`; below epoch VWAP; rally to VWAP ±0.1% with a bearish reversal
   candle; `RSI14 ≤ 55`.
 - Exit: −20% premium or a close above VWAP by > 0.25%; target +35%; prior swing
   low rejection also exits.
 
 **STRAT-14 — Diagonal / Calendar Spread**
 
-- Structure: short near-week ATM call, long next-week ATM/slight-OTM call.
+- Structure: short near-expiry ATM call, long far-expiry ATM/slight-OTM call.
 - Entry: `REG-03`; near DTE ≤ 2, far DTE ≥ 7; spot within 0.25% of the strike;
-  near-week IV ≥ far-week IV.
-- Exit: +25% of net debit; stop at −20%; close by 14:30 on near-week expiry.
+  near-expiry IV ≥ far-expiry IV.
+- Exit: +25% of net debit; stop at −20%; close before near-expiry settlement.
 
 **STRAT-15 — Expiry-Day 0DTE Gamma Scalp**
 
-- Structure: long deep-ITM call or put (Δ 0.70–0.80), expiring today.
-- Entry: expiry day, 13:15–14:30 IST; `REG-01`, `REG-02` or `REG-05`; breakout
-  from the afternoon range with a volume spike.
-- Exit: +50% premium; stop at −25%; hard 25-minute time stop; trail to breakeven
-  at +25%.
+- Structure: long deep-ITM call or put (Δ 0.70–0.80), expiring at the next
+  08:00 UTC settlement.
+- Entry: expiry day, inside the configured pre-settlement window; `REG-01`,
+  `REG-02` or `REG-05`; breakout from the active range with a volume spike.
+- Exit: +50% premium; stop at −25%; 25-minute hard time stop; trail to breakeven
+  at +25%. No expired contract may be carried.
 
 **STRAT-16 — Bollinger Squeeze Breakout Debit Spread**
 
 - Structure: long call at ATM+1W, short call at ATM+3W (mirror for puts).
-- Entry: `REG-05`; bands inside Keltner for ≥ 12 periods; 15-minute close outside
-  the band with expanding bandwidth.
+- Entry: `REG-05`; bands inside Keltner for ≥ 12 periods; 15-minute close
+  outside the band with expanding bandwidth.
 - Exit: +45% of maximum potential profit; stop at −35% of debit; exit if price
   re-enters the bands on a 15-minute close.
 
@@ -663,46 +669,48 @@ idempotent per `(underlying, candle_open_at)`.
 - Structure: short 1× ATM call, long 2× OTM call at Δ ≈ +0.30.
 - Entry: `REG-01` or `REG-05`; break of 3-day resistance with volume >
   2.0 × SMA20(volume); net credit or near-zero debit.
-- Exit: +60% ROI on committed capital; stop if underlying falls below the short
-  strike or reverses 1.0%; exit on `RSI14 > 85` exhaustion.
+- Exit: +60% ROI; stop if underlying falls below the short strike or reverses
+  1.0%; exit on `RSI14 > 85` exhaustion.
 
 **STRAT-19 — Extreme Band Reversion Butterfly**
 
-- Structure: long call butterfly centered at SMA20 when oversold below −2.5σ;
-  long put butterfly centered at SMA20 when overbought above +2.5σ; ±1W wings.
+- Structure: long call butterfly centered at epoch SMA20 when oversold below
+  −2.5σ; long put butterfly centered at SMA20 when overbought above +2.5σ; ±1W
+  wings.
 - Entry: `REG-04`; candle wick outside 2.5σ and close back inside 2.0σ; RSI
   divergence against price.
 - Exit: price reaches SMA20; +35% profit; stop at −30% of planned risk.
 
-**STRAT-20 — Multi-Tranche Trailing Scalp**
+**STRAT-20 — Epoch-Open Multi-Tranche Scalp**
 
-- Structure: long ATM call or put in the opening direction, 09:15–09:30 only.
+- Structure: long ATM call or put in the epoch opening direction, entered
+  00:00–00:30 UTC only.
 - Entry: `REG-01` or `REG-02`; 1-minute Supertrend flip with tick surge >
-  3× baseline; high-volume 1-minute confirmation. The baseline definition is
-  open in `OPEN_QUESTIONS.md`.
+  3× the configured baseline; high-volume 1-minute confirmation.
 - Exit: first 50% at +15% premium; second 50% trails a 1-minute Chandelier stop
   at 2 × ATR14; hard stop at −12% initial premium.
 
-### 11.4 Corrections applied to the predecessor catalogue
+### 11.4 Contract integrity rules
 
-- Eligibility is the single set listed above. Contradictory “applicable” and
-  “ineligible” fields were removed.
-- The broken-wing fly uses the standard 1W / 2W wing ratio, matching its
-  `L_max = W − credit`; the 2/6-interval variant was inconsistent with that bound.
-- `STRAT-16` targets 45% of maximum profit, not 45% of width.
-- Per-strategy lot hints were replaced by the single universal sizing formula.
-- `STRAT-15` eligibility is `REG-01/02/05`, matching its entry contract.
+- A candidate whose instrument is absent from the validated cache is rejected.
+- A candidate whose expiry has passed is rejected.
+- A perp leg must be paired with an option structure; standalone perp entries are
+  rejected.
+- A multi-leg structure whose any leg is unfillable is rejected atomically.
+- Sizing, `L_max`, fees and funding use the settlement currency's atomic unit.
+- No strategy may hard-code a BTC/ETH strike, width, lot, multiplier or expiry.
 
 ---
 
 ## 12. TELEMETRY AND OBSERVABILITY
 
-- `POWER_OFF`: on-demand `/api/snapshot` only; no SSE, no polling, no timers.
-- `POWER_ON` / `AUTOTRADER_RUNNING`: SSE stream for state, positions, risk and
+- `POWER_OFF`: on-demand `/api/snapshot` only; no stream, no polling, no timers,
+  no sockets.
+- `POWER_ON` / `AUTOTRADER_RUNNING`: SSE for state, positions, risk, funding and
   ledger changes; no client polling.
-- `TAKE_BREAK`: modal state is pushed; no background scan.
-- Every state transition, risk verdict, refusal and trade close writes an audit
-  row.
+- `TAKE_BREAK`: modal state pushed; scanning paused.
+- Every state transition, risk verdict, funding accrual, settlement and trade
+  close writes an audit row.
 - Backups: atomic SHA-256 zip, WAL checkpoint, no `.env`.
 
 ---
@@ -712,15 +720,16 @@ idempotent per `(underlying, candle_open_at)`.
 | Component | Status |
 |---|---|
 | Web shell, port 6262, PowerGate frame, SQLite harness | Implemented |
+| Crypto schema, integer scales, funding table | Implemented in this phase |
 | Governance hashes, mirrors, CI, backups | Implemented |
-| TAKE_BREAK disposition modal | PENDING IMPLEMENTATION |
-| Instrument master, tick ingestion | PENDING |
+| Delta public ingestion (REST/WS) | PENDING |
 | Regime classifier, 20 strategy evaluators | PENDING |
-| Layer 4 sentinel | PENDING |
-| Cost/friction engine | PENDING |
+| Layer 4 crypto sentinel | PENDING |
+| Fee/tax/funding engine | PENDING |
 | Multi-leg paper execution | PENDING |
-| Physical ledger migration (`trades`, `bucket_scores`, `audit_log`) | PENDING |
-| Live order routing / backtesting | PROHIBITED |
+| Physical ledger migration to full trade/score tables | PENDING |
+| Private execution / deposits / withdrawals | PROHIBITED |
+| Backtesting | PROHIBITED |
 
-No pending component may be implemented with an invented threshold. Resolve
+No pending component may be implemented with an invented parameter. Resolve
 `OPEN_QUESTIONS.md` first.

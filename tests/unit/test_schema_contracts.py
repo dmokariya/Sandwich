@@ -1,4 +1,4 @@
-"""Schema contracts: tables, triggers, integer currency, UTC timestamps."""
+"""Schema contracts: crypto instruments, integer scales, triggers, UTC time."""
 from __future__ import annotations
 
 import pathlib
@@ -30,7 +30,7 @@ def columns(conn: sqlite3.Connection):
 
 
 class SchemaPresence(unittest.TestCase):
-    def test_all_six_tables_exist(self) -> None:
+    def test_required_crypto_tables_exist(self) -> None:
         conn = fresh_db()
         try:
             names = {row[0] for row in conn.execute(
@@ -38,6 +38,8 @@ class SchemaPresence(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(names & db.REQUIRED_TABLES, db.REQUIRED_TABLES)
+        self.assertIn("instruments", names)
+        self.assertIn("funding_rates", names)
 
     def test_six_guard_triggers_exist(self) -> None:
         conn = fresh_db()
@@ -61,7 +63,7 @@ class SchemaPresence(unittest.TestCase):
 
 
 class CurrencyContract(unittest.TestCase):
-    def test_every_financial_column_is_integer_paise(self) -> None:
+    def test_every_financial_column_has_an_atomic_suffix(self) -> None:
         conn = fresh_db()
         try:
             rows = list(columns(conn))
@@ -69,11 +71,16 @@ class CurrencyContract(unittest.TestCase):
             conn.close()
         financial = [
             (table, column, declared) for table, column, declared in rows
-            if any(word in column.lower() for word in db.CURRENCY_WORDS)
+            if "rate" not in column.lower()
+            and not column.lower().endswith("_at")
+            and any(word in column.lower() for word in db.CURRENCY_WORDS)
         ]
         self.assertTrue(financial)
+        self.assertTrue(any(column.endswith("_micro_usdt")
+                            for _, column, _ in financial))
         for table, column, declared in financial:
-            self.assertTrue(column.endswith("_paise"), (table, column))
+            self.assertTrue(
+                column.endswith(db.ATOMIC_SUFFIXES), (table, column))
             self.assertIn("INT", declared.upper(), (table, column, declared))
 
     def test_no_real_columns(self) -> None:
@@ -85,6 +92,91 @@ class CurrencyContract(unittest.TestCase):
         self.assertEqual(
             [(table, column) for table, column, declared in rows
              if declared.upper() == "REAL"], [])
+
+    def test_btc_and_eth_instruments_are_accepted(self) -> None:
+        conn = fresh_db()
+        try:
+            conn.execute(
+                "INSERT INTO instruments (instrument_symbol, underlying,"
+                " instrument_type, settlement_currency, tick_size_micro_usdt,"
+                " strike_price_micro_usdt, lot_size, contract_multiplier,"
+                " expiry_at) VALUES"
+                " ('C-BTC-90000-261120','BTC','CALL','USDT',100000,"
+                " 90000000000,1,1,'2026-11-26T08:00:00.000Z')")
+            conn.execute(
+                "INSERT INTO instruments (instrument_symbol, underlying,"
+                " instrument_type, settlement_currency, tick_size_micro_usdt,"
+                " strike_price_micro_usdt, lot_size, contract_multiplier,"
+                " expiry_at) VALUES"
+                " ('P-ETH-3200-261120','ETH','PUT','INR',100000,"
+                " 3200000000,1,1,'2026-11-26T08:00:00.000Z')")
+            count = conn.execute("SELECT COUNT(*) FROM instruments").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 2)
+
+    def test_perp_cannot_have_expiry_or_strike(self) -> None:
+        conn = fresh_db()
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO instruments (instrument_symbol, underlying,"
+                    " instrument_type, settlement_currency, tick_size_micro_usdt,"
+                    " strike_price_micro_usdt, lot_size, contract_multiplier,"
+                    " expiry_at) VALUES"
+                    " ('PERP-BTC','BTC','PERP','USDT',100000,1,1,1,"
+                    " '2026-11-26T08:00:00.000Z')")
+        finally:
+            conn.close()
+
+    def test_usdt_and_inr_cannot_mix_on_one_position(self) -> None:
+        conn = fresh_db()
+        try:
+            conn.execute(
+                "INSERT INTO positions (reference, instrument_symbol, underlying,"
+                " instrument_type, settlement_currency, status, quantity,"
+                " entry_price_micro_usdt) VALUES"
+                " ('P-USDT','C-BTC-90000-261120','BTC','CALL','USDT','OPEN',1,"
+                " 1000000)")
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO positions (reference, instrument_symbol,"
+                    " underlying, instrument_type, settlement_currency, status,"
+                    " quantity, entry_price_micro_usdt, entry_price_paise)"
+                    " VALUES ('P-MIXED','C-BTC-90000-261120','BTC','CALL',"
+                    " 'USDT','OPEN',1,1000000,100)")
+        finally:
+            conn.close()
+
+    def test_usdt_ledger_entry_is_accepted(self) -> None:
+        conn = fresh_db()
+        try:
+            conn.execute(
+                "INSERT INTO ledger_entries (entry_type, currency,"
+                " amount_micro_usdt, balance_after_micro_usdt, description)"
+                " VALUES ('TEST','USDT',2500000000,2500000000,'funding')")
+            row = conn.execute(
+                "SELECT amount_micro_usdt, amount_paise FROM ledger_entries"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row, (2500000000, None))
+
+    def test_funding_rate_is_unique_per_cycle(self) -> None:
+        conn = fresh_db()
+        try:
+            conn.execute(
+                "INSERT INTO funding_rates (instrument_symbol, funding_at,"
+                " funding_rate_e8, mark_price_micro_usdt, index_price_micro_usdt)"
+                " VALUES ('PERP-BTC','2026-11-19T08:00:00.000Z',10000,"
+                " 90000000000,90000000000)")
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO funding_rates (instrument_symbol, funding_at,"
+                    " funding_rate_e8) VALUES"
+                    " ('PERP-BTC','2026-11-19T08:00:00.000Z',10000)")
+        finally:
+            conn.close()
 
 
 class TimestampContract(unittest.TestCase):

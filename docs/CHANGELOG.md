@@ -4,111 +4,107 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
-## 2026-11-19 — 0.1.1-INIT — RESOLVED ARCHITECTURAL BASELINE
+## 2026-11-19 — 0.2.0-INIT — DELTA INDIA CRYPTO PIVOT
 
-### Added
+### Changed
 
-- Resolved venue, session and universe: NSE NIFTY 50 / BANKNIFTY / FINNIFTY,
-  European cash-settled index options, read-only Kite data.
-- Exact six-regime G0–G7 waterfall with the 160-bar warm-up and seven-day cap.
-- Exact contract register for all twenty defined-risk strategies, with corrected
-  regime eligibility, universal sizing and `L_max` bounds.
-- Layer 4 Sentinel thresholds, the 50-trade hunting ceiling and the intraday
-  14:45 / 15:15 / 15:30 lifecycle.
-- Versioned Indian cost/friction engine with integer-paise rounding and
-  once-only slippage.
-- Logical ledger schema contract: `trades`, `positions`, `bucket_scores`,
-  `audit_log`, plus supporting order/risk/score tables and atomic multi-leg
-  commit boundaries. `DATABASE_SCHEMA.md` now records this as the Phase 2 target
-  while the existing physical schema remains the sole DDL source.
-- ADR-001 runtime/concurrency, ADR-002 telemetry, ADR-003 instrument-master
-  synchronization, ADR-004 statutory cost engine; foundational decisions
-  renumbered ADR-005–007 and residual discretion in ADR-008.
+- Domain pivoted exclusively to **Delta Exchange India** crypto derivatives:
+  BTC and ETH options plus BTC/ETH perpetual futures for reference/hedge.
+- Public read-only REST and WebSocket endpoints pinned:
+  `https://api.india.delta.exchange` and
+  `wss://socket.india.delta.exchange`.
+- Private execution, order, deposit, withdrawal and trading-credential surfaces
+  are hard-blocked.
+- Session model replaced with continuous 24/7 operation: synthetic accounting
+  epoch at 00:00 UTC, contract settlement at 08:00 UTC, funding at 00:00,
+  08:00 and 16:00 UTC. Multi-day holds are permitted; options settle at expiry.
+- Memory ceiling recalculated to 2,016 five-minute bars over seven calendar days;
+  warm-up remains 160 bars.
+- Integer accounting expanded to paise (INR), micro-USDT (USDT, 10^6) and
+  satoshi (BTC base quantity, 10^8).
+- Risk sentinel adapted with a 5% daily-epoch loss cap, 10% trailing drawdown,
+  80% margin utilisation, position limits, net-delta and tail-risk caps, plus a
+  mark/index divergence guard and funding accrual.
+- Fee engine replaced with versioned Delta maker/taker fees, 18% GST, 1% TDS
+  where applicable, 30% VDA reporting, funding and L2 depth-aware slippage.
+- The twenty bounded option structures are mapped to BTC/ETH contracts with `W`
+  sourced from instrument metadata and universal atomic-unit sizing.
 
-### Corrected
+### Schema
 
-- Contradictory strategy “applicable/ineligible” regimes replaced by one
-  eligibility set per strategy.
-- Broken-wing fly normalized to the 1W / 2W structure consistent with its
-  `L_max`.
-- `STRAT-16` target corrected to 45% of maximum profit.
-- Per-strategy lot hints replaced by the universal
-  `floor(min(2% equity, ₹75,000) / L_max)` cap.
-- The baseline port was normalized to `127.0.0.1:6262`.
-
-### Governance
-
-- `T-DOC-09` now forbids premature domain **implementation modules** while
-  allowing the approved domain vocabulary in specifications.
-- No runtime/application code was changed in this phase.
-- Residual items are recorded in `OPEN_QUESTIONS.md`; none were defaulted.
-
----
-
-## 2026-11-19 — 0.1.0-INIT — PHASE 1 INITIAL PAPERWORK
-
-### Added
-
-- `SANDWICH_CONSTITUTION.md` (`DOC-SW-CONST-001`, `1.0.0-DRAFT`): paper
-  isolation, no-overfitting law, 7-calendar-day lookback cap, air-gapped risk
-  priority, engine independence and invariant protection.
-- `PROJECT_OVERVIEW.md` (`DOC-SW-OVERVIEW-001`): mission, runtime, resource
-  footprint and PowerStation lifecycle contract.
-- `ARCHITECTURE.md` (`DOC-SW-ARCH-001`): topology, four-tier state machine,
-  break-disposition specification and database standard.
-- `DECISIONS.md`: ADR-001 independent identity/port 6262, ADR-002 integer-only
-  finance, ADR-003 terminal-position predicate, ADR-004 deferred mathematics.
-- `OPEN_QUESTIONS.md`: five owner determinations blocking quantitative work.
+- `instruments` added for BTC/ETH calls, puts and perpetuals.
+- `funding_rates` added for 8-hour funding cycles.
+- `positions` extended with crypto symbols, underlying, settlement currency,
+  strike, multiplier, lot, satoshi quantity and micro-USDT values.
+- `ledger_entries` now supports USDT and INR rows with mutually exclusive scales.
+- `system_state` records epoch, settlement and funding timestamps.
+- `trg_power_off_guard` and all fail-closed constraints preserved.
+- `DATABASE_SCHEMA.md` regenerated into `db/migrations/001_schema.sql`.
 
 ### Governance
 
-- All five Phase 1 documents mirrored byte-identically under `docs/`.
-- `protected.manifest.json` re-pinned so the five documents — plus the existing
-  agent rules and schema — fail boot on hash drift.
-- Quantitative scope explicitly labelled `PENDING OWNER SPECIFICATION &
-  ARCHITECTURAL FREEZE`; no formula, threshold, fee rate or regime rule was
-  introduced.
-- No runtime/application code was changed or generated in this phase.
+- `T-DOC-03` now blocks private execution, deposit, withdrawal and credential
+  tokens in code.
+- `T-DOC-08` now scrubs the legacy venue vocabulary in addition to source
+  identity and the legacy port.
+- `T-DOC-09` blocks premature crypto implementation modules.
+- `T-DOC-12` pins the Delta India public REST/WebSocket endpoints.
+- No live trading code, strategy implementation, ingestion worker or execution
+  engine was added.
 
 ### Verification
 
-- `make verify`: all doctrine gates pass, including `T-DOC-03`
-  paper-isolation/no-overfitting token scan.
-- `make test`: 63 tests pass.
-- No live order path, order-matching loop, backtest engine or unapproved
-  mathematical formula exists in the repository.
+- `make verify`: all doctrine gates pass.
+- `make test`: passes.
+- Backup archive recorded in `~/Dashboard/TradingBackups/Sandwich/`.
 
 ---
 
-## 2026-11-19 — 0.1.0 — ARCHITECTURAL SCAFFOLD
+## 2026-11-19 — 0.1.1-INIT — PRIOR RESOLVED BASELINE (SUPERSEDED)
 
-### Added
+### Note
 
-- Independent repository skeleton for Sandwich.
-- Loopback server bound strictly to `127.0.0.1:6262`; `APP_PORT` other than
-  `6262` is refused and a busy port is a hard exit.
-- PowerGate state machine with `POWER_OFF`, `POWER_ON`, `AUTOTRADER_RUNNING`
-  and `TAKE_BREAK`, including the active-position guard and transition audit.
-- SQLite harness with WAL, `synchronous = FULL`, integer `*_paise` currency
-  convention, ISO-8601 UTC timestamps and a generated migration.
-- Protected-document manifest with SHA-256 pinning and fail-closed boot.
-- Root/`docs` byte-identical mirror tooling.
-- Credential redaction filter and tracked-file secret scan.
-- Atomic SHA-256 checksummed backup, restore and prune pipeline targeting
-  `~/Dashboard/TradingBackups/Sandwich/`, with `SHA256SUMS`, a runnable
-  `scripts/backup.sh`, `BACKUP.md`, and 10-newest-plus-monthly retention.
-- `make verify`, `make test`, `make schema`, `make docs`, `make pin`,
-  `make run`, `make backup`, `make smoke`.
+The earlier quantitative baseline was withdrawn by the crypto pivot. Its venue,
+session, contract widths and statutory schedule are no longer part of Sandwich.
+The retained pieces are the governance invariants, PowerGate, integer-accounting
+principle, forward-only learning and checksummed backup pipeline.
+
+### Retained
+
+- Protected-document hashes and byte-identical mirrors.
+- Fixed local port 6262 and fail-closed bind policy.
+- `POWER_OFF` terminal-position guard.
+- 20 × 6 isolated scoring matrix and +10/−5 experience mechanics.
+- No-backtesting and seven-calendar-day memory laws.
+
+---
+
+## 2026-11-19 — 0.1.0-INIT — INITIAL GOVERNANCE SUITE
+
+- Constitution, project overview, architecture, ADR register and open questions.
+- Mirror protocol and SHA-256 protected manifest.
+- CI gates for paper isolation, mirrors, schema sync, identity scrub, zero
+  background work, port pin and secret leakage.
+- No runtime/application code was generated in this phase.
+
+---
+
+## 2026-11-19 — 0.0.1 — ARCHITECTURAL SCAFFOLD
+
+- Independent repository and fresh root commit.
+- Loopback server bound strictly to `127.0.0.1:6262`.
+- Four-tier PowerGate with `POWER_OFF`, `POWER_ON`, `AUTOTRADER_RUNNING` and
+  `TAKE_BREAK`, including the active-position guard and transition audit.
+- SQLite harness with WAL, `synchronous = FULL`, integer atomic-unit accounting,
+  ISO-8601 UTC timestamps and generated migration.
+- Protected manifest, root/docs mirror tooling, credential redaction and
+  checksummed backup/restore/prune with `SHA256SUMS`.
 - Unit, doctrine and integration test suites.
 
-### Excluded by design
+---
 
-- Domain execution logic, pricing formulas, broker transports, instrument
-  masters, options-chain handling, statutory cost schedules and any strategy
-  registry.
-- Historical databases, local runtime data and prior commit history.
+## Release Gate
 
-### Notes
-
-- The release gate for this scaffold is `make verify && make test` with the
-  integration smoke test running against port 6262.
+`make verify && make test`, with the integration smoke test running against port
+6262. Backups are one checksummed zip per run in
+`~/Dashboard/TradingBackups/Sandwich/`.

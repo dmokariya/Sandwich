@@ -10,35 +10,101 @@ CREATE TABLE IF NOT EXISTS system_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_power_state TEXT NOT NULL CHECK (app_power_state IN ('POWER_OFF', 'POWER_ON', 'AUTOTRADER_RUNNING', 'TAKE_BREAK')),
     shutdown_clean INTEGER NOT NULL DEFAULT 0 CHECK (shutdown_clean IN (0, 1)),
+    session_epoch_started_at TEXT,
+    last_settlement_at TEXT,
+    last_funding_at TEXT,
     last_boot_at TEXT,
     last_shutdown_at TEXT,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS instruments (
+    instrument_symbol TEXT PRIMARY KEY,
+    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH')),
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP')),
+    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
+    tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
+    strike_price_micro_usdt INTEGER,
+    lot_size INTEGER NOT NULL CHECK (lot_size > 0),
+    contract_multiplier INTEGER NOT NULL CHECK (contract_multiplier > 0),
+    expiry_at TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (
+        (instrument_type = 'PERP' AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_instruments_underlying ON instruments (underlying, expiry_at);
+CREATE INDEX IF NOT EXISTS idx_instruments_active ON instruments (is_active);
+
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference TEXT NOT NULL UNIQUE,
+    trade_id TEXT,
+    instrument_symbol TEXT,
+    underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH')),
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP')),
+    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
+    strike_price_micro_usdt INTEGER,
+    contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),
+    lot_size INTEGER CHECK (lot_size IS NULL OR lot_size > 0),
+    btc_quantity_satoshi INTEGER CHECK (btc_quantity_satoshi IS NULL OR btc_quantity_satoshi >= 0),
     status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_CLOSED', 'CLOSED', 'MANUAL_CONTROL')),
     quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
     entry_price_paise INTEGER,
     exit_price_paise INTEGER,
+    entry_price_micro_usdt INTEGER,
+    exit_price_micro_usdt INTEGER,
+    premium_micro_usdt INTEGER,
+    fees_micro_usdt INTEGER,
+    funding_micro_usdt INTEGER,
+    pnl_micro_usdt INTEGER,
     opened_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     closed_at TEXT,
     metadata_json TEXT NOT NULL DEFAULT '{}',
-    CHECK ((status = 'CLOSED') = (closed_at IS NOT NULL))
+    CHECK ((status = 'CLOSED') = (closed_at IS NOT NULL)),
+    CHECK (settlement_currency <> 'USDT' OR (entry_price_paise IS NULL AND exit_price_paise IS NULL)),
+    CHECK (settlement_currency <> 'INR' OR (entry_price_micro_usdt IS NULL AND exit_price_micro_usdt IS NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_positions_status ON positions (status);
+CREATE INDEX IF NOT EXISTS idx_positions_trade ON positions (trade_id);
+CREATE INDEX IF NOT EXISTS idx_positions_instrument ON positions (instrument_symbol);
 CREATE INDEX IF NOT EXISTS idx_positions_opened ON positions (opened_at);
 
 CREATE TABLE IF NOT EXISTS ledger_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entry_type TEXT NOT NULL,
-    amount_paise INTEGER NOT NULL,
-    balance_after_paise INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR' CHECK (currency IN ('USDT', 'INR')),
+    amount_paise INTEGER,
+    balance_after_paise INTEGER,
+    amount_micro_usdt INTEGER,
+    balance_after_micro_usdt INTEGER,
     description TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (
+        (currency = 'INR' AND amount_paise IS NOT NULL AND balance_after_paise IS NOT NULL
+         AND amount_micro_usdt IS NULL AND balance_after_micro_usdt IS NULL)
+        OR
+        (currency = 'USDT' AND amount_micro_usdt IS NOT NULL AND balance_after_micro_usdt IS NOT NULL
+         AND amount_paise IS NULL AND balance_after_paise IS NULL)
+    )
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_created ON ledger_entries (created_at);
+
+CREATE TABLE IF NOT EXISTS funding_rates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    instrument_symbol TEXT NOT NULL,
+    funding_at TEXT NOT NULL,
+    funding_rate_e8 INTEGER NOT NULL,
+    mark_price_micro_usdt INTEGER,
+    index_price_micro_usdt INTEGER,
+    recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (instrument_symbol, funding_at),
+    CHECK (mark_price_micro_usdt IS NULL OR mark_price_micro_usdt > 0),
+    CHECK (index_price_micro_usdt IS NULL OR index_price_micro_usdt > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_funding_at ON funding_rates (funding_at);
 
 CREATE TABLE IF NOT EXISTS constitutional_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

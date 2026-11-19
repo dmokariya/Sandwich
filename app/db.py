@@ -2,11 +2,12 @@
 
 The harness is domain-agnostic. It knows only that:
 
-* currency is stored in integer atomic units (``*_paise``);
+* money and base assets are stored in integer atomic units
+  (``*_paise``, ``*_micro_usdt``, ``*_satoshi``);
 * timestamps are ISO-8601 UTC strings;
 * the schema comes from one generated migration file.
 
-There is no floating-point currency column and no background writer.
+There is no floating-point money column and no background writer.
 """
 from __future__ import annotations
 
@@ -28,14 +29,20 @@ WRITE_PRAGMAS = (
 
 REQUIRED_TABLES = {
     "system_state",
+    "instruments",
     "positions",
     "ledger_entries",
+    "funding_rates",
     "constitutional_audit_log",
     "system_logs",
     "backups",
 }
 
-CURRENCY_WORDS = ("price", "amount", "balance", "cost", "pnl", "fee", "charge")
+ATOMIC_SUFFIXES = ("_paise", "_micro_usdt", "_satoshi")
+CURRENCY_WORDS = (
+    "price", "amount", "balance", "cost", "pnl", "fee", "premium",
+    "funding", "margin", "collateral", "notional",
+)
 
 
 class BootError(RuntimeError):
@@ -80,9 +87,10 @@ def verify_schema(conn: sqlite3.Connection) -> None:
 
     financial = _financial_columns(conn)
     for table, column, declared in financial:
-        if not column.endswith("_paise"):
+        if not column.endswith(ATOMIC_SUFFIXES):
             raise BootError(
-                "{0}.{1} stores currency but is not named *_paise".format(table, column))
+                "{0}.{1} stores money but is not named *_paise, *_micro_usdt "
+                "or *_satoshi".format(table, column))
         if "INT" not in declared.upper():
             raise BootError(
                 "{0}.{1} must be INTEGER, found {2}".format(table, column, declared))
@@ -109,6 +117,8 @@ def _all_columns(conn: sqlite3.Connection):
 def _financial_columns(conn: sqlite3.Connection):
     for table, column, declared in _all_columns(conn):
         lowered = column.lower()
+        if "rate" in lowered or lowered.endswith("_at"):
+            continue  # funding_rate_e8 is a rate; *_at is a timestamp
         if any(word in lowered for word in CURRENCY_WORDS):
             yield table, column, declared
 

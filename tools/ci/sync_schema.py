@@ -28,7 +28,7 @@ HEADER = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 
 """
 
-EXPECTED_TABLES = 6
+EXPECTED_TABLES = 8
 
 
 def extract() -> str:
