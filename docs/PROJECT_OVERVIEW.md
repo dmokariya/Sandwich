@@ -212,7 +212,7 @@ self-daemonize and never starts a second server.
 | Delta read-only REST/WS adapter | Implemented in Phase 2 Step 2 |
 | Live ingestion worker | Pending |
 | PowerStation state webhook | Implemented in Phase 2 Step 3 |
-| Layer 4 Sentinel | Specified; implementation pending |
+| Layer 4 Sentinel | Implemented in Phase 3.3 |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |
 | 120-bucket ledger, score events, candle horizon | Implemented in Phase 2 Step 1 |

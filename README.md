@@ -57,6 +57,7 @@ make backup
 | PowerStation state webhook | `POST /api/power/state` | Implemented (Step 3) |
 | G0–G7 regime classifier | `app/domain/regimes.py` | Implemented (Phase 3.1) |
 | 20 bounded option contracts | `app/domain/strategies.py` | Implemented (Phase 3.2) |
+| Layer 4 risk Sentinel | `app/domain/sentinel.py` | Implemented (Phase 3.3) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

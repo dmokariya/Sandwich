@@ -24,6 +24,39 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.11.0-PHASE3-STEP3 — LAYER 4 SENTINEL
+
+### Added
+
+- `app/domain/sentinel.py`: pure immutable Layer 4 evaluator with
+  `CandidateSnapshot`, `PortfolioState`, `OracleState`, `SentinelConfig` and
+  `SentinelDecision`.
+- Sequential Gates 1–7 plus the mark/index oracle guard, all using exact
+  atomic-unit/decimal arithmetic.
+- Boundary semantics: 5% daily loss and 10% drawdown veto at equality; 80%
+  margin vetoes at equality; 8 portfolio / 2 strategy concurrency vetoes at
+  equality; delta, tail, vega and oracle thresholds are strict upper bounds.
+- Fail-closed handling for missing/null/non-finite inputs and calculation errors.
+- Append-only `risk_events` integration via `record_decision()` and
+  `evaluate_and_record()`; an audit write failure returns a system veto.
+- 16 unit tests covering every gate, exact boundaries, first-violation order,
+  unset vega cap, oracle divergence/staleness, malformed inputs and audit
+  append-only behavior.
+
+### Boundaries
+
+- No signal evaluator, order matching, execution or migration.
+- Layer 1/2 ranking does not grant permission; Layer 4 remains the sole veto.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.10.0-PHASE3-STEP2 — TWENTY BOUNDED STRATEGY CONTRACTS
 
 ### Added
