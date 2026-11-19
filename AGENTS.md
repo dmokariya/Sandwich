@@ -53,6 +53,12 @@ These rules apply to every agent working in this repository.
   `app/static/app.js` and the read-only `Context` endpoints in `app/web.py`.
   The dashboard may only display genuine engine state; it must not fabricate
   ticks, chains or positions, and it adds no polling loop.
+- The authorized Phase 5.4 surface is `app/engine/bootstrap.py`, the live
+  normalization paths in `app/adapters/delta_client.py`, the lifecycle wiring in
+  `app/main.py` and `app/web.py`, and `tests/smoke/`. The paper account seeds
+  exactly 10,000 USDT once; oracle inputs come only from the public feed; the
+  statutory INR rate is read from `system_config` with the frozen 88.50
+  fallback. No external FX call is permitted.
 - Do not add ingestion workers, strategy, scoring, execution or fee code
   without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;

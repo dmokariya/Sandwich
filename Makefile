@@ -28,4 +28,4 @@ backup:
 	$(PYTHON) tools/backup.py
 
 smoke:
-	$(PYTHON) -m unittest tests.integration.test_smoke -v
+	$(PYTHON) -m unittest tests.smoke.test_live_server_smoke tests.smoke.test_port_6262_smoke -v

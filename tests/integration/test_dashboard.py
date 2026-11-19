@@ -168,6 +168,18 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("loopback", exc.read().decode("utf-8"))
         self.assertIs(state.load(self.conn), state.Power.POWER_OFF)
 
+    def test_lifecycle_hook_follows_every_transition(self):
+        calls = []
+        self.ctx.attach_lifecycle(lambda power: calls.append(power))
+        for target in ("POWER_ON", "AUTOTRADER_RUNNING", "TAKE_BREAK",
+                       "POWER_ON", "POWER_OFF"):
+            status, body = self.post_state(target)
+            self.assertEqual(status, 200)
+            self.assertTrue(body.get("lifecycle_ok"), body)
+        self.assertEqual([power.value for power in calls],
+                         ["POWER_ON", "AUTOTRADER_RUNNING", "TAKE_BREAK",
+                          "POWER_ON", "POWER_OFF"])
+
     def test_dashboard_refuses_invalid_target_and_illegal_edge(self):
         status, body = self.post_state("BOGUS")
         self.assertEqual(status, 400)

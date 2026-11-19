@@ -220,6 +220,7 @@ self-daemonize and never starts a second server.
 | Live orchestration | Implemented in Phase 5.1 |
 | Visual identity assets | Implemented in Phase 5.2 |
 | Reactive dashboard | Implemented in Phase 5.3 |
+| Live bootstrap and cutover | Implemented in Phase 5.4 |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |
 | 120-bucket ledger, score events, candle horizon | Implemented in Phase 2 Step 1 |

@@ -158,6 +158,8 @@ class ParentOrder:
     regime_id: str
     settlement_currency: str
     legs: Tuple[OrderLeg, ...]
+    margin_required_micro_usdt: int = 0
+    r_contract_micro_usdt: int = 0
 
     def validate(self) -> None:
         if not self.parent_trade_id or not self.strategy_id or not self.regime_id:
@@ -170,6 +172,10 @@ class ParentOrder:
             raise MatcherError("all legs must share one underlying")
         if len({leg.instrument_symbol for leg in self.legs}) != len(self.legs):
             raise MatcherError("duplicate instrument leg")
+        _integer(self.margin_required_micro_usdt,
+                 "margin_required_micro_usdt", minimum=0)
+        _integer(self.r_contract_micro_usdt,
+                 "r_contract_micro_usdt", minimum=0)
         for leg in self.legs:
             leg.validate()
 
@@ -352,6 +358,18 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
                  leg.lot_size, btc_satoshi, "OPEN", leg.quantity,
                  fill.fill_price_micro_usdt, fill.premium_micro_usdt,
                  fill.exchange_fee_micro_usdt, 0, _metadata(leg, fill, request.strategy_id)))
+        conn.execute(
+            "INSERT INTO trade_risk (trade_id, margin_requirement_micro_usdt,"
+            " r_contract_micro_usdt, created_at) VALUES (?,?,?,?)",
+            (request.parent_trade_id, request.margin_required_micro_usdt,
+             request.r_contract_micro_usdt, _now_iso()))
+        friction = exchange_fee + gst
+        if friction > 0:
+            conn.execute(
+                "UPDATE account_balances SET balance_micro_usdt ="
+                " balance_micro_usdt - ?, updated_at = ?"
+                " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
+                (friction, _now_iso()))
         conn.execute("COMMIT")
     except MatcherError:
         if conn.in_transaction:
@@ -434,6 +452,12 @@ def settle_parent(conn: sqlite3.Connection,
                 " (trade_id, currency, amount_micro_usdt, rate_e8, basis)"
                 " VALUES (?,?,?,?,?)",
                 (parent_trade_id, SETTLEMENT, tds, cfg.tds_rate_e8, "TDS_194S"))
+        net_settlement = gross - tds
+        conn.execute(
+            "UPDATE account_balances SET balance_micro_usdt ="
+            " balance_micro_usdt + ?, updated_at = ?"
+            " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
+            (net_settlement, _now_iso()))
         conn.execute("COMMIT")
     except MatcherError:
         if conn.in_transaction:

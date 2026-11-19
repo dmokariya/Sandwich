@@ -116,6 +116,42 @@ class MatcherTests(unittest.TestCase):
         self.assertEqual(positions[0][0], "OPEN")
         self.assertEqual(positions[0][1], 100_000)
         self.assertEqual(positions[0][2], 100_000_000)
+        risk = self.conn.execute(
+            "SELECT margin_requirement_micro_usdt, r_contract_micro_usdt"
+            " FROM trade_risk WHERE trade_id='parent-1'").fetchone()
+        self.assertEqual(tuple(risk), (0, 0))
+
+    def test_paper_balance_tracks_fees_and_settlement(self):
+        from app.engine import bootstrap
+        bootstrap.ensure_account(self.conn)
+        request = mt.ParentOrder(
+            parent_trade_id="parent-balance", strategy_id="STRAT-03",
+            regime_id="REG-01", settlement_currency="USDT",
+            legs=(leg("BUY"),), margin_required_micro_usdt=2_000_000,
+            r_contract_micro_usdt=4_000_000)
+        result = mt.execute_parent(
+            self.conn, request,
+            mt.MatcherConfig(illiquidity_step_bps_e8=0))
+        after_entry = self.conn.execute(
+            "SELECT balance_micro_usdt FROM account_balances"
+            " WHERE account_id='PAPER_TRADING_MAIN'").fetchone()[0]
+        self.assertEqual(
+            after_entry, 10_000_000_000 - result.total_friction_micro_usdt)
+        risk = self.conn.execute(
+            "SELECT margin_requirement_micro_usdt, r_contract_micro_usdt"
+            " FROM trade_risk WHERE trade_id='parent-balance'").fetchone()
+        self.assertEqual(tuple(risk), (2_000_000, 4_000_000))
+
+        reference = "parent-balance-P0"
+        close = mt.settle_parent(
+            self.conn, "parent-balance", {reference: 10_500})
+        after_close = self.conn.execute(
+            "SELECT balance_micro_usdt FROM account_balances"
+            " WHERE account_id='PAPER_TRADING_MAIN'").fetchone()[0]
+        self.assertEqual(
+            after_close,
+            after_entry + close.gross_settlement_micro_usdt
+            - close.tds_reserve_micro_usdt)
 
     def test_fee_cap_and_gst(self):
         cfg = mt.MatcherConfig(floor_bps_e8=0, illiquidity_step_bps_e8=0)

@@ -40,7 +40,7 @@ HEADER_002 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 """
 
 EXPECTED_TABLES_001 = 8
-EXPECTED_TABLES_002 = 8
+EXPECTED_TABLES_002 = 12
 
 
 def _section(text: str, start_marker: str, end_marker: str | None) -> str:

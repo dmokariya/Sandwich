@@ -203,8 +203,14 @@ def _pick(raw: Mapping[str, Any], *keys: str) -> Any:
     return None
 
 
+def _asset_symbol(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return value.get("symbol")
+    return value
+
+
 def _underlying(value: Any) -> str:
-    text = str(value or "").upper()
+    text = str(_asset_symbol(value) or "").upper()
     for candidate in UNDERLYINGS:
         if text == candidate or text.startswith(candidate):
             return candidate
@@ -225,7 +231,10 @@ def _instrument_type(value: Any) -> str:
 
 
 def _settlement_currency(value: Any) -> str:
-    text = str(value or "").upper()
+    text = str(_asset_symbol(value) or "").upper()
+    if text == "USD":
+        # Delta India labels USDT-margined crypto contracts as USD.
+        text = "USDT"
     if text in SETTLEMENT_CURRENCIES:
         return text
     raise NormalizationError(
@@ -239,7 +248,14 @@ def _iso_timestamp(value: Any) -> str:
         raise NormalizationError(
             "NORMALIZATION_ERROR", "timestamp must be exact")
     if isinstance(value, int):
-        seconds = value / 1000 if value > 10_000_000_000 else value
+        if value > 100_000_000_000_000_000:
+            seconds = value / 1_000_000_000
+        elif value > 100_000_000_000_000:
+            seconds = value / 1_000_000
+        elif value > 10_000_000_000:
+            seconds = value / 1000
+        else:
+            seconds = value
         stamp = datetime.fromtimestamp(seconds, timezone.utc)
     else:
         text = str(value).strip()
@@ -288,7 +304,7 @@ def normalize_instrument(raw: Mapping[str, Any]) -> InstrumentSpec:
     tick = _atomic(_pick(raw, "tick_size", "tick_size_usdt"), MICRO_USDT, "tick_size")
     strike_raw = _pick(raw, "strike_price", "strike")
     strike = _atomic(strike_raw, MICRO_USDT, "strike_price") if strike_raw is not None else None
-    lot = _integer(_pick(raw, "lot_size", "lot"), "lot_size")
+    lot = _integer(_pick(raw, "lot_size", "lot") or 1, "lot_size")
     multiplier_raw = _pick(raw, "contract_multiplier", "multiplier", "contract_value")
     multiplier = _decimal(multiplier_raw, "contract_multiplier")
     if tick <= 0 or lot <= 0 or multiplier <= 0:
@@ -321,13 +337,17 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
     mark = _atomic(_pick(raw, "mark_price", "mark"), MICRO_USDT, "mark_price")
     index_raw = _pick(raw, "index_price", "spot_price", "index")
     index = _atomic(index_raw, MICRO_USDT, "index_price") if index_raw is not None else mark
-    bid_raw = _pick(raw, "best_bid", "bid")
-    ask_raw = _pick(raw, "best_ask", "ask")
+    quotes = raw.get("quotes") if isinstance(raw.get("quotes"), Mapping) else {}
+    greeks = raw.get("greeks") if isinstance(raw.get("greeks"), Mapping) else {}
+    bid_raw = _pick(raw, "best_bid", "bid") or quotes.get("best_bid")
+    ask_raw = _pick(raw, "best_ask", "ask") or quotes.get("best_ask")
     bid = _atomic(bid_raw, MICRO_USDT, "best_bid") if bid_raw is not None else None
     ask = _atomic(ask_raw, MICRO_USDT, "best_ask") if ask_raw is not None else None
-    delta_raw = _pick(raw, "delta", "option_delta")
-    vega_raw = _pick(raw, "vega", "option_vega")
-    iv_raw = _pick(raw, "iv", "implied_volatility")
+    delta_raw = _pick(raw, "delta", "option_delta") or greeks.get("delta")
+    vega_raw = _pick(raw, "vega", "option_vega") or greeks.get("vega")
+    iv_raw = (_pick(raw, "iv", "implied_volatility")
+              or quotes.get("mark_iv") or raw.get("mark_vol")
+              or quotes.get("bid_iv") or quotes.get("ask_iv"))
     return Ticker(
         symbol=symbol,
         mark_price_micro_usdt=mark,
@@ -460,16 +480,32 @@ class DeltaPublicClient:
         return _loads(text)
 
     def fetch_products(self) -> Tuple[InstrumentSpec, ...]:
-        return tuple(
-            normalize_instrument(item)
-            for item in _sequence(_result(self.get_json("/v2/products")), "products")
-            if isinstance(item, Mapping))
+        products = []
+        for item in _sequence(
+                _result(self.get_json("/v2/products")), "products"):
+            if not isinstance(item, Mapping):
+                continue
+            if item.get("state") not in (None, "live"):
+                continue
+            if item.get("trading_status") not in (None, "operational"):
+                continue
+            try:
+                products.append(normalize_instrument(item))
+            except NormalizationError:
+                continue
+        return tuple(products)
 
     def fetch_tickers(self) -> Tuple[Ticker, ...]:
-        return tuple(
-            normalize_ticker(item)
-            for item in _sequence(_result(self.get_json("/v2/tickers")), "tickers")
-            if isinstance(item, Mapping))
+        tickers = []
+        for item in _sequence(
+                _result(self.get_json("/v2/tickers")), "tickers"):
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                tickers.append(normalize_ticker(item))
+            except (NormalizationError, ValueError):
+                continue
+        return tuple(tickers)
 
     def fetch_orderbook(self, symbol: str) -> OrderBook:
         assert_symbol(symbol)
@@ -479,9 +515,24 @@ class DeltaPublicClient:
     def fetch_candles(self, symbol: str, start: Any, end: Any,
                       resolution: str = "5m") -> Tuple[Candle, ...]:
         assert_symbol(symbol)
+        resolution = {"5m": "5", "15m": "15", "1h": "60",
+                      "4h": "240", "1d": "D"}.get(resolution, resolution)
         payload = _result(self.get_json(
             "/v2/chart/history",
-            {"symbol": symbol, "resolution": resolution, "start": start, "end": end}))
+            {"symbol": symbol, "resolution": resolution,
+             "from": start, "to": end}))
+        if isinstance(payload, Mapping) and "t" in payload:
+            rows = []
+            for index, stamp in enumerate(payload.get("t") or ()):
+                rows.append({
+                    "symbol": symbol, "time": stamp,
+                    "open": (payload.get("o") or [None])[index],
+                    "high": (payload.get("h") or [None])[index],
+                    "low": (payload.get("l") or [None])[index],
+                    "close": (payload.get("c") or [None])[index],
+                    "volume": (payload.get("v") or [0])[index],
+                })
+            return tuple(normalize_candle(row) for row in rows)
         return tuple(
             normalize_candle(item) for item in _sequence(payload, "candles")
             if isinstance(item, Mapping))
@@ -756,6 +807,16 @@ class DeltaWebSocketFeed:
 
     def stop(self) -> None:
         self._running = False
+
+    def close(self) -> None:
+        """Stop the loop and close the socket so a blocked recv returns."""
+        self._running = False
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
 
 
 __all__ = [

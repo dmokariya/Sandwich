@@ -49,7 +49,7 @@ def main() -> int:
     manifest = {
         "note": ("Pinned SHA-256 hashes for frozen governance documents. "
                  "Update only with an owner amendment and `make pin`."),
-        "version": "4.5.0",
+        "version": "4.6.0",
         "protected": protected,
     }
     MANIFEST.write_text(

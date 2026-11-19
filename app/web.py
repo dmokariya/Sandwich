@@ -124,10 +124,17 @@ class Context:
         self.resources = ResourceRegistry()
         self.events: "queue.Queue[Dict[str, object]]" = queue.Queue(maxsize=64)
         self.market: Optional[object] = None
+        self.lifecycle: Optional[Callable[[state.Power], None]] = None
 
     def attach_market(self, market: object) -> None:
         """Attach the live market owner (orchestrator); optional by design."""
         self.market = market
+
+    def attach_lifecycle(self, hook: Callable[[state.Power], None]) -> None:
+        """Bind the PowerGate transition to the orchestrator lifecycle."""
+        if not callable(hook):
+            raise ValueError("lifecycle hook must be callable")
+        self.lifecycle = hook
 
     def current_power(self) -> state.Power:
         with self.lock:
@@ -278,6 +285,13 @@ class Context:
             result["resources_torn_down"] = (
                 new is state.Power.POWER_OFF and not failures)
             result["resource_failures"] = failures
+            if self.lifecycle is not None:
+                try:
+                    self.lifecycle(new)
+                    result["lifecycle_ok"] = True
+                except Exception as exc:  # state stays committed; report it
+                    result["lifecycle_ok"] = False
+                    result["lifecycle_error"] = type(exc).__name__
         self.publish_dashboard()
         return result
 
@@ -447,6 +461,7 @@ def _handler_for(ctx: Context, index_html: bytes):
                     "timestamp_utc": timestamp,
                     "resources_torn_down": snap.get(
                         "resources_torn_down", False),
+                    "lifecycle_ok": snap.get("lifecycle_ok", True),
                 })
             except state.TransitionError as exc:
                 current = state.load(ctx.conn)

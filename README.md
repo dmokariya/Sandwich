@@ -65,6 +65,7 @@ make backup
 | Live orchestration | `app/orchestrator.py` | Implemented (Phase 5.1) |
 | Visual identity assets | `app/static/*.svg`, `style.css` | Implemented (Phase 5.2) |
 | Reactive dashboard | `app/templates/index.html`, `app/static/app.js` | Implemented (Phase 5.3) |
+| Live bootstrap and cutover | `app/engine/bootstrap.py`, `app/main.py`, `tests/smoke/` | Implemented (Phase 5.4) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

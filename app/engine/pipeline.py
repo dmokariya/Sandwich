@@ -270,15 +270,6 @@ class ForwardProposalResolver:
                 return None
         parent_id = "{0}:{1}:{2}:{3}".format(
             spec.strategy_id, underlying, resolved.direction or "SAME", chosen)
-        parent = matcher.ParentOrder(
-            parent_trade_id=parent_id, strategy_id=spec.strategy_id,
-            regime_id=current_regime.regime_id, settlement_currency="USDT",
-            legs=tuple(legs))
-        try:
-            parent.validate()
-        except matcher.MatcherError:
-            return None
-
         buy = sum(self._premium(
             min(level.price_micro_usdt for level in leg.book.asks),
             1, leg.contract_multiplier_e8)
@@ -305,6 +296,17 @@ class ForwardProposalResolver:
                 net_credit_atomic=net_credit, width_atomic=width_atomic,
                 friction_atomic=0, planned_stop_atomic=stop, lots=1))
         except strategies.StrategyError:
+            return None
+
+        parent = matcher.ParentOrder(
+            parent_trade_id=parent_id, strategy_id=spec.strategy_id,
+            regime_id=current_regime.regime_id, settlement_currency="USDT",
+            legs=tuple(legs),
+            margin_required_micro_usdt=bounds.r_contract_atomic,
+            r_contract_micro_usdt=bounds.r_contract_atomic)
+        try:
+            parent.validate()
+        except matcher.MatcherError:
             return None
 
         delta = Decimal(0)

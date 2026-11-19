@@ -101,12 +101,16 @@ class BootSequenceTests(unittest.TestCase):
             try:
                 snap = ctx.snapshot()
                 current = state.load(ctx.conn)
+                attached = (ctx.market is not None
+                            and callable(ctx.lifecycle)
+                            and snap["state"]["workers"] == 0)
                 audit = ctx.conn.execute(
                     "SELECT COUNT(*) FROM constitutional_audit_log"
                     " WHERE check_name = 'boot_integrity'").fetchone()[0]
             finally:
                 ctx.conn.close()
         self.assertIs(current, Power.POWER_OFF)
+        self.assertTrue(attached)
         self.assertTrue(snap["integrity"]["ok"])
         self.assertEqual(audit, 1)
 

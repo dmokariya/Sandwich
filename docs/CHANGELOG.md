@@ -24,6 +24,48 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.19.0-PHASE5-STEP4 — LIVE BOOTSTRAP AND CUTOVER
+
+### Added
+
+- `app/engine/bootstrap.py`: deterministic 10,000 USDT paper account seeding,
+  daily equity snapshots, monotonic peak equity, margin/tail-risk aggregation,
+  live-ticker unrealized P&L and feed-derived oracle age.
+- Statutory `USDT_INR_REFERENCE_RATE_PAISE` lookup with the frozen 8,850 paise
+  fallback; no third-party FX HTTP call.
+- Additive Phase-2 tables: `account_balances`, `account_equity_snapshots`,
+  `system_config`, `trade_risk`. `001_schema.sql` remains frozen.
+- Matcher now records parent margin/risk, debits paper fees and credits net
+  settlement to the paper balance.
+- `app/main.py` constructs the Orchestrator, attaches it to `Context`, binds the
+  PowerGate lifecycle hook and tears it down on shutdown.
+- `POWER_ON` syncs public instruments, backfills up to seven days of 5-minute
+  candles, evaluates the regime immediately and subscribes to the nearest
+  expiry within an ATM strike window.
+- Live adapter normalization for Delta's nested asset objects, `contract_value`,
+  nested `greeks`/`quotes`, USD settlement label and microsecond timestamps; the
+  chart-history endpoint now uses `from`/`to` and columnar candles.
+- `tests/smoke/` live suite: HTTP/CSP/SSE checks, port ownership and zero-worker
+  `POWER_OFF` invariants.
+
+### Boundaries
+
+- No private, order, deposit, withdrawal or trading-key path was added.
+- The 5-second oracle age and 1% divergence baseline remain unchanged (E4 open).
+- TAKE_BREAK dispositions remain advisory (E11 open).
+- Multi-underlying dispatch remains single-primary (BTCUSD) until the pipeline
+  accepts a per-underlying oracle.
+
+### Verification
+
+- `make schema`: canonical §6 DDL regenerated.
+- `make verify`: all doctrine gates pass.
+- `make test`: full suite pass with the live smoke suite.
+
+---
+
+---
+
 ## 2026-11-19 — 0.18.0-PHASE5-STEP3 — REACTIVE TERMINAL
 
 ### Added

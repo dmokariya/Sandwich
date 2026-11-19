@@ -48,6 +48,10 @@ PHASE2_TABLES = {
     "market_regime_history",
     "fx_conversions",
     "tax_reserve_entries",
+    "account_balances",
+    "account_equity_snapshots",
+    "system_config",
+    "trade_risk",
 }
 
 REQUIRED_TABLES = BASE_TABLES | PHASE2_TABLES

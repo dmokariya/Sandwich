@@ -15,7 +15,14 @@ import signal
 import sys
 
 from app import db, integrity, state, web
+from app.adapters.delta_client import DeltaPublicClient
 from app.config import ConfigError, Settings, load_settings
+from app.domain import sentinel
+from app.engine import matcher
+from app.orchestrator import Orchestrator
+
+MARKET_SYMBOLS = ("BTCUSD", "ETHUSD")
+PRIMARY_SYMBOL = "BTCUSD"
 
 
 def create_app(settings: Settings = None) -> web.Context:
@@ -36,6 +43,22 @@ def create_app(settings: Settings = None) -> web.Context:
     state.mark_shutdown(conn, clean=False)
 
     ctx = web.Context(conn, settings, report.as_dict())
+    orchestrator = Orchestrator(
+        conn, MARKET_SYMBOLS, sentinel.SentinelConfig(), matcher.MatcherConfig(),
+        db_lock=ctx.lock, client=DeltaPublicClient(timeout=3.0),
+        primary_symbol=PRIMARY_SYMBOL, on_update=ctx.publish_dashboard)
+    ctx.attach_market(orchestrator)
+    ctx.attach_lifecycle(orchestrator.sync_state)
+    current = state.load(conn)
+    if current is not state.Power.POWER_OFF:
+        try:
+            orchestrator.sync_state(current)
+        except Exception:
+            try:
+                state.transition(conn, state.Power.POWER_OFF,
+                                 audit_context="source=BOOT lifecycle_failure")
+            except Exception:
+                pass
     snap = ctx.snapshot()
     print("Sandwich boot: db={0}".format(settings.db_path))
     print("  integrity: PASS ({0} documents)".format(report.checked))
@@ -59,12 +82,21 @@ def serve(ctx: web.Context) -> None:
         print("\nshutting down")
     finally:
         server.server_close()
+        if ctx.market is not None:
+            try:
+                ctx.market.stop()
+            except Exception:
+                pass
         ctx.resources.teardown()
         state.mark_shutdown(ctx.conn, clean=True)
         ctx.conn.close()
 
 
 def main() -> int:
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
     try:
         settings = load_settings()
     except ConfigError as exc:

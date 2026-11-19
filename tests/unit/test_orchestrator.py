@@ -129,6 +129,9 @@ class LifecycleTests(unittest.TestCase):
         self.orchestrator.sync_state(state.Power.POWER_OFF)
         self.assertEqual(self.orchestrator.worker_count, 0)
         self.assertTrue(self.feed.stopped.is_set())
+        self.assertEqual(self.orchestrator.rings, {})
+        self.assertEqual(self.orchestrator.tickers, {})
+        self.assertEqual(self.orchestrator.order_books, {})
 
     def test_bar_close_persists_regime_history(self):
         ring = self.orchestrator.rings.setdefault(
@@ -136,6 +139,7 @@ class LifecycleTests(unittest.TestCase):
         for index in range(160):
             ring.add(candle(index))
         self.orchestrator.sync_state(state.Power.AUTOTRADER_RUNNING)
+        self.conn.execute("DELETE FROM market_regime_history")
         self.orchestrator.handle_event(candle(160))
         rows = self.conn.execute(
             "SELECT status, regime_id, matched_rule, bars_5m, indicators_json"

@@ -20,7 +20,7 @@ from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional
 from app import state, web
 from app.adapters import delta_client
 from app.domain import regimes, sentinel, strategies
-from app.engine import horology, matcher, pipeline
+from app.engine import bootstrap, horology, matcher, pipeline
 
 UTC = dt.timezone.utc
 MAX_BARS = 2016
@@ -138,9 +138,15 @@ class Orchestrator:
                  directions: Optional[Mapping[str, str]] = None,
                  on_update: Optional[Callable[[], None]] = None,
                  db_lock: Optional[threading.RLock] = None,
+                 client: Optional[delta_client.DeltaPublicClient] = None,
+                 primary_symbol: str = "BTCUSD",
                  clock: Optional[Callable[[], dt.datetime]] = None) -> None:
         self.conn = conn
         self.symbols = tuple(symbols)
+        if primary_symbol not in self.symbols:
+            raise ValueError("primary_symbol must be one of symbols")
+        self.primary_symbol = primary_symbol
+        self._primary_underlying = primary_symbol[:-3]
         self.sentinel_config = sentinel_config
         self.matcher_config = matcher_config
         self.rings: Dict[str, CandleRing] = {}
@@ -150,9 +156,12 @@ class Orchestrator:
         self.last_pipeline_result: Optional[pipeline.PipelineRunResult] = None
         self.resources = web.ResourceRegistry()
         self._feed_factory = feed_factory or self._default_feed
+        self._client = client
+        self._feed_symbols: List[str] = list(self.symbols)
+        self._option_symbols: List[str] = []
         self._pipeline = proposal_pipeline
-        self._oracle_provider = oracle_provider
-        self._portfolio_provider = portfolio_provider
+        self._oracle_provider = oracle_provider or self._default_oracle
+        self._portfolio_provider = portfolio_provider or self._default_portfolio
         self._directions = dict(directions or {})
         self._on_update = on_update
         self._db_lock = db_lock or threading.RLock()
@@ -163,6 +172,7 @@ class Orchestrator:
                 tickers=self.tickers, directions=self._directions)
         self._clock = clock or (lambda: dt.datetime.now(UTC))
         self._power = state.Power.POWER_OFF
+        self._running = False
         self._dispatch_enabled = False
         self._feed = None
         self._feed_thread: Optional[threading.Thread] = None
@@ -171,7 +181,14 @@ class Orchestrator:
 
     def _default_feed(self, on_event: Callable[[Any], None]):
         return delta_client.DeltaWebSocketFeed(
-            list(CHANNELS), self.symbols, on_event=on_event)
+            list(CHANNELS), self._feed_symbols, on_event=on_event)
+
+    def _default_oracle(self) -> Optional[sentinel.OracleState]:
+        return bootstrap.build_oracle(
+            self.tickers, self._primary_underlying, self._clock())
+
+    def _default_portfolio(self) -> Optional[sentinel.PortfolioState]:
+        return bootstrap.build_portfolio(self.conn, self.tickers, self._clock())
 
     @property
     def worker_count(self) -> int:
@@ -180,13 +197,27 @@ class Orchestrator:
     def _start_workers(self) -> None:
         if self._feed_thread is not None or self._sweep_thread is not None:
             return
+        self._running = True
+        self.tickers.clear()
+        self.order_books.clear()
+        self._sync_instruments()
         for symbol in self.symbols:
             self.rings.setdefault(
                 symbol, CandleRing(self.conn, symbol, lock=self._db_lock)).hydrate()
+        self._backfill_candles()
+        for symbol in self.symbols:
+            ring = self.rings.get(symbol)
+            if ring is None or not ring.bars():
+                continue
+            evaluation = regimes.evaluate_regime(ring.bars())
+            self._record_regime(symbol, ring, evaluation)
+            if symbol == self.primary_symbol:
+                self.current_regime = evaluation
+        self._notify()
         if self.symbols:
             self._feed = self._feed_factory(self.handle_event)
             self._feed_thread = threading.Thread(
-                target=self._feed.run, daemon=True, name="sandwich-feed")
+                target=self._feed_loop, daemon=True, name="sandwich-feed")
             self.resources.register("feed", self._stop_feed)
             self._feed_thread.start()
         self._sweep_stop = threading.Event()
@@ -194,6 +225,115 @@ class Orchestrator:
             target=self._sweep_loop, daemon=True, name="sandwich-sweeper")
         self.resources.register("sweeper", self._sweep_stop.set)
         self._sweep_thread.start()
+
+    def _backfill_candles(self) -> None:
+        """Fill the warm-up window once; the live feed owns increments after."""
+        if self._client is None:
+            return
+        end = int(_utc(self._clock(), "clock").timestamp())
+        start = end - 6 * 24 * 3600 - 23 * 3600
+        for symbol in self.symbols:
+            ring = self.rings.get(symbol)
+            if ring is None or len(ring.bars()) >= 160:
+                continue
+            try:
+                candles = self._client.fetch_candles(symbol, start, end)
+            except Exception:
+                continue
+            for candle in sorted(candles, key=lambda item: item.candle_open_at):
+                if candle.bar_seconds == 300:
+                    ring.add(candle)
+
+    def _sync_instruments(self) -> None:
+        """Best-effort public product sync plus a bounded option subscription."""
+        if self._client is None:
+            return
+        try:
+            products = self._client.fetch_products()
+            tickers = self._client.fetch_tickers()
+        except Exception:
+            return
+        now = _utc(self._clock(), "clock")
+        self.tickers.update({ticker.symbol: ticker for ticker in tickers})
+        spot = {}
+        for ticker in tickers:
+            if (ticker.symbol in ("BTCUSD", "ETHUSD")
+                    and ticker.index_price_micro_usdt > 0):
+                spot[ticker.symbol[:-3]] = ticker.index_price_micro_usdt
+
+        options = []
+        for spec in products:
+            if spec.instrument_type not in ("CALL", "PUT"):
+                continue
+            if not spec.expiry_at or not spec.strike_price_micro_usdt:
+                continue
+            try:
+                expiry = _utc(dt.datetime.fromisoformat(
+                    spec.expiry_at.replace("Z", "+00:00")), "expiry_at")
+            except (TypeError, ValueError):
+                continue
+            if expiry <= now:
+                continue
+            options.append((expiry, spec))
+
+        grouped: Dict[str, List[Tuple[dt.datetime, Any]]] = {}
+        for expiry, spec in options:
+            grouped.setdefault(spec.underlying, []).append((expiry, spec))
+        selected: List[str] = []
+        for underlying, items in grouped.items():
+            expiry = min(item[0] for item in items)
+            rows = [spec for item_expiry, spec in items if item_expiry == expiry]
+            strikes = sorted({spec.strike_price_micro_usdt for spec in rows})
+            if not strikes:
+                continue
+            reference = spot.get(underlying) or strikes[len(strikes) // 2]
+            atm = min(range(len(strikes)),
+                      key=lambda index: abs(strikes[index] - reference))
+            window = set(strikes[max(0, atm - 5):atm + 6])
+            selected.extend(
+                spec.symbol for spec in rows
+                if spec.strike_price_micro_usdt in window)
+
+        try:
+            with self._db_lock:
+                self.conn.execute("BEGIN IMMEDIATE")
+                self.conn.execute("UPDATE instruments SET is_active = 0")
+                for spec in products:
+                    self.conn.execute(
+                        "INSERT INTO instruments (instrument_symbol, underlying,"
+                        " instrument_type, settlement_currency,"
+                        " tick_size_micro_usdt, strike_price_micro_usdt,"
+                        " lot_size, contract_multiplier, expiry_at, is_active,"
+                        " synced_at) VALUES (?,?,?,?,?,?,?,?,?,1,?)"
+                        " ON CONFLICT(instrument_symbol) DO UPDATE SET"
+                        " underlying=excluded.underlying,"
+                        " instrument_type=excluded.instrument_type,"
+                        " settlement_currency=excluded.settlement_currency,"
+                        " tick_size_micro_usdt=excluded.tick_size_micro_usdt,"
+                        " strike_price_micro_usdt=excluded.strike_price_micro_usdt,"
+                        " lot_size=excluded.lot_size,"
+                        " contract_multiplier=excluded.contract_multiplier,"
+                        " expiry_at=excluded.expiry_at, is_active=1,"
+                        " synced_at=excluded.synced_at",
+                        (spec.symbol, spec.underlying, spec.instrument_type,
+                         spec.settlement_currency, spec.tick_size_micro_usdt,
+                         spec.strike_price_micro_usdt, spec.lot_size,
+                         int(spec.contract_multiplier * 100_000_000),
+                         spec.expiry_at, _iso(now)))
+                self.conn.execute("COMMIT")
+        except sqlite3.Error:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            return
+
+        self._option_symbols = sorted(set(selected))
+        self._feed_symbols = list(self.symbols) + self._option_symbols
+
+    def _feed_loop(self) -> None:
+        try:
+            self._feed.run()
+        except Exception:
+            pass
 
     def _stop_feed(self) -> None:
         if self._feed is None:
@@ -212,6 +352,7 @@ class Orchestrator:
                 pass
 
     def _stop_workers(self) -> None:
+        self._running = False
         self._sweep_stop.set()
         self.resources.teardown()
         current = threading.current_thread()
@@ -221,6 +362,19 @@ class Orchestrator:
         self._feed = None
         self._feed_thread = None
         self._sweep_thread = None
+        self.rings.clear()
+        self.tickers.clear()
+        self.order_books.clear()
+        self.current_regime = None
+
+    def start(self) -> None:
+        self.sync_state(state.Power.POWER_ON)
+
+    def stop(self) -> None:
+        self.sync_state(state.Power.POWER_OFF)
+
+    def close(self) -> None:
+        self.stop()
 
     def sync_state(self, power: state.Power) -> None:
         if not isinstance(power, state.Power):
@@ -243,7 +397,11 @@ class Orchestrator:
                 continue
 
     def handle_event(self, event: Any) -> None:
+        if not self._running:
+            return
         if isinstance(event, delta_client.Candle):
+            if event.instrument_symbol not in self.symbols:
+                return
             ring = self.rings.setdefault(
                 event.instrument_symbol,
                 CandleRing(self.conn, event.instrument_symbol,
@@ -255,28 +413,46 @@ class Orchestrator:
             self.tickers[event.symbol] = event
             return
         if isinstance(event, delta_client.OrderBook):
-            self.order_books[event.symbol] = event
+            bids = tuple(matcher.BookLevel(level.price_micro_usdt,
+                                           level.size_contracts)
+                         for level in event.bids)
+            asks = tuple(matcher.BookLevel(level.price_micro_usdt,
+                                           level.size_contracts)
+                         for level in event.asks)
+            book = matcher.OrderBook(event.symbol, bids=bids, asks=asks)
+            try:
+                book.validate()
+            except matcher.MatcherError:
+                return
+            self.order_books[event.symbol] = book
 
     def _on_bar(self, symbol: str) -> None:
+        if not self._running:
+            return
         ring = self.rings.get(symbol)
         if ring is None:
             return
-        self.current_regime = regimes.evaluate_regime(ring.bars())
-        self._record_regime(symbol, ring, self.current_regime)
+        evaluation = regimes.evaluate_regime(ring.bars())
+        self._record_regime(symbol, ring, evaluation)
+        if symbol == self.primary_symbol:
+            self.current_regime = evaluation
         self._notify()
-        if (not self._dispatch_enabled
+        if (symbol != self.primary_symbol
+                or not self._dispatch_enabled
                 or self._power is not state.Power.AUTOTRADER_RUNNING
-                or self.current_regime.regime_id is None
-                or self._pipeline is None
-                or self._oracle_provider is None
-                or self._portfolio_provider is None):
+                or evaluation.regime_id is None
+                or self._pipeline is None):
             return
         try:
-            oracle = self._oracle_provider()
-            portfolio = self._portfolio_provider()
-            self.last_pipeline_result = self._pipeline.run_cycle(
-                self._clock(), self.current_regime, self.order_books,
-                oracle, portfolio)
+            with self._db_lock:
+                oracle = self._oracle_provider()
+                portfolio = self._portfolio_provider()
+                if oracle is None or portfolio is None:
+                    self.last_pipeline_result = None
+                    return
+                self.last_pipeline_result = self._pipeline.run_cycle(
+                    self._clock(), evaluation, self.order_books,
+                    oracle, portfolio)
         except Exception:
             self.last_pipeline_result = None
 
@@ -335,8 +511,9 @@ class Orchestrator:
             " strike_price_micro_usdt").fetchall()
         if not rows:
             return {"status": "NO_LIVE_FEED", "expiry_at": None, "strikes": []}
-        live = [row for row in rows if _utc(dt.datetime.fromisoformat(
-            row[4].replace("Z", "+00:00")), "expiry_at") > now]
+        live = [row for row in rows if row[1] == self._primary_underlying
+                and _utc(dt.datetime.fromisoformat(
+                    row[4].replace("Z", "+00:00")), "expiry_at") > now]
         if not live:
             return {"status": "NO_LIVE_FEED", "expiry_at": None, "strikes": []}
         expiry_at = min(row[4] for row in live)
@@ -346,7 +523,8 @@ class Orchestrator:
             return {"status": "NO_LIVE_FEED", "expiry_at": expiry_at,
                     "strikes": []}
         underlying = selected[0][1]
-        ticker = self.tickers.get(underlying)
+        ticker = (self.tickers.get(underlying + "USD")
+                  or self.tickers.get(underlying))
         reference = ticker.index_price_micro_usdt if ticker else None
         if reference is None:
             reference = strikes[len(strikes) // 2]

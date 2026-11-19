@@ -188,6 +188,47 @@ CREATE TABLE IF NOT EXISTS tax_reserve_entries (
     )
 );
 
+CREATE TABLE IF NOT EXISTS account_balances (
+    account_id TEXT NOT NULL,
+    currency TEXT NOT NULL CHECK (currency IN ('USDT', 'INR')),
+    balance_micro_usdt INTEGER CHECK (balance_micro_usdt IS NULL OR typeof(balance_micro_usdt) = 'integer'),
+    balance_paise INTEGER CHECK (balance_paise IS NULL OR typeof(balance_paise) = 'integer'),
+    peak_equity_micro_usdt INTEGER NOT NULL DEFAULT 0 CHECK (peak_equity_micro_usdt >= 0),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (account_id, currency),
+    CHECK (
+        (currency = 'USDT' AND balance_micro_usdt IS NOT NULL AND balance_paise IS NULL)
+        OR
+        (currency = 'INR' AND balance_paise IS NOT NULL AND balance_micro_usdt IS NULL)
+    )
+);
+
+CREATE TABLE IF NOT EXISTS account_equity_snapshots (
+    account_id TEXT NOT NULL,
+    snapshot_date TEXT NOT NULL,
+    cash_micro_usdt INTEGER NOT NULL,
+    unrealized_pnl_micro_usdt INTEGER NOT NULL,
+    equity_micro_usdt INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (account_id, snapshot_date)
+);
+
+CREATE TABLE IF NOT EXISTS system_config (
+    config_key TEXT PRIMARY KEY,
+    config_value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS trade_risk (
+    trade_id TEXT PRIMARY KEY,
+    margin_requirement_micro_usdt INTEGER NOT NULL CHECK (margin_requirement_micro_usdt >= 0),
+    r_contract_micro_usdt INTEGER NOT NULL CHECK (r_contract_micro_usdt >= 0),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+INSERT OR IGNORE INTO system_config (config_key, config_value)
+VALUES ('USDT_INR_REFERENCE_RATE_PAISE', '8850');
+
 CREATE TRIGGER IF NOT EXISTS trg_score_events_no_update
 BEFORE UPDATE ON score_events
 BEGIN SELECT RAISE(ABORT, 'score_events is append-only'); END;
