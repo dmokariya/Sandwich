@@ -24,6 +24,41 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.6.0-PHASE2-STEP2 — READ-ONLY DELTA ADAPTER
+
+### Added
+
+- `app/adapters/delta_client.py`: public, read-only Delta Exchange India
+  REST/WebSocket adapter.
+- RFC 6455 stdlib WebSocket client with public subscription allowlist.
+- Typed `InstrumentSpec`, `Ticker`, `OrderBook`, `OrderBookLevel` and `Candle`
+  models using integer micro-USDT prices and exact `Decimal` contract multipliers.
+- JSON parsing with `parse_float=Decimal`; Python floats are rejected in
+  normalized money fields.
+- Structured `AdapterError` diagnostics for transport, response and normalization
+  failures; no automatic retries.
+- Allowlist-only REST paths (`/v2/products`, `/v2/tickers`,
+  `/v2/orderbook/{symbol}`, `/v2/chart/history`) and WebSocket channels
+  (`v2/ticker`, `l2_updates`, `candlestick_5m`).
+- Synthetic fixture unit and integration tests covering normalization, route
+  guards, feed delivery, frame codec, transport failure and no-float money.
+
+### Boundaries
+
+- No API keys, signing/HMAC, private routes, order routing or balance mutation.
+- No ingestion worker, strategy, scoring, execution or fee engine.
+- No PowerStation webhook yet; that is Step 3.
+
+### Verification
+
+- `make verify`: all doctrine gates pass.
+- `make test`: 96 tests pass; two live port-6262 smoke tests skip while the
+  existing local instance owns the port.
+
+---
+
+---
+
 ## 2026-11-19 — 0.5.0-PHASE2-STEP1 — CRYPTO LEDGER MIGRATION
 
 ### Added

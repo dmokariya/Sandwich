@@ -53,6 +53,7 @@ make backup
 | Secret redaction | `app/redaction.py` | Implemented |
 | Backup / restore / prune | `app/backup.py`, `tools/backup.py` | Implemented |
 | CI doctrine gates | `tools/ci/verify.py` | Implemented |
+| Read-only Delta REST/WS adapter | `app/adapters/delta_client.py` | Implemented (Step 2) |
 | Domain execution logic | — | Deliberately absent |
 
 ---

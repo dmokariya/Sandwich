@@ -738,7 +738,8 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 | Web shell, port 6262, PowerGate frame, SQLite harness | Implemented |
 | Crypto schema, integer scales, funding table | Implemented in this phase |
 | Governance hashes, mirrors, CI, backups | Implemented |
-| Delta public ingestion (REST/WS) | PENDING |
+| Delta public REST/WS adapter | IMPLEMENTED (Step 2) |
+| Live ingestion worker | PENDING |
 | Regime classifier, 20 strategy evaluators | PENDING |
 | Layer 4 crypto sentinel | PENDING |
 | Fee/tax/funding engine | PENDING |

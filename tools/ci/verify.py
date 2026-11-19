@@ -242,7 +242,7 @@ def check_domain_purge():
         fail("T-DOC-09", "premature domain implementation: {0}".format(
             ", ".join(present)))
     else:
-        pass_("T-DOC-09", "no premature crypto implementation modules")
+        pass_("T-DOC-09", "no premature strategy/execution modules")
 
 
 def check_zero_cpu():

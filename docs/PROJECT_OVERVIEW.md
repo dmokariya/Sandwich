@@ -203,7 +203,8 @@ self-daemonize and never starts a second server.
 | Runtime shell, port, PowerGate, SQLite harness | Implemented scaffold |
 | Crypto schema, integer scales and 002 ledger migration | Implemented in Phase 2 Step 1 |
 | 20 BTC/ETH strategy contracts and 6 regimes | Specified; implementation pending |
-| Delta public ingestion | Pending |
+| Delta read-only REST/WS adapter | Implemented in Phase 2 Step 2 |
+| Live ingestion worker | Pending |
 | Layer 4 Sentinel | Specified; implementation pending |
 | Fee/tax/funding engine | Specified; implementation pending |
 | Paper multi-leg execution | Pending |

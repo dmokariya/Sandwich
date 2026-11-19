@@ -17,10 +17,13 @@ These rules apply to every agent working in this repository.
   `https://api.india.delta.exchange` and WebSocket
   `wss://socket.india.delta.exchange`.
 - Never add private execution, order submission, deposit, withdrawal or transfer
-  endpoints, or any API key with trading privileges.
-- This stage is architectural only. Do not add ingestion, strategy, scoring,
-  execution or fee code without an explicit owner decision recorded in
-  `CHANGELOG.md`.
+  endpoints, or any API key with trading privileges. The adapter is allowlist-only:
+  public routes and public WebSocket channels, nothing else.
+- The authorized Phase 2 Step 2 module is the public, read-only adapter at
+  `app/adapters/delta_client.py`. It must not sign requests, use API keys, or
+  touch private routes.
+- Do not add ingestion workers, strategy, scoring, execution or fee code
+  without an explicit owner decision recorded in `CHANGELOG.md`.
 - Trading is continuous 24/7. The synthetic accounting epoch is 00:00 UTC;
   option settlement is 08:00 UTC; perpetual funding is 00:00/08:00/16:00 UTC.
   Multi-day holds are permitted; expired options must settle.
