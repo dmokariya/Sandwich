@@ -207,7 +207,8 @@ self-daemonize and never starts a second server.
 | Runtime shell, port, PowerGate, SQLite harness | Implemented scaffold |
 | Crypto schema, integer scales and 002 ledger migration | Implemented in Phase 2 Step 1 |
 | G0–G7 regime classifier | Implemented in Phase 3.1 |
-| 20 BTC/ETH strategy contracts | Specified; implementation pending |
+| 20 BTC/ETH bounded strategy contracts | Implemented in Phase 3.2 |
+| Strategy signal evaluation | Pending |
 | Delta read-only REST/WS adapter | Implemented in Phase 2 Step 2 |
 | Live ingestion worker | Pending |
 | PowerStation state webhook | Implemented in Phase 2 Step 3 |

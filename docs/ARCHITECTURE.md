@@ -748,7 +748,8 @@ once per closed bar and idempotent per `(instrument_symbol, candle_open_at)`.
 | Live ingestion worker | PENDING |
 | PowerStation state webhook | IMPLEMENTED (Step 3) |
 | G0–G7 regime classifier | IMPLEMENTED |
-| 20 strategy evaluators | PENDING |
+| 20 bounded strategy contracts | IMPLEMENTED (register) |
+| Strategy signal evaluators | PENDING |
 | Layer 4 crypto sentinel | PENDING |
 | Fee/tax/funding engine | PENDING |
 | Multi-leg paper execution | PENDING |

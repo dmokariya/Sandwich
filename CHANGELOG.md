@@ -24,6 +24,41 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-19 — 0.10.0-PHASE3-STEP2 — TWENTY BOUNDED STRATEGY CONTRACTS
+
+### Added
+
+- `app/domain/strategies.py`: frozen 20-contract register from
+  `ARCHITECTURE.md` §11.
+- Leg topology relative to ATM (`CALL`/`PUT`, LONG/SHORT, ratios, near/far
+  expiry) and a pure integer expiry payoff function.
+- `L_max` formulas for long premium, debit, credit-width, iron condor and capped
+  ratio structures.
+- `RiskInputs`, `RiskBounds`, `l_max_atomic` and `risk_bounds` enforcing
+  `0 < R_plan <= R_contract < infinity`.
+- One-contract sizing lock, regime eligibility, family holding horizons and
+  directional variants for expiry-day / squeeze / butterfly / epoch-open
+  contracts.
+- Registry validation rejecting naked short structures, duplicate IDs/names,
+  invalid regimes and unbounded risk.
+
+### Boundaries
+
+- The frozen `ARCHITECTURE.md` 20-register is the source; the alternative Phase 3
+  roadmap list was not used.
+- No live signal evaluator, order matching, Layer 4 sentinel or migration.
+- Payoff math is pure integer atomic-unit arithmetic.
+
+### Verification
+
+- 16 new strategy tests.
+- `make verify`: all doctrine gates pass.
+- `make test`: passes with the existing live 6262 smoke skips.
+
+---
+
+---
+
 ## 2026-11-19 — 0.9.0-PHASE3-STEP1 — REGIME ENGINE
 
 ### Added
