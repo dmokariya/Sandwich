@@ -613,6 +613,14 @@ class Context:
         with self.lock:
             new = state.transition(
                 self.conn, state.Power(target), audit_context=audit_context)
+            # POWER_ON is a transient step, never an operating mode: the
+            # autotrader is always on while the application is powered. The
+            # separate state is still recorded in the audit log and remains
+            # reachable from PowerStation; it just does not idle there.
+            if new is state.Power.POWER_ON:
+                new = state.transition(
+                    self.conn, state.Power.AUTOTRADER_RUNNING,
+                    audit_context=audit_context + " auto_start")
             failures: List[str] = []
             if new is state.Power.POWER_OFF:
                 failures = self.resources.teardown()

@@ -33,12 +33,13 @@ class Port6262SmokeTests(unittest.TestCase):
         finally:
             second.close()
 
-    def test_live_powergate_is_off_with_zero_workers(self):
+    def test_live_autotrader_is_on_with_workers(self):
         status, snapshot = _get("/api/snapshot")
         self.assertEqual(status, 200)
-        self.assertEqual(snapshot["state"]["app_power_state"], "POWER_OFF")
-        self.assertFalse(snapshot["state"]["workers_allowed"])
-        self.assertEqual(snapshot["state"]["workers"], 0)
+        self.assertEqual(snapshot["state"]["app_power_state"],
+                         "AUTOTRADER_RUNNING")
+        self.assertTrue(snapshot["state"]["workers_allowed"])
+        self.assertGreaterEqual(snapshot["state"]["workers"], 1)
         self.assertEqual(snapshot["counts"]["positions_active"], 0)
         self.assertEqual(snapshot["counts"]["buckets"], 120)
         self.assertEqual(snapshot["pragmas"]["journal_mode"], "wal")

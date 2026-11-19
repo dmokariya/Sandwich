@@ -170,10 +170,16 @@ Exact rates, caps and effective dates remain owner-verifiable parameters in
 | Exposure | Loopback only |
 | Persistence | Local SQLite, WAL, `synchronous = FULL` |
 | Time | ISO-8601 UTC; IST is presentation only |
-| Dashboard | Read-only in `POWER_OFF` except explicit power-on |
+| Dashboard | Controls: autotrader and break; `POWER_OFF` is PowerStation-only |
 
 The dashboard has no automatic polling in `POWER_OFF`. Telemetry is on demand;
 any live stream is lifecycle-gated (ADR-002).
+
+On boot the engine passes through `POWER_ON` and lands in
+`AUTOTRADER_RUNNING`; an external `POWER_ON` command does the same. `POWER_ON`
+is a transient step, not an operating mode, so the autotrader is always on while
+the application is powered. `POWER_OFF` remains the explicit idle state and is
+still refused while any position is open.
 
 ---
 

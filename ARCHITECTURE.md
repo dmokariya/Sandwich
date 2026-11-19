@@ -149,6 +149,14 @@ Any other edge is illegal. `POWER_OFF` is refused while any row in `positions`
 has `status <> 'CLOSED'`. The guard exists in application logic and in
 `trg_power_off_guard`; neither may be weakened.
 
+**Boot and external `POWER_ON` are auto-start.** After either one, the engine
+immediately transitions `POWER_ON -> AUTOTRADER_RUNNING` with an audited
+`auto_start` note. `POWER_ON` is therefore a transient step, never an idle
+operating mode: the autotrader is on whenever the application is powered. The
+dashboard exposes only `AUTOTRADER ON` and `TAKE_BREAK`; stopping the application
+is a PowerStation command, because `POWER_OFF` must also tear down sockets and
+workers and is refused with open positions.
+
 ### 4.2 `TAKE_BREAK` dispositions
 
 Each open position requires exactly one immutable disposition:

@@ -137,7 +137,9 @@ class PersistedStateTests(unittest.TestCase):
             thread.join(5)
 
         self.assertEqual(errors, [])
-        self.assertIn(state.load(self.conn), (Power.POWER_ON, Power.POWER_OFF))
+        self.assertIn(state.load(self.conn),
+                      (Power.POWER_ON, Power.AUTOTRADER_RUNNING,
+                       Power.POWER_OFF))
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM constitutional_audit_log"
             " WHERE check_name = 'power_gate'").fetchone()[0] > 0, True)

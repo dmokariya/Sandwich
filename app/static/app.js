@@ -96,8 +96,10 @@
       power === "POWER_OFF" ? "bad" : "ok");
     var powerNode = byId("tb-power");
     if (powerNode) { powerNode.title = power; }
-    setStatus("tb-auto", engine.autotrader || "STOPPED",
-      engine.autotrader === "RUNNING" ? "ok" : "muted");
+    var autoText = (power === "AUTOTRADER_RUNNING") ? "ON"
+      : (power === "TAKE_BREAK" ? "BREAK" : "OFF");
+    setStatus("tb-auto", autoText,
+      autoText === "ON" ? "ok" : (autoText === "BREAK" ? "warn" : "bad"));
     text("tb-balance", engine.paper_balance_text != null
       ? engine.paper_balance_text
       : exactMicro(engine.paper_balance_micro_usdt));
@@ -285,7 +287,8 @@
     var appState = current.app_power_state || "POWER_OFF";
     snapshotState = appState;
     text("metric-state", appState);
-    text("state-pill", appState);
+    text("state-pill", appState === "AUTOTRADER_RUNNING"
+      ? "AUTOTRADER ON" : appState);
     text("metric-workers", current.workers != null ? current.workers + " active" : "—");
     var pragmas = snap.pragmas || {};
     text("metric-durability", pragmas.journal_mode && pragmas.synchronous

@@ -370,8 +370,8 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(body.get("lifecycle_ok"), body)
         self.assertEqual([power.value for power in calls],
-                         ["POWER_ON", "AUTOTRADER_RUNNING", "TAKE_BREAK",
-                          "POWER_ON", "POWER_OFF"])
+                         ["AUTOTRADER_RUNNING", "AUTOTRADER_RUNNING",
+                          "TAKE_BREAK", "AUTOTRADER_RUNNING", "POWER_OFF"])
 
     def test_dashboard_refuses_invalid_target_and_illegal_edge(self):
         status, body = self.post_state("BOGUS")

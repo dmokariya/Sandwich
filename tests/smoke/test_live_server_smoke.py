@@ -52,8 +52,9 @@ class LiveServerSmokeTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         payload = json.loads(body.decode("utf-8"))
         self.assertEqual(payload["snapshot"]["state"]["app_power_state"],
-                         "POWER_OFF")
-        self.assertEqual(payload["snapshot"]["state"]["workers"], 0)
+                         "AUTOTRADER_RUNNING")
+        self.assertTrue(payload["snapshot"]["state"]["workers_allowed"])
+        self.assertGreaterEqual(payload["snapshot"]["state"]["workers"], 1)
         self.assertEqual(len(payload["buckets"]), 120)
         self.assertIn("chain", payload)
 
@@ -63,15 +64,22 @@ class LiveServerSmokeTests(unittest.TestCase):
         self.assertTrue(health["ok"])
         self.assertEqual(health["app"], "Sandwich")
         self.assertEqual(health["port"], 6262)
-        self.assertEqual(health["state"]["app_power_state"], "POWER_OFF")
+        self.assertEqual(health["state"]["app_power_state"],
+                         "AUTOTRADER_RUNNING")
 
-    def test_telemetry_closes_and_cross_origin_is_refused(self):
-        response, body = get("/api/telemetry")
-        self.assertEqual(response.status, 200)
-        text = body.decode("utf-8")
-        self.assertIn("event: dashboard", text)
-        self.assertIn("event: close", text)
-        self.assertIn("POWER_OFF", text)
+    def test_telemetry_streams_and_cross_origin_is_refused(self):
+        import http.client
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", 6262, timeout=8)
+        try:
+            connection.request("GET", "/api/telemetry")
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            head = response.read1(4096).decode("utf-8")
+        finally:
+            connection.close()
+        self.assertIn("event: dashboard", head)
+        self.assertIn("AUTOTRADER_RUNNING", head)
 
         request = urllib.request.Request(
             BASE + "/api/state",
@@ -88,7 +96,7 @@ class LiveServerSmokeTests(unittest.TestCase):
         _, body = get("/api/snapshot")
         self.assertEqual(
             json.loads(body.decode("utf-8"))["state"]["app_power_state"],
-            "POWER_OFF")
+            "AUTOTRADER_RUNNING")
 
 
 if __name__ == "__main__":

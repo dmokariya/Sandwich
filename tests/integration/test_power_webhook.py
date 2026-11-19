@@ -73,8 +73,8 @@ class PowerWebhookTests(unittest.TestCase):
         status, body = self.post(power_payload("POWER_ON"))
         self.assertEqual(status, 200)
         self.assertEqual(body["status"], "ACCEPTED")
-        self.assertEqual(body["current_state"], "POWER_ON")
-        self.assertIs(state.load(self.conn), state.Power.POWER_ON)
+        self.assertEqual(body["current_state"], "AUTOTRADER_RUNNING")
+        self.assertIs(state.load(self.conn), state.Power.AUTOTRADER_RUNNING)
 
         status, body = self.post(power_payload("POWER_OFF"))
         self.assertEqual(status, 200)
@@ -88,7 +88,7 @@ class PowerWebhookTests(unittest.TestCase):
             "SELECT details FROM constitutional_audit_log"
             " WHERE check_name='power_gate' ORDER BY id DESC LIMIT 1"
         ).fetchone()[0]
-        self.assertIn("POWER_ON->POWER_OFF", audit)
+        self.assertIn("AUTOTRADER_RUNNING->POWER_OFF", audit)
         self.assertIn("source=POWERSTATION", audit)
         self.assertIn("timestamp_utc=2026-11-19T12:15:00.000Z", audit)
 
@@ -105,11 +105,11 @@ class PowerWebhookTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(body, {
             "status": "REJECTED",
-            "current_state": "POWER_ON",
+            "current_state": "AUTOTRADER_RUNNING",
             "error": ("INVARIANT_VIOLATION: Cannot enter POWER_OFF with "
                       "active positions."),
         })
-        self.assertIs(state.load(self.conn), state.Power.POWER_ON)
+        self.assertIs(state.load(self.conn), state.Power.AUTOTRADER_RUNNING)
         self.assertEqual(torn_down, [])
 
     def test_malformed_and_unauthorised_payloads_return_400(self):
@@ -136,7 +136,8 @@ class PowerWebhookTests(unittest.TestCase):
         status, second = self.post(power_payload("POWER_ON"))
         self.assertEqual(status, 200)
         self.assertEqual(first["current_state"], second["current_state"])
-        self.assertIs(state.load(self.conn), state.Power.POWER_ON)
+        self.assertEqual(first["current_state"], "AUTOTRADER_RUNNING")
+        self.assertIs(state.load(self.conn), state.Power.AUTOTRADER_RUNNING)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import unittest
 
 from app import db, state
 from app.config import Settings
-from app.main import create_app
+from app.main import create_app, start_autotrader
 from app.state import Power
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -95,9 +95,36 @@ class DatabaseBootTests(unittest.TestCase):
 
 
 class BootSequenceTests(unittest.TestCase):
+    def test_start_autotrader_powers_on_from_off(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            conn = db.initialise(pathlib.Path(raw) / "sandwich.db")
+            try:
+                final = start_autotrader(conn)
+                audit = [row[0] for row in conn.execute(
+                    "SELECT details FROM constitutional_audit_log"
+                    " WHERE check_name = 'power_gate' ORDER BY id")]
+            finally:
+                conn.close()
+        self.assertIs(final, Power.AUTOTRADER_RUNNING)
+        self.assertTrue(any("POWER_OFF->POWER_ON" in item for item in audit))
+        self.assertTrue(any(
+            "POWER_ON->AUTOTRADER_RUNNING" in item for item in audit))
+
+    def test_start_autotrader_resumes_from_break(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            conn = db.initialise(pathlib.Path(raw) / "sandwich.db")
+            try:
+                state.transition(conn, Power.POWER_ON)
+                state.transition(conn, Power.AUTOTRADER_RUNNING)
+                state.transition(conn, Power.TAKE_BREAK)
+                final = start_autotrader(conn)
+            finally:
+                conn.close()
+        self.assertIs(final, Power.AUTOTRADER_RUNNING)
+
     def test_clean_boot_starts_powered_off_and_records_integrity(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            ctx = create_app(settings_for(pathlib.Path(raw)))
+            ctx = create_app(settings_for(pathlib.Path(raw)), auto_start=False)
             try:
                 snap = ctx.snapshot()
                 current = state.load(ctx.conn)
@@ -116,7 +143,7 @@ class BootSequenceTests(unittest.TestCase):
 
     def test_boot_seeds_paper_account(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            ctx = create_app(settings_for(pathlib.Path(raw)))
+            ctx = create_app(settings_for(pathlib.Path(raw)), auto_start=False)
             try:
                 row = ctx.conn.execute(
                     "SELECT balance_micro_usdt FROM account_balances"
@@ -129,7 +156,7 @@ class BootSequenceTests(unittest.TestCase):
 
     def test_shutdown_flag_starts_dirty(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            ctx = create_app(settings_for(pathlib.Path(raw)))
+            ctx = create_app(settings_for(pathlib.Path(raw)), auto_start=False)
             try:
                 clean = ctx.conn.execute(
                     "SELECT shutdown_clean FROM system_state").fetchone()[0]

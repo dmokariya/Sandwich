@@ -34,11 +34,9 @@
 
   <main class="main">
     <section class="tab active" id="tab-overview">
-      <h2 class="section-title">PowerGate</h2>
-      <div class="power-row" role="group" aria-label="Power state">
-        <button class="power-btn" data-target="POWER_OFF" data-state="POWER_OFF">POWER_OFF</button>
-        <button class="power-btn" data-target="POWER_ON" data-state="POWER_ON">POWER_ON</button>
-        <button class="power-btn" data-target="AUTOTRADER_RUNNING" data-state="AUTOTRADER_RUNNING">AUTOTRADER_RUNNING</button>
+      <h2 class="section-title">Trading</h2>
+      <div class="power-row" role="group" aria-label="Trading state">
+        <button class="power-btn" data-target="AUTOTRADER_RUNNING" data-state="AUTOTRADER_RUNNING">AUTOTRADER ON</button>
         <button class="power-btn" data-target="TAKE_BREAK" data-state="TAKE_BREAK">TAKE_BREAK</button>
       </div>
       <div class="alert hidden" id="action-message" role="status"></div>
@@ -261,7 +259,7 @@
     <div class="alert">Every open position needs an explicit disposition before break mode can proceed. Persistence awaits decision E11, so this modal is advisory.</div>
     <div id="disposition-list"></div>
     <div class="modal-actions">
-      <button class="btn" id="break-cancel">Return to POWER_ON</button>
+      <button class="btn" id="break-cancel">Resume autotrader</button>
       <button class="btn amber" id="break-apply" disabled>Apply dispositions</button>
     </div>
   </div>

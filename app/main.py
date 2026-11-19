@@ -12,6 +12,7 @@ Any failure stops the process. There is no fallback port and no degraded mode.
 from __future__ import annotations
 
 import signal
+import sqlite3
 import sys
 
 from app import db, integrity, state, web
@@ -25,7 +26,26 @@ MARKET_SYMBOLS = ("BTCUSD", "ETHUSD")
 PRIMARY_SYMBOL = "BTCUSD"
 
 
-def create_app(settings: Settings = None) -> web.Context:
+def start_autotrader(conn: sqlite3.Connection) -> state.Power:
+    """Bring a booted application to AUTOTRADER_RUNNING.
+
+    POWER_ON is a transient step, not an operating mode. The four states and
+    the POWER_OFF guard are unchanged; the app simply does not idle in ON.
+    """
+    current = state.load(conn)
+    if current in (state.Power.POWER_OFF, state.Power.TAKE_BREAK):
+        current = state.transition(
+            conn, state.Power.POWER_ON,
+            audit_context="source=BOOT auto_start")
+    if current is state.Power.POWER_ON:
+        current = state.transition(
+            conn, state.Power.AUTOTRADER_RUNNING,
+            audit_context="source=BOOT auto_start")
+    return current
+
+
+def create_app(settings: Settings = None,
+               auto_start: bool = True) -> web.Context:
     settings = settings or load_settings()
 
     report = integrity.check(settings.manifest_path,
@@ -53,7 +73,20 @@ def create_app(settings: Settings = None) -> web.Context:
     ctx.attach_market(orchestrator)
     ctx.attach_lifecycle(orchestrator.sync_state)
     current = state.load(conn)
-    if current is not state.Power.POWER_OFF:
+    if auto_start:
+        # A launched application is a trading application: power on and start
+        # the autotrader. POWER_OFF remains the explicit, externally controlled
+        # idle state and is still refused while positions are open.
+        try:
+            current = start_autotrader(conn)
+            orchestrator.sync_state(current)
+        except Exception:
+            try:
+                state.transition(conn, state.Power.POWER_OFF,
+                                 audit_context="source=BOOT lifecycle_failure")
+            except Exception:
+                pass
+    elif current is not state.Power.POWER_OFF:
         try:
             orchestrator.sync_state(current)
         except Exception:

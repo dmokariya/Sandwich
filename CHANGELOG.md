@@ -4,6 +4,35 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — AUTOTRADER ON BY DEFAULT; POWER SWITCHES REMOVED FROM UI
+
+### Changed
+
+- Boot now passes through `POWER_ON` and lands in **`AUTOTRADER_RUNNING`**
+  (`app/main.py:start_autotrader`, audited `source=BOOT auto_start`). A resumed
+  `TAKE_BREAK` also returns to the autotrader.
+- An external PowerStation `POWER_ON` auto-advances to `AUTOTRADER_RUNNING`
+  after the validated transition, audited separately. `POWER_ON` is a transient
+  step, not an idle mode; the four states, their edges and the `POWER_OFF`
+  position guard are unchanged.
+- Dashboard: `POWER_OFF` and `POWER_ON` buttons removed. The trading row now
+  offers only **AUTOTRADER ON** and **TAKE_BREAK**; stopping the application is a
+  PowerStation command. The break modal button is now “Resume autotrader”.
+- Status: the bottom bar renders `AUTOTRADER ON` / `BREAK` / `OFF` from the
+  actual power state, and the header pill shows `AUTOTRADER ON` for
+  `AUTOTRADER_RUNNING`.
+- `create_app(auto_start=...)` lets tests boot without starting feed workers.
+  Boot-policy tests call `start_autotrader` directly instead of opening sockets.
+
+### Semantics (unchanged)
+
+`POWER_OFF` is the only zero-CPU idle state: no workers, no sockets, no timers.
+`POWER_ON` means powered with workers stopped. `AUTOTRADER_RUNNING` permits
+evaluation workers and paper entries. `TAKE_BREAK` pauses entries pending
+position dispositions. Only `POWER_OFF` is refused with open positions.
+
+---
+
 ## 2026-11-20 — DATA SURFACE AUDIT: STORED STATE NOW RENDERED
 
 ### Added
