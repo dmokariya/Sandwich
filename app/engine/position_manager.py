@@ -31,7 +31,7 @@ from app.engine import direct, horology, matcher
 UTC = dt.timezone.utc
 MULTIPLIER_SCALE = 100_000_000
 EXPIRY_BUFFER = dt.timedelta(minutes=15)
-DIRECT_CLASSES = ("PERP", "SPOT")
+DIRECT_CLASSES = ("PERP", "FUTURE", "SPOT")
 
 STOP = "STOP_LOSS"
 TARGET = "PROFIT_TARGET"
@@ -40,6 +40,7 @@ TIME_STOP = "TIME_STOP"
 EXPIRY = "EXPIRY_SETTLEMENT"
 EXPIRY_PROXIMITY = "EXPIRY_PROXIMITY_EXIT"
 RISK_OFF = "RISK_OFF_EXIT"
+LIQUIDATION = "LIQUIDATION"
 MANUAL = "MANUAL"
 
 
@@ -77,6 +78,7 @@ class PositionSnapshot:
     trail_arm: int
     trail_distance: int
     trail_enabled: bool
+    liquidation_price: Optional[int]
     side: str
     quantity: int
     multiplier_e8: int
@@ -256,6 +258,9 @@ def _snapshot(conn: sqlite3.Connection, trade_id: str,
         trail_distance=int((Decimal(r_contract) * policy.trail_distance_fraction)
                            .to_integral_value(rounding=ROUND_HALF_UP)),
         trail_enabled=bool(policy.trail_enabled),
+        liquidation_price=(
+            int(metadata["liquidation_price_micro_usdt"])
+            if metadata.get("liquidation_price_micro_usdt") else None),
         side=str(side),
         quantity=int(first[6]),
         multiplier_e8=int(first[12] or 1),
@@ -275,7 +280,17 @@ def decide(snapshot: PositionSnapshot, now: dt.datetime,
     # 2. Forced risk-off.
     if risk_off:
         return RISK_OFF
-    # 3. Price-based stop and target.
+    # 3. Liquidation precedes the stop: a stop is not guaranteed to fill first.
+    if (snapshot.instrument_class in DIRECT_CLASSES
+            and snapshot.liquidation_price is not None
+            and snapshot.liquidation_price > 0):
+        if (snapshot.side == "BUY"
+                and snapshot.exit_price <= snapshot.liquidation_price):
+            return LIQUIDATION
+        if (snapshot.side == "SELL"
+                and snapshot.exit_price >= snapshot.liquidation_price):
+            return LIQUIDATION
+    # 4. Price-based stop and target.
     if snapshot.instrument_class in DIRECT_CLASSES:
         if snapshot.stop_price is not None:
             if snapshot.side == "BUY" and snapshot.exit_price <= snapshot.stop_price:
@@ -292,7 +307,7 @@ def decide(snapshot: PositionSnapshot, now: dt.datetime,
             return STOP
         if snapshot.gain_micro_usdt >= snapshot.target_amount_micro_usdt:
             return TARGET
-    # 4. Trailing stop.
+    # 5. Trailing stop.
     if (snapshot.trail_enabled and snapshot.trail_distance > 0
             and snapshot.single_leg):
         high = int(snapshot.metadata.get("trailing_high_micro_usdt")
@@ -307,7 +322,7 @@ def decide(snapshot: PositionSnapshot, now: dt.datetime,
         if peak_gain >= snapshot.trail_arm:
             if peak_gain - snapshot.gain_micro_usdt >= snapshot.trail_distance:
                 return TRAIL
-    # 5. Time stop and expiry proximity.
+    # 6. Time stop and expiry proximity.
     if snapshot.expiry_at is not None:
         check = horology.evaluate_position_horology(
             snapshot.strategy_id, snapshot.opened_at, snapshot.expiry_at, current)
@@ -412,6 +427,7 @@ def manage_open_positions(
 
 __all__ = [
     "UTC", "EXPIRY_BUFFER", "STOP", "TARGET", "TRAIL", "TIME_STOP",
-    "EXPIRY", "EXPIRY_PROXIMITY", "RISK_OFF", "MANUAL", "ManagedExit",
+    "EXPIRY", "EXPIRY_PROXIMITY", "RISK_OFF", "LIQUIDATION", "MANUAL",
+    "ManagedExit",
     "PositionSnapshot", "decide", "manage_open_positions",
 ]

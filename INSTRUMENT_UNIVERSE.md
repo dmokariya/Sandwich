@@ -104,3 +104,41 @@ needs a register entry, a discovery row and a pin — not an engine rewrite.
 6. Add a strategy only by owner amendment; the register is exactly 20.
 
 No runtime flag, database row, feed message or score can perform these steps.
+
+---
+
+## AMENDMENT 3.0.0 — MULTI-VENUE DISCOVERY
+
+The engine now discovers and normalizes public metadata from more than one
+venue. Verified on 2026-11-20:
+
+| Venue | Products seen | Classes | Notes |
+|---|---|---|---|
+| Delta Exchange India | 1,038 operational | Options, PERP, SPOT | BTC/ETH options, 4 INR spot pairs |
+| Binance Spot | 813 USDT/USDC/FDUSD pairs | SPOT | No INR pair; USDT/USD only |
+| Binance USDⓈ-M Futures | 562 | PERP + dated FUTURE | Margin/funding metadata |
+
+Symbols are namespaced `EXCHANGE:SYMBOL`. The persisted `instruments` table
+records exchange, base/quote, type, tick, lot, minimum order, precision,
+multiplier, expiry, status, data quality, paper/live eligibility and
+verification time. `universe_assets` is the dynamic register; `XAUT` remains
+outside it. BTCETH and USDTINR remain `NOT_AVAILABLE` on the venues checked;
+the class-aware adapter is the extension point.
+
+The watchlist hydrates five-minute rings for Delta BTC/ETH/SOL/XRP perps, Delta
+INR spot and Binance BTC/ETH/BNB/SOL/XRP/DOGE/ADA/AVAX/LINK/DOT spot and futures.
+Discovery scans every public product, not only the watchlist.
+
+### INR spot routing
+
+Delta INR spot prices are converted to USDT-equivalent at the statutory
+USDT/INR reference rate before the paper structure is built; the native rate
+and mark are stored in position metadata. The internal wallet records the
+conversion and the per-exchange cash movement. This is paper USDT-equivalent
+accounting, not a real INR deposit or exchange balance.
+
+### Suspension and outages
+
+`exchange_health` persists status, last success, last error, consecutive
+failures and product count. Non-`TRADING` products are inactive. A stale venue
+is excluded from the dispatch quorum after two bar intervals.

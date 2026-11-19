@@ -108,6 +108,15 @@ class InstrumentSpec:
     contract_multiplier: Decimal
     expiry_at: Optional[str]
     quote_currency: str = "USDT"
+    exchange: str = "DELTA_INDIA"
+    base_currency: str = ""
+    min_order_size: Decimal = Decimal(1)
+    quantity_precision: int = 0
+    trading_status: str = "operational"
+    data_quality: str = "VERIFIED"
+    initial_margin_e8: int = 0
+    maintenance_margin_e8: int = 0
+    liquidation_fee_e8: int = 0
 
 
 @dataclass(frozen=True)
@@ -131,6 +140,9 @@ class Ticker:
     # Perpetual funding: the venue publishes a percentage per 8-hour cycle.
     # Stored as a fraction in 1e-8 units (0.01% -> 1_000). Spot/options carry 0.
     funding_rate_e8: Optional[int] = None
+    exchange: str = "DELTA_INDIA"
+    quote_currency: str = "USDT"
+    next_funding_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +157,7 @@ class OrderBook:
     bids: Tuple[OrderBookLevel, ...]
     asks: Tuple[OrderBookLevel, ...]
     timestamp: str
+    exchange: str = "DELTA_INDIA"
 
 
 @dataclass(frozen=True)
@@ -157,6 +170,7 @@ class Candle:
     close_micro_usdt: int
     volume_micro_usdt: int
     bar_seconds: int = BAR_SECONDS
+    exchange: str = "DELTA_INDIA"
 
 
 def assert_public_path(path: str) -> str:
@@ -358,6 +372,11 @@ def normalize_instrument(raw: Mapping[str, Any]) -> InstrumentSpec:
         contract_multiplier=multiplier,
         expiry_at=expiry,
         quote_currency=quote_currency,
+        exchange="DELTA_INDIA",
+        base_currency=underlying,
+        min_order_size=Decimal(lot),
+        quantity_precision=0,
+        trading_status=str(raw.get("trading_status") or "operational"),
     )
 
 
@@ -411,6 +430,8 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
         funding_rate_e8=(
             _atomic(funding_raw, 1_000_000, "funding_rate")
             if funding_raw is not None else None),
+        exchange="DELTA_INDIA",
+        quote_currency=("INR" if symbol.upper().endswith("_INR") else "USDT"),
     )
 
 
@@ -442,6 +463,7 @@ def normalize_orderbook(raw: Mapping[str, Any]) -> OrderBook:
         bids=bids,
         asks=asks,
         timestamp=_iso_timestamp(_pick(raw, "timestamp", "ts", "time")),
+        exchange="DELTA_INDIA",
     )
 
 
@@ -458,6 +480,7 @@ def normalize_candle(raw: Mapping[str, Any]) -> Candle:
         low_micro_usdt=_atomic(_pick(raw, "low"), MICRO_USDT, "low"),
         close_micro_usdt=_atomic(_pick(raw, "close"), MICRO_USDT, "close"),
         volume_micro_usdt=_atomic(_pick(raw, "volume") or 0, MICRO_USDT, "volume"),
+        exchange="DELTA_INDIA",
     )
     if candle.high_micro_usdt < max(candle.open_micro_usdt, candle.close_micro_usdt):
         raise NormalizationError("NORMALIZATION_ERROR", "high below open/close")

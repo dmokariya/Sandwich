@@ -507,3 +507,36 @@ Every closed parent contributes exactly one classification to the funnel:
 WIN, LOSS or SCRATCH. Every rejected candidate contributes to a stage/reason
 counter. A day with 12 entries and 38 vetoes is reported as 12 entries with the
 38 reasons, not as a silent shortfall.
+
+---
+
+## AMENDMENT 3.0.0 — STRATEGY-INSTRUMENT EVIDENCE
+
+`strategy_instrument_stats` records observations, wins, losses, scratches,
+gross/net P&L, fees, funding, distinct trading days, out-of-sample observations
+and a lifecycle state for every (strategy, instrument, direction, regime,
+timeframe, exchange). `combination_outcomes` is immutable and unique by
+`trade_id`.
+
+A combination is promotion-eligible only when all of the following hold:
+
+```text
+observations       >= 30
+distinct days      >= 5
+net after costs    > 0
+OOS observations   >= 10
+OOS net            > 0
+z-score            >= 1.96 × sqrt(comparisons)   (Bonferroni-style)
+```
+
+Otherwise it remains `PAPER_EXPLORATION`. Eligibility is a diagnostic flag; it
+never changes size, eligibility, dispatch order or a Sentinel verdict. Negative
+expectancy is reported, never hidden. No profitability claim is made without
+all fees, GST, TDS, funding and slippage.
+
+**Walk-forward / out-of-sample.** `out_of_sample_validation` partitions realised
+outcomes chronologically (70% in-sample, 30% out-of-sample) and reports both
+sides. It never fits parameters or replays the market; it tests whether the
+already-recorded paper outcomes persist out of sample. A promotion requires a
+positive out-of-sample result in addition to the sample, day, expectancy and
+multiple-comparison criteria above.

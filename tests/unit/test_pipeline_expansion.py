@@ -174,6 +174,17 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual(len(sessions), 1)
         self.assertEqual(self.open_count(), 1)
 
+    def test_candidates_are_ranked_across_instruments(self):
+        import dataclasses
+        low = dataclasses.replace(proposal(1), rank_score=10)
+        high = dataclasses.replace(proposal(2), rank_score=900)
+        self.proposals = [low, high]
+        result = self.pipe.run_cycle(
+            now(), regime(), {}, sentinel.OracleState(
+                100_100_000, 100_000_000, Decimal("1")), self.portfolio())
+        self.assertEqual(result.dispatched_candidates,
+                         ["trade-2", "trade-1"])
+
     def test_duplicate_signal_cannot_create_a_second_entry(self):
         first = proposal(1, signal_key="same-event")
         self.assertEqual(self.run_one(first).trades_executed, 1)

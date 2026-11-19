@@ -1,9 +1,9 @@
 # SANDWICH — CONSTITUTION
 
 **Document ID:** `DOC-SW-CONST-001`  
-**Version:** `2.0.0-LOCKED`
-**Status:** `PERMANENT — ACTIVE ENGINE, INSTRUMENT CLASSES AND CAPACITY`
-**Phase:** `1.0.0-ACTIVE — DIRECTIONAL INTELLIGENCE AND AUTOMATIC EXITS`
+**Version:** `3.0.0-LOCKED`
+**Status:** `PERMANENT — VENUE-INDEPENDENT MULTI-ASSET ENGINE`
+**Phase:** `2.0.0-ACTIVE — UNIVERSAL OPPORTUNITY DISCOVERY`
 
 This document is the supreme law of Sandwich. It is permanent and inviolable.
 No developer, sub-agent, configuration flag or future module may override,
@@ -248,7 +248,7 @@ fails, returns NaN or is indeterminate, Layer 4 defaults to `FAIL-CLOSED`.
 
 **8.4** Every verdict is append-only and recorded before dependent execution.
 
-**8.5** The eleven gates and their thresholds are frozen in
+**8.5** The twelve gates and their thresholds are frozen in
 `RISK_MANAGEMENT.md`: daily loss, drawdown, margin, net delta, portfolio and
 per-strategy concurrency, tail risk, net vega, per-underlying concurrency,
 directional concentration, single-underlying exposure and available cash. The
@@ -528,3 +528,80 @@ absolute veto and the fail-closed posture.
 order-routing path, historical store or additional strategy. The 20-strategy and
 120-bucket counts are unchanged. No statistical metric may override the
 Sentinel. `2.0.0-LOCKED` is absolute until the next owner amendment.
+
+**Amendment 3.0.0 (2026-11-20).** The owner authorises a venue-independent,
+multi-asset paper engine. This amendment supersedes only the clauses it names;
+the paper-only isolation, the 20×6 scoring space, the R classifier and the
+Sentinel veto remain in force.
+
+1. **Venue independence (Article I).** Public read-only adapters may connect to
+   more than one approved venue. Delta Exchange India remains the option venue;
+   Binance public spot and USDⓈ-M futures are approved for discovery, reference
+   and paper execution. No private endpoint, credential, order route, deposit or
+   withdrawal is added. A venue may be disabled by configuration or health
+   status without stopping the engine.
+2. **Automatic discovery (Article IV §4.5/§4.7).** Instruments are discovered
+   from venue metadata, namespaced by exchange, and persisted with symbol,
+   class, base/quote currency, tick, lot, minimum size, precision, multiplier,
+   expiry, status, fees, margin/funding, data quality, paper/live eligibility and
+   verification time. A four-asset CHECK is no longer a storage constraint; the
+   persisted `universe_assets` table and the runtime register are the authority.
+   XAUT remains outside the register.
+3. **Instrument classes.** `OPTION`, `PERP`, `FUTURE` and `SPOT` are authorised
+   where the venue lists them and the Liquidity Gate can measure them. Dated
+   futures settle at their own expiry and pay no funding. Spot is cash and
+   inventory; perpetuals are margin and funding; options retain bounded payoff.
+4. **Multi-currency wallet (Article I and Article IX).** An internal wallet
+   records INR paise, USDT/USD micro-units and crypto base units per exchange.
+   Internal transfers, conversions, fees, funding, TDS and P&L are append-only
+   ledger events. The wallet is not a claim on an exchange balance and never
+   implies a real deposit or withdrawal facility. Consolidated valuation is in
+   INR using verified marks and the statutory USDT/INR rate.
+5. **Universal opportunity engine (Article IV).** Market intelligence is
+   separate from strategy selection. Every eligible instrument is assessed; the
+   opportunity engine matches compatible strategies, builds executable entry,
+   stop, target and expected net R/R, ranks candidates across the universe and
+   submits them sequentially to the Liquidity Gate and Sentinel. Ranking is
+   structural (confidence, expected R, liquidity); historical statistics never
+   override a gate.
+6. **Strategy-instrument learning (Article VI).** Performance is recorded by
+   strategy, instrument, exchange, direction, regime and timeframe in
+   `strategy_instrument_stats` and immutable `combination_outcomes`. A
+   combination may be marked verified only after at least 30 observations, at
+   least 5 distinct trading days, positive after-cost expectancy, out-of-sample
+   evidence and a multiple-comparison correction. No automatic sizing, no
+   Sentinel override and no strategy culling follow from a score.
+7. **Dynamic capacity (Article VIII).** Capacity is configurable and bounded by
+   portfolio delta, vega, margin, tail risk, directional and single-underlying
+   concentration, correlation, liquidity and available cash. The initial cap is
+   20 concurrent parents, 4 per strategy and 8 per underlying. An increase
+   requires a documented risk calculation and Sentinel approval.
+8. **Fifty entries (Article VII).** The initial ceiling remains 50 legitimate
+   parent entries per Asia/Kolkata day. Multiple legs are one parent. Signals and
+   rejections are not entries. No forced trading, no duplicate entries, no
+   weakened gate.
+9. **Realistic execution.** The paper matcher supports depth-level VWAP,
+   spread, slippage, fees, GST, TDS, funding, partial fills and pro-rata
+   multi-leg scaling. A partial parent is internally consistent: every leg is
+   filled at the same scale and the unfilled remainder is not invented. A
+   perpetual is liquidated when mark price crosses the stored liquidation
+   distance; a stop is never assumed to fill first. Capacity is recycled only
+   after the execution ledger confirms the exit.
+10. **Correlation-aware risk.** Portfolio gates include gross/net exposure by
+    underlying and a configurable correlated-bucket cap. Positions in the same
+    underlying across venues share the underlying delta, exposure and tail-risk
+    budget.
+11. **Eligibility and suspension.** A delisted, suspended, non-operational or
+    stale instrument is marked inactive or `DEGRADED` and cannot dispatch.
+    Exchange health, consecutive failures and last successful discovery are
+    persisted and rendered. A venue outage fails closed for that venue while
+    other venues continue.
+12. **Provenance and fail-closed.** Every order carries a stable `trade_id`,
+    `signal_key`, exchange, instrument, strategy, regime, assessment, rank and
+    exit reason. Missing quotes, stale marks, unknown metadata, incomplete
+    ledgers or an unverified fill are rejects, never permissive defaults.
+
+**Non-effect.** No live order routing, credential, private endpoint, real
+deposit/withdrawal or additional strategy identity is created. The 20 strategy
+IDs and 120 buckets are unchanged. `3.0.0-LOCKED` is absolute until the next
+owner amendment.

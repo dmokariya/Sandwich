@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS signal_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     signal_key TEXT NOT NULL UNIQUE,
     strategy_id TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     candle_open_at TEXT NOT NULL DEFAULT '',
     direction TEXT NOT NULL DEFAULT '',
     trade_id TEXT NOT NULL,
@@ -24,7 +25,8 @@ CREATE INDEX IF NOT EXISTS idx_signal_events_created ON signal_events (created_a
 CREATE TABLE IF NOT EXISTS market_assessments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     candle_open_at TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (
         'BULLISH', 'BEARISH', 'NEUTRAL', 'RANGE', 'HIGH_VOLATILITY',
@@ -90,8 +92,9 @@ CREATE INDEX IF NOT EXISTS idx_bucket_events_bucket
 
 CREATE TABLE IF NOT EXISTS instrument_capabilities (
     instrument_symbol TEXT PRIMARY KEY,
-    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'SPOT')),
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'FUTURE', 'SPOT')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
     status TEXT NOT NULL,
     liquidity_verified INTEGER NOT NULL DEFAULT 0 CHECK (liquidity_verified IN (0, 1)),
@@ -99,6 +102,138 @@ CREATE TABLE IF NOT EXISTS instrument_capabilities (
     captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_instruments_exchange ON instruments (exchange, is_active);
+
+CREATE TABLE IF NOT EXISTS universe_assets (
+    asset_symbol TEXT PRIMARY KEY,
+    asset_name TEXT NOT NULL DEFAULT '',
+    asset_class TEXT NOT NULL DEFAULT 'CRYPTO' CHECK (asset_class IN ('CRYPTO', 'FIAT', 'STABLECOIN', 'COMMODITY')),
+    authorised INTEGER NOT NULL DEFAULT 1 CHECK (authorised IN (0, 1)),
+    paper_eligible INTEGER NOT NULL DEFAULT 1 CHECK (paper_eligible IN (0, 1)),
+    live_eligible INTEGER NOT NULL DEFAULT 0 CHECK (live_eligible IN (0, 1)),
+    source TEXT NOT NULL DEFAULT 'discovery',
+    first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS wallet_balances (
+    wallet_id TEXT PRIMARY KEY,
+    exchange TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    atomic_scale INTEGER NOT NULL CHECK (atomic_scale > 0),
+    holding_units INTEGER NOT NULL DEFAULT 0,
+    available_units INTEGER NOT NULL DEFAULT 0,
+    reserved_units INTEGER NOT NULL DEFAULT 0 CHECK (reserved_units >= 0),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (holding_units = available_units + reserved_units)
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_exchange ON wallet_balances (exchange, currency);
+
+CREATE TABLE IF NOT EXISTS wallet_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    wallet_id TEXT NOT NULL,
+    entry_type TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    atomic_scale INTEGER NOT NULL CHECK (atomic_scale > 0),
+    delta_units INTEGER NOT NULL,
+    units_after INTEGER NOT NULL,
+    reference TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_ledger_wallet ON wallet_ledger (wallet_id, id);
+
+CREATE TABLE IF NOT EXISTS strategy_instrument_stats (
+    strategy_id TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    regime_id TEXT NOT NULL,
+    timeframe TEXT NOT NULL DEFAULT '5m',
+    observations INTEGER NOT NULL DEFAULT 0 CHECK (observations >= 0),
+    wins INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
+    losses INTEGER NOT NULL DEFAULT 0 CHECK (losses >= 0),
+    scratches INTEGER NOT NULL DEFAULT 0 CHECK (scratches >= 0),
+    gross_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    net_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    fees_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    funding_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    distinct_days INTEGER NOT NULL DEFAULT 0 CHECK (distinct_days >= 0),
+    oos_observations INTEGER NOT NULL DEFAULT 0 CHECK (oos_observations >= 0),
+    oos_net_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    lifecycle_state TEXT NOT NULL DEFAULT 'PAPER_EXPLORATION'
+        CHECK (lifecycle_state IN ('PAPER_EXPLORATION', 'VERIFIED', 'SUSPENDED')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (strategy_id, instrument_symbol, direction, regime_id, timeframe, exchange)
+);
+CREATE INDEX IF NOT EXISTS idx_si_stats_state ON strategy_instrument_stats (lifecycle_state);
+
+CREATE TABLE IF NOT EXISTS combination_outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id TEXT NOT NULL UNIQUE,
+    strategy_id TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    regime_id TEXT NOT NULL,
+    timeframe TEXT NOT NULL DEFAULT '5m',
+    gross_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    net_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    fees_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    funding_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL CHECK (outcome IN ('WIN', 'LOSS', 'SCRATCH')),
+    closed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_combination_combo
+    ON combination_outcomes (strategy_id, instrument_symbol, direction, regime_id);
+
+CREATE TABLE IF NOT EXISTS opportunity_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id TEXT NOT NULL,
+    strategy_id TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    underlying TEXT NOT NULL,
+    assessment_state TEXT NOT NULL DEFAULT '',
+    confidence INTEGER NOT NULL DEFAULT 0,
+    rank_score INTEGER NOT NULL DEFAULT 0,
+    eligible INTEGER NOT NULL DEFAULT 1 CHECK (eligible IN (0, 1)),
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_opportunity_created ON opportunity_events (created_at);
+
+CREATE TABLE IF NOT EXISTS exchange_health (
+    exchange TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    last_ok_at TEXT,
+    last_error_at TEXT,
+    last_error TEXT NOT NULL DEFAULT '',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    instruments_seen INTEGER NOT NULL DEFAULT 0 CHECK (instruments_seen >= 0),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_wallet_ledger_no_update
+BEFORE UPDATE ON wallet_ledger
+BEGIN SELECT RAISE(ABORT, 'wallet_ledger is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_wallet_ledger_no_delete
+BEFORE DELETE ON wallet_ledger
+BEGIN SELECT RAISE(ABORT, 'wallet_ledger is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_combination_no_update
+BEFORE UPDATE ON combination_outcomes
+BEGIN SELECT RAISE(ABORT, 'combination_outcomes is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_combination_no_delete
+BEFORE DELETE ON combination_outcomes
+BEGIN SELECT RAISE(ABORT, 'combination_outcomes is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_opportunity_no_update
+BEFORE UPDATE ON opportunity_events
+BEGIN SELECT RAISE(ABORT, 'opportunity_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_opportunity_no_delete
+BEFORE DELETE ON opportunity_events
+BEGIN SELECT RAISE(ABORT, 'opportunity_events is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS trg_signal_events_no_update
 BEFORE UPDATE ON signal_events
 BEGIN SELECT RAISE(ABORT, 'signal_events is append-only'); END;

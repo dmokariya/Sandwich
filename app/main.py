@@ -16,13 +16,18 @@ import sqlite3
 import sys
 
 from app import db, integrity, state, web
+from app.adapters.binance_client import BinancePublicClient
 from app.adapters.delta_client import DeltaPublicClient
 from app.config import ConfigError, Settings, load_settings
-from app.domain import sentinel, universe
+from app.domain import sentinel, universe, venues, wallet
 from app.engine import bootstrap, matcher
 from app.orchestrator import Orchestrator
 
-MARKET_SYMBOLS = tuple(universe.PERPETUAL_SYMBOLS.values())
+MARKET_SYMBOLS = (
+    tuple(universe.PERPETUAL_SYMBOLS.values())
+    + venues.DELTA_SPOT_WATCHLIST
+    + venues.BINANCE_SPOT_WATCHLIST
+    + venues.BINANCE_FUTURES_WATCHLIST)
 PRIMARY_SYMBOL = universe.PERPETUAL_SYMBOLS["BTC"]
 
 
@@ -64,11 +69,19 @@ def create_app(settings: Settings = None,
     # Seed the paper account at initialisation so the 10,000 USDT balance is
     # present before any worker or candidate exists. The seed is idempotent.
     bootstrap.ensure_account(conn)
+    wallet.ensure_wallets(conn)
 
     ctx = web.Context(conn, settings, report.as_dict())
+    clients = {
+        venues.DELTA: DeltaPublicClient(timeout=6.0),
+        venues.BINANCE_SPOT: BinancePublicClient(venues.BINANCE_SPOT, timeout=10.0),
+        venues.BINANCE_FUTURES: BinancePublicClient(
+            venues.BINANCE_FUTURES, timeout=10.0),
+    }
     orchestrator = Orchestrator(
-        conn, MARKET_SYMBOLS, sentinel.SentinelConfig(), matcher.MatcherConfig(),
-        db_lock=ctx.lock, client=DeltaPublicClient(timeout=3.0),
+        conn, MARKET_SYMBOLS, sentinel.SentinelConfig(),
+        matcher.MatcherConfig(allow_partial=True),
+        db_lock=ctx.lock, clients=clients,
         primary_symbol=PRIMARY_SYMBOL, on_update=ctx.publish_dashboard)
     ctx.attach_market(orchestrator)
     ctx.attach_lifecycle(orchestrator.sync_state)

@@ -116,3 +116,22 @@ write is keyed or append-only.
   it fails closed.
 - Funding uses the public ticker rate; a missing rate skips the cycle and is
   visible in the absence of a `funding_payments` row.
+
+---
+
+## AMENDMENT 3.0.0 — MULTI-VENUE INTEGRITY
+
+- Instruments, candles, orders and positions carry `exchange`; symbols are
+  namespaced. The dynamic universe is persisted in `universe_assets`.
+- `exchange_health` records last success, last failure, consecutive failures and
+  product count. A delisted/suspended product is set inactive; it cannot
+  dispatch.
+- `wallet_ledger`, `combination_outcomes` and `opportunity_events` are
+  append-only. `strategy_instrument_stats` is an aggregate updated in the
+  settlement transaction.
+- Partial fills are pro-rata across all legs; an inconsistent partial parent is
+  not representable. Settlement remains one transaction and one score event.
+- A stale venue is excluded from the readiness quorum after two bar intervals;
+  it cannot freeze the other venues. Its health row records the failure.
+- Every order/position/score/exit carries venue, instrument, strategy, regime,
+  signal key and rank provenance.

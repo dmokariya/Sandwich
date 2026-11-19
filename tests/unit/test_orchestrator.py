@@ -479,15 +479,17 @@ class MultiUnderlyingTests(unittest.TestCase):
         self.conn.close()
         self._raw.cleanup()
 
-    def test_each_closed_bar_is_evaluated_once_per_underlying(self):
-        btc = candle(161, "BTCUSD")
-        eth = candle(161, "ETHUSD")
-        self.orchestrator.handle_event(btc)
-        self.orchestrator.handle_event(btc)
-        self.orchestrator.handle_event(eth)
-        self.assertEqual(len(self.pipe.calls), 2)
-        filters = [call[8] for call in self.pipe.calls]
-        self.assertEqual(filters, ["BTC", "ETH"])
+    def test_each_closed_bar_triggers_one_universe_cycle(self):
+        for symbol in ("BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD"):
+            self.orchestrator.handle_event(candle(161, symbol))
+        # A duplicate replay of the same bar cannot trigger another cycle.
+        self.orchestrator.handle_event(candle(161, "BTCUSD"))
+        self.assertEqual(len(self.pipe.calls), 1)
+        self.assertIsNone(self.pipe.calls[0][8])  # global ranking, no filter
+        assessments = self.pipe.calls[0][6]
+        self.assertEqual(set(assessments), {
+            "DELTA_INDIA:BTC", "DELTA_INDIA:ETH",
+            "DELTA_INDIA:SOL", "DELTA_INDIA:XRP"})
 
     def test_recovery_catch_up_evaluates_a_missed_bar_only_once(self):
         client = FakeClient(five_minute_candles(10))

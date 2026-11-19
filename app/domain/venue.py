@@ -25,7 +25,7 @@ from app.domain import universe
 UTC = dt.timezone.utc
 
 # Classes the engine can execute in paper. Discovery is broader than authorisation.
-IMPLEMENTED_CLASSES = ("OPTION", "PERP", "SPOT")
+IMPLEMENTED_CLASSES = ("OPTION", "PERP", "FUTURE", "SPOT")
 VERIFIED = "VERIFIED_AVAILABLE"
 IMPLEMENTED = "IMPLEMENTED"
 NOT_AVAILABLE = "NOT_AVAILABLE"
@@ -47,6 +47,7 @@ class Capability:
     authorised: bool
     symbols: Tuple[str, ...] = ()
     note: str = ""
+    exchange: str = ""
 
     @property
     def status(self) -> str:
@@ -61,6 +62,7 @@ class Capability:
     def as_dict(self) -> Dict[str, object]:
         return {
             "instrument_class": self.instrument_class,
+            "exchange": self.exchange,
             "underlying": self.underlying,
             "available": self.available,
             "implemented": self.implemented,
@@ -118,24 +120,35 @@ def capability_matrix(products: Sequence[Any],
             authorised_underlyings = universe.OPTION_UNDERLYINGS
         elif klass == "PERP":
             authorised_underlyings = universe.PERPETUAL_UNDERLYINGS
+        elif klass == "FUTURE":
+            authorised_underlyings = universe.PERPETUAL_UNDERLYINGS
         else:
             authorised_underlyings = universe.SPOT_UNDERLYINGS
-        for underlying in universe.PERPETUAL_UNDERLYINGS:
-            matching = [spec for spec in items
-                        if _underlying_of(spec) == underlying
-                        and (klass != "OPTION" or live_option(spec))]
-            rows.append(Capability(
-                instrument_class=klass,
-                underlying=underlying,
-                available=bool(matching),
-                implemented=klass in IMPLEMENTED_CLASSES,
-                authorised=(underlying in authorised_underlyings
-                            and _class_authorised(klass)),
-                symbols=tuple(sorted({str(getattr(spec, "symbol", ""))
-                                      for spec in matching
-                                      if getattr(spec, "symbol", "")})),
-                note=_note_for(klass, underlying, bool(matching)),
-            ))
+        underlyings = set(universe.PERPETUAL_UNDERLYINGS)
+        underlyings.update(_underlying_of(spec) for spec in items)
+        exchanges = sorted({
+            str(getattr(spec, "exchange", "DELTA_INDIA") or "DELTA_INDIA")
+            for spec in items}) or ["DELTA_INDIA"]
+        for exchange in exchanges:
+            for underlying in sorted(underlyings):
+                matching = [spec for spec in items
+                            if _underlying_of(spec) == underlying
+                            and (klass != "OPTION" or live_option(spec))
+                            and str(getattr(spec, "exchange", "DELTA_INDIA"))
+                            == exchange]
+                rows.append(Capability(
+                    instrument_class=klass,
+                    underlying=underlying,
+                    available=bool(matching),
+                    implemented=klass in IMPLEMENTED_CLASSES,
+                    authorised=(underlying in authorised_underlyings
+                                and _class_authorised(klass)),
+                    symbols=tuple(sorted({str(getattr(spec, "symbol", ""))
+                                          for spec in matching
+                                          if getattr(spec, "symbol", "")})),
+                    note=_note_for(klass, underlying, bool(matching)),
+                    exchange=exchange,
+                ))
 
     cross = _cross_pair_status(products)
     return {
@@ -163,6 +176,8 @@ def _note_for(klass: str, underlying: str, available: bool) -> str:
         return "Venue lists no spot pair for this underlying."
     if klass == "PERP" and not available:
         return "Venue lists no perpetual for this underlying."
+    if klass == "FUTURE" and not available:
+        return "Venue lists no dated future for this underlying."
     if klass == "SPOT":
         return ("Venue spot is INR-quoted. Paper accounting converts the real "
                 "INR book at the statutory USDT/INR reference rate and records "
@@ -170,6 +185,9 @@ def _note_for(klass: str, underlying: str, available: bool) -> str:
     if klass == "PERP":
         return ("USDT-margined perpetual. Funding, initial/maintenance margin "
                 "and mark/index prices come from public ticker metadata.")
+    if klass == "FUTURE":
+        return ("USDT-margined dated future. Settlement is the instrument's "
+                "own expiry; no funding is charged.")
     return "Live European option chain."
 
 
@@ -250,6 +268,18 @@ class InstrumentView:
                     at = at.replace(tzinfo=UTC)
                 if at <= now:
                     raise VenueError("option has expired")
+        elif self.instrument_class == "FUTURE":
+            if self.strike_price_micro_usdt is not None:
+                raise VenueError("future must not carry a strike")
+            if not self.expiry_at:
+                raise VenueError("dated future requires an expiry")
+            if now is not None:
+                at = dt.datetime.fromisoformat(
+                    str(self.expiry_at).replace("Z", "+00:00"))
+                if at.tzinfo is None:
+                    at = at.replace(tzinfo=UTC)
+                if at <= now:
+                    raise VenueError("future has expired")
         else:
             if self.expiry_at:
                 raise VenueError("non-option must not carry an expiry")

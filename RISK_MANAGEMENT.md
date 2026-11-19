@@ -508,7 +508,7 @@ and retries on the next sweep. It is never silently marked closed.
 
 ```text
 strategy eligibility → assessment/trigger → regime
-→ L_max / R_plan / R_contract → L-1…L-8 → Gate 1…Gate 11
+→ L_max / R_plan / R_contract → L-1…L-8 → Gate 1…Gate 12
 → fresh portfolio rebuild → execution → fresh portfolio rebuild
 ```
 
@@ -516,3 +516,28 @@ The Liquidity Gate now includes **L-8** for spot: a two-sided quote, a spread at
 or below 5 bps of the venue index, measurable 24h turnover above 5M USDT, and a
 present top-of-book size. Spot has no open interest and no expiry, so L-5/L-6
 do not apply to it.
+
+---
+
+## 2E. MULTI-VENUE AND CORRELATION RISK (AMENDMENT 3.0.0)
+
+- Positions in the same underlying on different venues share Gate 4 (delta),
+  Gate 6 (tail risk) and Gate 10 (single-underlying exposure). Gate 12 bounds
+  aggregate gross correlated-bucket exposure at 80% of wallet.
+- `max_correlated_exposure_pct` bounds the aggregate gross exposure of the
+  correlated crypto bucket. Venue diversification does not create new risk
+  budget.
+- Perpetual and dated-future margin is venue-specific: Binance USDT-M metadata
+  supplies required/maintenance margin and liquidation fee; Delta metadata
+  supplies its own. The paper engine stores the liquidation distance and exits
+  at liquidation before the stop when the mark crosses it. A stop is never
+  assumed to fill first.
+- Partial fills scale every leg of a parent by the same factor. The unfilled
+  remainder is not matched at an invented price; the order is recorded
+  `PARTIALLY_FILLED` and the position quantity is the filled quantity.
+- Exchange health is a risk input: a venue with repeated discovery failures or
+  stale quotes cannot dispatch. The failure is persisted in `exchange_health`
+  and the funnel.
+- Internal wallet balances are separated by exchange. A conversion is recorded
+  with its exact rate; an insufficient internal balance is a veto, not an
+  overdraft.

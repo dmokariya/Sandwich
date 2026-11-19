@@ -1128,3 +1128,40 @@ principle, forward-only learning and checksummed backup pipeline.
 `make verify && make test`, with the integration smoke test running against port
 6262. Backups are one checksummed zip per run in
 `~/Dashboard/TradingBackups/Sandwich/`.
+
+---
+
+## 2026-11-20 — ENGINE 3.0: MULTI-VENUE, MULTI-CURRENCY, OPPORTUNITY AND EVIDENCE
+
+Owner amendment **3.0.0**. Paper-only throughout; no live order route.
+
+- **Venues:** new read-only Binance spot (813 verified USDT pairs) and USDⓈ-M
+  futures (562, including dated contracts) adapters, alongside Delta. Venue
+  registry, namespaced symbols, exchange-qualified capability matrix, dynamic
+  `universe_assets`, exchange health. 28-symbol watchlist across three venues.
+- **Schema:** migration 003 rebuilt the register for exchange/FUTURE/dynamic
+  assets; migration 004 added wallet, learning, opportunity and health tables;
+  migration 005 widened the append-only event tables beyond four assets.
+- **Wallet:** INR/USDT/USD/crypto per-exchange atomic balances, append-only
+  ledger, internal transfers, exact USDT↔INR conversion, consolidated INR
+  valuation. Delta INR spot is converted at the statutory rate for paper
+  routing.
+- **Opportunity:** cross-instrument assurance ranking by confidence/expected R;
+  opportunity provenance rows; one ranked universe cycle per closed bar.
+- **Learning:** `combination_outcomes` and `strategy_instrument_stats` by
+  strategy×instrument×direction×regime×timeframe×exchange; evidence-gated
+  promotion with sample/day/OOS/multiple-comparison tests.
+- **Execution:** partial fills with pro-rata multi-leg scaling; perpetual/
+  futures liquidation simulation before the stop; liquidation fee; venue margin
+  metadata.
+- **Backlog:** INR spot routing, partial fills, max-OI strike anchoring
+  (STRAT-08/11), explicit DTE windows (STRAT-14), BSM bound tests and
+  liquidation simulation addressed. `NOT DONE` items are listed in the final
+  report.
+- **Tests:** Binance adapter, wallet, pricing, multi-venue discovery, partial
+  fills, liquidation and learning.
+
+### Not done
+
+The full 24-hour 50-entry market observation is not claimed. Some venue/product
+classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.

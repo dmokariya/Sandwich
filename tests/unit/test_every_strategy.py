@@ -15,7 +15,7 @@ from app.engine import pipeline
 
 UTC = dt.timezone.utc
 MICRO = 1_000_000
-EXPIRIES = ("2026-12-20T12:00:00.000Z", "2026-12-27T12:00:00.000Z")
+EXPIRIES = ("2026-11-21T12:00:00.000Z", "2026-12-01T12:00:00.000Z")
 STRIKES = (97, 98, 99, 100, 101, 102, 103)
 
 

@@ -29,8 +29,25 @@ HEDGE_UNDERLYINGS = PERPETUAL_UNDERLYINGS
 # crypto/INR spot only; there is no crypto/USDT spot pair and no BTCETH pair.
 SPOT_UNDERLYINGS = ("BTC", "ETH", "SOL", "XRP")
 
-# Every authorised underlying.
-UNDERLYINGS = frozenset(PERPETUAL_UNDERLYINGS)
+# Seed register. Amendment 3.0 makes the universe discoverable: a venue's
+# verified base asset may be registered at runtime, and the persisted
+# ``universe_assets`` table is the audit trail. These majors are always seeded
+# so a fresh database is usable before the first discovery sweep.
+SEED_ASSETS = (
+    "BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "ADA", "AVAX", "LINK", "DOT",
+    "LTC", "BCH", "TRX", "ATOM", "NEAR", "APT", "ARB", "OP", "SUI", "TON",
+    "SHIB", "PEPE", "WIF", "BONK", "XLM", "HBAR", "ICP", "FIL", "INJ", "TIA",
+    "SEI", "ETC", "UNI", "AAVE", "ENA", "ONDO", "WLD", "FET", "RNDR", "JUP",
+    "PYTH", "STRK", "ZK", "MKR", "CRV", "SAND", "MANA", "GALA", "THETA",
+    "ALGO", "VET", "EOS", "XTZ", "KSM", "FLOW", "CHZ", "AXS", "ENS", "LDO",
+    "COMP", "SNX", "DYDX", "GRT", "IMX", "STX", "RPL", "BLUR", "WOO",
+    "KAVA", "ROSE", "CFX", "MINA", "AR", "JTO", "PENDLE", "EIGEN", "W",
+    "ZRO", "BLAST", "NOT", "USDT", "USDC", "INR", "USD",
+)
+DISCOVERED_ASSETS = set(SEED_ASSETS)
+
+# Every authorised underlying (dynamic, seed + verified discoveries).
+UNDERLYINGS = frozenset(DISCOVERED_ASSETS)
 
 # Venue perpetual symbol per underlying.
 PERPETUAL_SYMBOLS = {
@@ -67,12 +84,34 @@ SPOT_PAPER_QUANTITY = {
 }
 
 # Instrument classes admitted by the execution engine.
-INSTRUMENT_CLASSES = ("OPTION", "PERP", "SPOT")
-INSTRUMENT_TYPES = ("CALL", "PUT", "PERP", "SPOT")
+INSTRUMENT_CLASSES = ("OPTION", "PERP", "FUTURE", "SPOT")
+INSTRUMENT_TYPES = ("CALL", "PUT", "PERP", "FUTURE", "SPOT")
 OPTION_TYPES = ("CALL", "PUT")
 
 # Option chains exist only where the venue lists them.
 OPTION_UNDERLYING_SET = frozenset(OPTION_UNDERLYINGS)
+
+
+def register_asset(value: object, source: str = "discovery") -> Optional[str]:
+    """Register a verified venue base asset and return its exact token.
+
+    Registration is the only way to widen the runtime register. It is called
+    after public metadata validation, never from a score or a free-form UI
+    input. Prefix matching is still forbidden.
+    """
+    text = str(value or "").strip().upper()
+    if not text or len(text) > 24 or not all(
+            ch.isalnum() or ch in "._-" for ch in text):
+        return None
+    if text not in DISCOVERED_ASSETS:
+        DISCOVERED_ASSETS.add(text)
+    global UNDERLYINGS
+    UNDERLYINGS = frozenset(DISCOVERED_ASSETS)
+    return text
+
+
+def is_authorised(value: object) -> bool:
+    return normalize_underlying(value) is not None
 
 
 def normalize_underlying(value: object) -> Optional[str]:
@@ -82,7 +121,7 @@ def normalize_underlying(value: object) -> Optional[str]:
     ``ETHFIUSD`` and a prefix rule would silently file it as ``ETH``.
     """
     text = str(value or "").strip().upper()
-    if text in UNDERLYINGS:
+    if text in DISCOVERED_ASSETS:
         return text
     return None
 
@@ -104,6 +143,8 @@ def instrument_class(instrument_type: object) -> Optional[str]:
         return "OPTION"
     if text == "PERP":
         return "PERP"
+    if text == "FUTURE":
+        return "FUTURE"
     if text == "SPOT":
         return "SPOT"
     return None
@@ -116,6 +157,8 @@ def class_types(instrument_class_name: object) -> tuple:
         return OPTION_TYPES
     if text == "PERP":
         return ("PERP",)
+    if text == "FUTURE":
+        return ("FUTURE",)
     if text == "SPOT":
         return ("SPOT",)
     return ()
@@ -144,8 +187,9 @@ __all__ = [
     "OPTION_UNDERLYINGS", "PERPETUAL_UNDERLYINGS", "HEDGE_UNDERLYINGS",
     "SPOT_UNDERLYINGS", "UNDERLYINGS", "PERPETUAL_SYMBOLS", "SPOT_SYMBOLS",
     "SPOT_PAPER_MULTIPLIER_E8", "SPOT_PAPER_QUANTITY",
-    "INSTRUMENT_CLASSES", "INSTRUMENT_TYPES", "OPTION_TYPES",
-    "OPTION_UNDERLYING_SET", "normalize_underlying", "perpetual_symbol",
-    "spot_symbol", "instrument_class", "class_types", "symbol_for",
-    "spot_multiplier_e8", "spot_quantity",
+    "SEED_ASSETS", "DISCOVERED_ASSETS", "INSTRUMENT_CLASSES",
+    "INSTRUMENT_TYPES", "OPTION_TYPES", "OPTION_UNDERLYING_SET",
+    "normalize_underlying", "register_asset", "is_authorised",
+    "perpetual_symbol", "spot_symbol", "instrument_class", "class_types",
+    "symbol_for", "spot_multiplier_e8", "spot_quantity",
 ]

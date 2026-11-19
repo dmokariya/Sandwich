@@ -602,3 +602,41 @@ expiry settlement and risk-off now live in `app/engine/position_manager.py`,
 which runs every sweep for every open parent. A position cannot remain open
 because scanning stopped or the regime changed. Rejected: putting exits in the
 strategy trigger; a regime change would strand the position.
+
+---
+
+## ADR-019 — Second public venue instead of a single-exchange engine
+
+**Status:** Accepted (2026-11-20, amendment 3.0.0).
+
+Binance public spot and USDⓈ-M futures are integrated read-only alongside Delta.
+The shared normalized dataclasses keep the matcher/opportunity engine
+venue-agnostic. Rejected: a per-venue execution engine, which would duplicate
+risk and accounting logic.
+
+## ADR-020 — Dynamic asset register, not a wider hard-coded enum
+
+**Status:** Accepted.
+
+The four-asset CHECK was replaced by `universe_assets` plus the runtime
+register. Discovery registers only base assets present in verified venue
+metadata. A random/unknown asset still fails code validation. Rejected:
+enumerating 50 assets in SQL, which would fail on the next listing.
+
+## ADR-021 — Internal wallet is a ledger, not an exchange claim
+
+**Status:** Accepted.
+
+`wallet_balances`/`wallet_ledger` are append-only internal accounting. Internal
+transfers and conversions are auditable but never imply a real deposit,
+withdrawal or exchange balance. Consolidated INR valuation uses verified marks
+and the statutory rate.
+
+## ADR-022 — Promotion is evidence-gated but never automatic
+
+**Status:** Accepted.
+
+Strategy-instrument combinations need 30+ observations, 5+ days, positive
+after-cost expectancy, OOS evidence and a Bonferroni-style z threshold. Passing
+sets a diagnostic lifecycle flag only; sizing, eligibility and Sentinel remain
+untouched.

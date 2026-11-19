@@ -210,7 +210,7 @@ def build_portfolio(conn: sqlite3.Connection,
                     notional = int(abs(delta) * Decimal(mark))
                 else:
                     notional = 0
-            elif instrument_type == "PERP":
+            elif instrument_type in ("PERP", "FUTURE"):
                 unrealized += _pnl(side, entry, mark, quantity, multiplier)
                 delta = sign * unit
                 notional = int(Decimal(mark) * unit)

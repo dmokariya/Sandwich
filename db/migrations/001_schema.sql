@@ -19,20 +19,30 @@ CREATE TABLE IF NOT EXISTS system_state (
 );
 
 CREATE TABLE IF NOT EXISTS instruments (
-    instrument_symbol TEXT PRIMARY KEY,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
-    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
-    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
+    instrument_symbol TEXT PRIMARY KEY, -- dynamic_universe_v3
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'FUTURE', 'SPOT')),
+    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'USD', 'INR')),
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'USD', 'INR')),
+    base_currency TEXT NOT NULL DEFAULT '',
     tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
     strike_price_micro_usdt INTEGER,
     lot_size INTEGER NOT NULL CHECK (lot_size > 0),
+    min_order_size_units INTEGER NOT NULL DEFAULT 1 CHECK (min_order_size_units >= 0),
+    quantity_precision INTEGER NOT NULL DEFAULT 0 CHECK (quantity_precision >= 0),
     contract_multiplier INTEGER NOT NULL CHECK (contract_multiplier > 0),
     expiry_at TEXT,
+    trading_status TEXT NOT NULL DEFAULT 'operational',
+    paper_eligible INTEGER NOT NULL DEFAULT 1 CHECK (paper_eligible IN (0, 1)),
+    live_eligible INTEGER NOT NULL DEFAULT 0 CHECK (live_eligible IN (0, 1)),
+    data_quality TEXT NOT NULL DEFAULT 'VERIFIED',
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    last_verified_at TEXT,
     CHECK (
         (instrument_type IN ('PERP', 'SPOT') AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        OR (instrument_type = 'FUTURE' AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NULL)
         OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
     )
 );
@@ -43,14 +53,17 @@ CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference TEXT NOT NULL UNIQUE,
     trade_id TEXT,
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
     instrument_symbol TEXT,
-    underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
-    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
+    underlying TEXT,
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'FUTURE', 'SPOT')),
+    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'USD', 'INR')),
     strike_price_micro_usdt INTEGER,
     contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),
     lot_size INTEGER CHECK (lot_size IS NULL OR lot_size > 0),
     btc_quantity_satoshi INTEGER CHECK (btc_quantity_satoshi IS NULL OR btc_quantity_satoshi >= 0),
+    base_quantity_units INTEGER CHECK (base_quantity_units IS NULL OR base_quantity_units >= 0),
+    base_scale INTEGER CHECK (base_scale IS NULL OR base_scale > 0),
     status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_CLOSED', 'CLOSED', 'MANUAL_CONTROL')),
     quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
     entry_price_paise INTEGER,

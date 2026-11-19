@@ -207,7 +207,7 @@ eligibility    app/domain/venue.py        class, underlying, settlement, expiry,
 ingestion      app/orchestrator.py        per-underlying rings, tickers, L2 books
 selection      app/engine/pipeline.py     option → perpetual → spot preference
 strategy       app/domain/strategies.py   topology, risk bounds, exit fractions
-risk           app/domain/sentinel.py     eleven gates, fail-closed
+risk           app/domain/sentinel.py     twelve gates, fail-closed
 execution      app/engine/matcher.py      option parents (bounded payoff)
                app/engine/direct.py       perpetual and spot parents (linear)
 settlement     both modules; one score event per parent
@@ -290,3 +290,28 @@ restarts a dead feed, and `_catch_up_closed_bars` fetches the last two hours of
 public closed bars only when the ring's latest bar is older than one interval.
 Duplicate bars are rejected by `CandleRing.add`; each accepted bar is evaluated
 once. This is recovery, not a trading poller, and it stops with `POWER_OFF`.
+
+---
+
+## AMENDMENT 3.0.0 — MULTI-VENUE, PARTIAL FILLS AND LIQUIDATION
+
+- **Discovery:** each venue supplies products, tickers, depth and candles; the
+  adapter normalizes to the shared dataclasses and prefixes the symbol with the
+  exchange. A non-`TRADING` product is not eligible.
+- **Partial fills:** `MatcherConfig.allow_partial` and
+  `DirectConfig.allow_partial` walk the real book depth, choose the largest
+  common scale for every leg of a parent, fill that scale and record the
+  remainder as unfilled. A partial parent cannot have economically open child
+  legs because all legs use the same scale. The minimum viable scale is 10%.
+- **Liquidation:** perpetual/futures positions store initial margin,
+  maintenance margin and a liquidation price. The position manager checks
+  liquidation before the stop; a liquidation adds the venue liquidation fee and
+  is settled once. A stop is not assumed to fill first.
+- **Wallet:** every entry/exit posts an append-only wallet ledger event by
+  exchange. Spot INR quotes are converted at the statutory rate before the
+  paper USDT-equivalent structure is built; the native rate is stored on the
+  position. Internal transfers and conversions are auditable and are not
+  exchange deposits.
+- **Learning:** every close also writes one immutable combination outcome and
+  updates the strategy-instrument aggregate in the same transaction. Duplicate
+  settlement cannot double-count.

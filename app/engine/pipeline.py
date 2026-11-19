@@ -7,6 +7,7 @@ books or variant direction fail closed by skipping the proposal.
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -20,7 +21,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from app.domain import intelligence, regimes, sentinel, strategies, triggers
 from app.domain import signals
 from app.domain import universe
-from app.engine import direct, matcher
+from app.engine import bootstrap, direct, matcher
 from app.engine import funnel
 
 UTC = dt.timezone.utc
@@ -253,6 +254,10 @@ class CandidateProposal:
     direct_parent: Optional[direct.DirectParent] = None
     signal_key: str = ""
     entry_path: str = "TRIGGER"
+    confidence: int = 0
+    expected_r: Decimal = Decimal(0)
+    rank_score: int = 0
+    assessment_state: str = ""
 
     def validate(self) -> None:
         if self.snapshot.strategy_id != self.strategy_id:
@@ -276,15 +281,16 @@ class CandidateProposal:
 
 
 def signal_key_for(strategy_id: str, underlying: str,
-                   candle_open_at: str, direction: str) -> str:
+                   candle_open_at: str, direction: str,
+                   exchange: str = "DELTA_INDIA") -> str:
     """Stable idempotency key for one original signal event.
 
     Two evaluations of the same closed bar and the same strategy/direction
     share this key and therefore cannot open a second trade. The next closed
     bar is a genuinely new event and yields a new key.
     """
-    return "{0}:{1}:{2}:{3}".format(
-        strategy_id, underlying, candle_open_at,
+    return "{0}:{1}:{2}:{3}:{4}".format(
+        exchange, strategy_id, underlying, candle_open_at,
         (direction or "SAME").upper())
 
 
@@ -292,12 +298,16 @@ def trade_id_for(signal_key: str) -> str:
     """Unique, deterministic paper trade id for a signal event."""
     digest = hashlib.sha256(signal_key.encode("utf-8")).hexdigest()[:10]
     parts = signal_key.split(":")
-    strategy = parts[0] if parts else "STRAT"
-    underlying = parts[1] if len(parts) > 1 else "UNK"
-    stamp = parts[2] if len(parts) > 2 else ""
+    exchange = parts[0] if parts else "VENUE"
+    strategy = parts[1] if len(parts) > 1 else "STRAT"
+    underlying = parts[2] if len(parts) > 2 else "UNK"
+    stamp = parts[3] if len(parts) > 3 else ""
     compact = stamp.replace("-", "").replace(":", "").replace(".000Z", "")
     compact = compact.replace("Z", "")[:13] or "unknown"
-    return "{0}-{1}-{2}-{3}".format(strategy, underlying, compact, digest)
+    venue_tag = exchange.replace("BINANCE_SPOT", "BNS").replace(
+        "BINANCE_FUTURES", "BNF").replace("DELTA_INDIA", "DLT")
+    return "{0}-{1}-{2}-{3}-{4}".format(
+        venue_tag, strategy, underlying, compact, digest)
 
 
 @dataclass(frozen=True)
@@ -414,33 +424,41 @@ class ForwardProposalResolver:
         self.current_time_utc: Optional[dt.datetime] = None
         self.gate = LiquidityGate(liquidity_config)
         self.rejections: List[Dict[str, Any]] = []
+        try:
+            self.inr_rate_paise = bootstrap.usdt_inr_reference_rate_paise(conn)
+        except Exception:
+            self.inr_rate_paise = bootstrap.DEFAULT_USDT_INR_PAISE
 
     # -- discovery ---------------------------------------------------------
-    def _instruments(self, now: dt.datetime) -> Dict[str, Dict[str, Any]]:
+    def _instruments(self, now: dt.datetime) -> Dict[Tuple[str, str], Dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT instrument_symbol, underlying, instrument_type,"
             " strike_price_micro_usdt, lot_size, contract_multiplier,"
-            " expiry_at, settlement_currency, quote_currency"
-            " FROM instruments WHERE is_active=1"
-            " AND (instrument_type IN ('PERP','SPOT')"
+            " expiry_at, settlement_currency, quote_currency, exchange,"
+            " base_currency, min_order_size_units, quantity_precision"
+            " FROM instruments WHERE is_active=1 AND paper_eligible=1"
+            " AND (instrument_type IN ('PERP','FUTURE','SPOT')"
             "      OR (expiry_at IS NOT NULL AND expiry_at > ?))"
-            " ORDER BY underlying, instrument_type, expiry_at,"
-            " strike_price_micro_usdt", (_iso(now),)).fetchall()
-        grouped: Dict[str, Dict[str, Any]] = {}
+            " AND (expiry_at IS NULL OR expiry_at > ?)"
+            " ORDER BY exchange, underlying, instrument_type, expiry_at,"
+            " strike_price_micro_usdt", (_iso(now), _iso(now))).fetchall()
+        grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
         for row in rows:
-            underlying = str(row[1])
-            if universe.normalize_underlying(underlying) is None:
+            underlying = universe.normalize_underlying(row[1])
+            if underlying is None:
                 continue
-            bucket = grouped.setdefault(underlying, {
-                "options": [], "PERP": None, "SPOT": None})
+            exchange = str(row[9] or "DELTA_INDIA")
+            bucket = grouped.setdefault((exchange, underlying), {
+                "options": [], "PERP": None, "FUTURE": None, "SPOT": None})
             if row[2] in universe.OPTION_TYPES:
                 bucket["options"].append(row)
-            elif row[2] in ("PERP", "SPOT") and bucket[row[2]] is None:
+            elif row[2] in ("PERP", "FUTURE", "SPOT") and bucket[row[2]] is None:
                 bucket[row[2]] = row
         return grouped
 
     def _expiry(self, rows: Sequence[sqlite3.Row], current: dt.datetime,
-                kind: str) -> Optional[str]:
+                kind: str, near_dte_max: Optional[int] = None,
+                far_dte_min: Optional[int] = None) -> Optional[str]:
         usable = []
         for text in sorted({row[6] for row in rows if row[6]}):
             try:
@@ -449,12 +467,19 @@ class ForwardProposalResolver:
                 continue
             if at.tzinfo is None:
                 at = at.replace(tzinfo=UTC)
-            if at - current >= SETTLEMENT_BUFFER:
-                usable.append(text)
+            seconds = (at - current).total_seconds()
+            if seconds < SETTLEMENT_BUFFER.total_seconds():
+                continue
+            dte = seconds / 86400.0
+            if kind == "NEAR" and near_dte_max is not None and dte > near_dte_max:
+                continue
+            if kind == "FAR" and far_dte_min is not None and dte < far_dte_min:
+                continue
+            usable.append(text)
         if not usable:
             return None
         if kind == "FAR":
-            return usable[1] if len(usable) > 1 else None
+            return usable[-1] if usable else None
         return usable[0]
 
     def _expiry_liquidity(self, underlying: str, expiry: str,
@@ -593,23 +618,31 @@ class ForwardProposalResolver:
         proposals: List[CandidateProposal] = []
         live_ids = ([spec.strategy_id for spec in strategies.STRATEGIES]
                     if regime_by_underlying is not None else list(eligible_ids))
-        for underlying in sorted(grouped):
-            if underlying_filter and underlying != underlying_filter:
+        for (exchange, underlying) in sorted(grouped):
+            view_key = "{0}:{1}".format(exchange, underlying)
+            if underlying_filter and underlying_filter not in (
+                    view_key, underlying, exchange):
                 continue
-            bucket = grouped[underlying]
-            regime = ((regime_by_underlying or {}).get(underlying)
-                      if regime_by_underlying is not None else current_regime)
+            bucket = grouped[(exchange, underlying)]
+            regime = None
+            if regime_by_underlying is not None:
+                regime = (regime_by_underlying.get(view_key)
+                          or regime_by_underlying.get(underlying))
+            else:
+                regime = current_regime
             if regime is None or regime.regime_id is None:
                 self._reject_contract(underlying, underlying, "NO_REGIME")
                 continue
-            view = (market_views.get(underlying)
+            view = (market_views.get(view_key)
+                    or market_views.get(underlying)
                     or market_views.get(underlying + "USD"))
             if view is None:
                 self._reject_contract(underlying, underlying, "NO_MARKET_VIEW")
                 continue
             assessment = None
             if assessments is not None:
-                assessment = assessments.get(underlying)
+                assessment = (assessments.get(view_key)
+                              or assessments.get(underlying))
                 if assessment is None:
                     self._reject_contract(
                         underlying, underlying, "NO_ASSESSMENT")
@@ -661,7 +694,8 @@ class ForwardProposalResolver:
                         strategy_id, underlying, "ASSESSMENT_STATE")
                     continue
                 bar_stamp = _bar_stamp(view, regime)
-                key = signal_key_for(strategy_id, underlying, bar_stamp, direction)
+                key = signal_key_for(
+                    strategy_id, underlying, bar_stamp, direction, exchange)
                 if self.conn.execute(
                         "SELECT 1 FROM signal_events WHERE signal_key = ?"
                         " LIMIT 1", (key,)).fetchone() is not None:
@@ -674,20 +708,21 @@ class ForwardProposalResolver:
                     proposal = self._resolve_option(
                         spec, underlying, bucket["options"], order_books,
                         oracle_state, regime, now, direction, key,
-                        bar_stamp, entry_path, trigger.names)
+                        bar_stamp, entry_path, trigger.names, assessment,
+                        exchange)
                 if proposal is None and (
                         "PERP" in spec.execution_classes and bucket["PERP"]):
                     proposal = self._resolve_direct(
                         spec, underlying, bucket["PERP"], order_books,
                         regime, now, direction, key, bar_stamp, entry_path,
-                        trigger.names, assessment)
+                        trigger.names, assessment, exchange)
                 if proposal is None and (
                         "SPOT" in spec.execution_classes and bucket["SPOT"]
                         and direction != "PUT"):
                     proposal = self._resolve_direct(
                         spec, underlying, bucket["SPOT"], order_books,
                         regime, now, direction, key, bar_stamp, entry_path,
-                        trigger.names, assessment)
+                        trigger.names, assessment, exchange)
                 if proposal is None:
                     self._reject_contract(
                         strategy_id, underlying, "NO_EXECUTABLE_CONTRACT")
@@ -697,7 +732,8 @@ class ForwardProposalResolver:
 
     def _resolve_option(self, spec, underlying, option_rows, order_books,
                         oracle_state, regime, now, direction, signal_key,
-                        bar_stamp, entry_path, trigger_names):
+                        bar_stamp, entry_path, trigger_names, assessment=None,
+                        exchange="DELTA_INDIA"):
         try:
             resolved = spec.resolve(direction)
         except strategies.StrategyError:
@@ -706,7 +742,10 @@ class ForwardProposalResolver:
             return None
         expiries = {}
         for leg in resolved.legs:
-            expiry = self._expiry(option_rows, now, leg.expiry)
+            expiry = self._expiry(
+                option_rows, now, leg.expiry,
+                near_dte_max=spec.near_dte_max,
+                far_dte_min=spec.far_dte_min)
             if expiry is None:
                 self._reject_contract(spec.strategy_id, underlying,
                                       "EXPIRY_UNAVAILABLE")
@@ -729,9 +768,27 @@ class ForwardProposalResolver:
             if ticker is not None and ticker.index_price_micro_usdt:
                 spot = ticker.index_price_micro_usdt
                 break
-        atm_index = min(range(len(strikes)),
-                        key=lambda index: abs(strikes[index] - spot))
-        atm = strikes[atm_index]
+        if spec.strike_anchor == "MAX_OI":
+            oi_by_strike: Dict[int, int] = {}
+            for row in base_rows:
+                ticker = self.tickers.get(row[0])
+                if ticker is None or ticker.open_interest_micro_usdt is None:
+                    continue
+                strike_value = int(row[3])
+                oi_by_strike[strike_value] = (
+                    oi_by_strike.get(strike_value, 0)
+                    + int(ticker.open_interest_micro_usdt))
+            if not oi_by_strike:
+                self._reject_contract(spec.strategy_id, underlying,
+                                      "MAX_OI_UNAVAILABLE")
+                return None
+            best_oi = max(oi_by_strike.values())
+            candidates = [value for value, oi in oi_by_strike.items()
+                          if oi == best_oi]
+            atm = min(candidates, key=lambda value: abs(value - spot))
+        else:
+            atm = min(strikes, key=lambda value: abs(value - spot))
+        atm_index = strikes.index(atm)
         width = atm_strike_width(strikes, atm_index)
         if width <= 0:
             self._reject_contract(spec.strategy_id, underlying,
@@ -788,7 +845,7 @@ class ForwardProposalResolver:
                     strike_price_micro_usdt=strike, lot_size=lot_size,
                     book=book, ltp_micro_usdt=ticker.mark_price_micro_usdt,
                     underlying_mark_micro_usdt=ticker.index_price_micro_usdt,
-                    expiry_at=expiry)
+                    expiry_at=expiry, exchange=exchange)
                 legs.append(order_leg)
                 leg_meta.append((order_leg, dt.datetime.fromisoformat(
                     expiry.replace("Z", "+00:00"))))
@@ -885,23 +942,42 @@ class ForwardProposalResolver:
             r_contract_atomic=bounds.r_contract_atomic,
             instrument_class="OPTION",
             underlying_notional_atomic=notional,
-            signal_key=signal_key)
+            signal_key=signal_key, exchange=exchange)
+        confidence = assessment.confidence if assessment is not None else 0
+        expected_r = (Decimal(target_amount) / Decimal(stop)
+                      if stop > 0 else Decimal(0))
         return CandidateProposal(
             strategy_id=spec.strategy_id, regime_id=regime.regime_id,
             snapshot=snapshot, parent_order=parent,
             trigger_names=tuple(trigger_names), signal_key=signal_key,
-            entry_path=entry_path)
+            entry_path=entry_path, confidence=confidence,
+            expected_r=expected_r,
+            rank_score=confidence * 1000 + min(
+                5000, int(expected_r * 1000)),
+            assessment_state=(assessment.state if assessment is not None
+                              else ""))
 
     def _resolve_direct(self, spec, underlying, row, order_books, regime, now,
                         direction, signal_key, bar_stamp, entry_path,
-                        trigger_names, assessment):
+                        trigger_names, assessment, exchange="DELTA_INDIA"):
         symbol = row[0]
-        instrument_class = "PERP" if row[2] == "PERP" else "SPOT"
+        instrument_class = str(row[2]) if row[2] in (
+            "PERP", "FUTURE", "SPOT") else "SPOT"
         ticker = self.tickers.get(symbol)
         if ticker is None:
             self._reject_contract(symbol, underlying, "NO_TICKER")
             return None
+        venue_quote = _quote_currency(row)
+        inr_rate = self.inr_rate_paise
+        if instrument_class == "SPOT" and venue_quote == "INR":
+            ticker = _inr_ticker_to_usdt(ticker, inr_rate)
+        elif venue_quote not in ("USDT", "USD"):
+            self._reject_contract(
+                symbol, underlying, "UNSUPPORTED_QUOTE_CURRENCY")
+            return None
         book = order_books.get(symbol)
+        if book is not None and instrument_class == "SPOT" and venue_quote == "INR":
+            book = _inr_book_to_usdt(book, inr_rate)
         if book is None:
             book = self._quote_book(ticker)
         if book is None:
@@ -912,7 +988,7 @@ class ForwardProposalResolver:
         except matcher.MatcherError:
             self._reject_contract(symbol, underlying, "INVALID_BOOK")
             return None
-        if instrument_class == "PERP":
+        if instrument_class in ("PERP", "FUTURE"):
             verdict = self.gate.perpetual(
                 symbol, ticker, ticker.funding_rate_e8)
         else:
@@ -922,15 +998,6 @@ class ForwardProposalResolver:
             return None
         side = "BUY" if direction != "PUT" else "SELL"
         if instrument_class == "SPOT":
-            # The venue lists crypto/INR spot only. Paper spot accounting is
-            # implemented and tested in USDT-equivalent terms, but a live INR
-            # book must be converted at the statutory reference rate before it
-            # can be routed. Without that conversion the price scale is INR,
-            # not USDT, so the candidate fails closed instead of mispricing.
-            if _quote_currency(row) != "USDT":
-                self._reject_contract(
-                    symbol, underlying, "SPOT_QUOTE_CONVERSION_UNAVAILABLE")
-                return None
             if side == "SELL":
                 self._reject_contract(symbol, underlying,
                                       "SPOT_SHORT_UNSUPPORTED")
@@ -939,15 +1006,16 @@ class ForwardProposalResolver:
         if mark <= 0:
             self._reject_contract(symbol, underlying, "NO_MARK_PRICE")
             return None
-        if instrument_class == "SPOT":
+        lot_size = int(row[4])
+        if instrument_class == "SPOT" and exchange == "DELTA_INDIA":
             multiplier_e8 = universe.spot_multiplier_e8(underlying) or 0
             quantity = universe.spot_quantity(underlying) or 0
             margin_rate = SPOT_MARGIN_E8
         else:
             multiplier_e8 = int(row[5])
-            quantity = 1
-            margin_rate = PERP_INITIAL_MARGIN_E8
-        lot_size = int(row[4])
+            quantity = max(1, lot_size)
+            margin_rate = (SPOT_MARGIN_E8 if instrument_class == "SPOT"
+                           else PERP_INITIAL_MARGIN_E8)
         if multiplier_e8 <= 0 or quantity <= 0 or lot_size <= 0:
             self._reject_contract(symbol, underlying, "INVALID_METADATA")
             return None
@@ -999,8 +1067,10 @@ class ForwardProposalResolver:
                     quantity=quantity,
                     contract_multiplier_e8=multiplier_e8,
                     lot_size=lot_size, book=book, mark_micro_usdt=mark,
-                    quote_currency=_quote_currency(row),
-                    funding_rate_e8=ticker.funding_rate_e8),
+                    quote_currency=("USDT" if venue_quote in ("INR", "USD")
+                                    else venue_quote),
+                    funding_rate_e8=ticker.funding_rate_e8,
+                    exchange=exchange),
                 margin_required_micro_usdt=margin,
                 r_contract_micro_usdt=r_contract,
                 r_plan_micro_usdt=stop_amount,
@@ -1009,9 +1079,16 @@ class ForwardProposalResolver:
                 signal_key=signal_key,
                 exit_metadata={
                     "underlying": underlying, "candle_open_at": bar_stamp,
+                    "expiry_at": (str(row[6]) if instrument_class == "FUTURE"
+                                  and row[6] else ""),
                     "direction": direction or "SAME",
                     "atr_stop_fraction": str(fraction),
                     "target_r_multiple": str(ratio),
+                    "venue_quote_currency": venue_quote,
+                    "inr_rate_paise": inr_rate,
+                    "native_mark_micro": (
+                        int(self.tickers[symbol].mark_price_micro_usdt)
+                        if venue_quote == "INR" else 0),
                     "initial_margin_micro_usdt": margin,
                     "maintenance_margin_micro_usdt": maintenance,
                     "liquidation_price_micro_usdt": liquidation,
@@ -1032,12 +1109,48 @@ class ForwardProposalResolver:
             r_contract_atomic=r_contract,
             instrument_class=instrument_class,
             underlying_notional_atomic=notional,
-            signal_key=signal_key)
+            signal_key=signal_key, exchange=exchange)
+        confidence = assessment.confidence if assessment is not None else 0
         return CandidateProposal(
             strategy_id=spec.strategy_id, regime_id=regime.regime_id,
             snapshot=snapshot, direct_parent=parent,
             trigger_names=tuple(trigger_names), signal_key=signal_key,
-            entry_path=entry_path)
+            entry_path=entry_path, confidence=confidence,
+            expected_r=ratio,
+            rank_score=confidence * 1000 + min(5000, int(ratio * 1000)),
+            assessment_state=(assessment.state if assessment is not None
+                              else ""))
+
+
+def _inr_ticker_to_usdt(ticker: Any, rate_paise: int) -> Any:
+    if rate_paise <= 0:
+        return ticker
+    def convert(value):
+        if value is None:
+            return None
+        return max(1, int(Decimal(int(value)) * Decimal(100)
+                         / Decimal(rate_paise)))
+    return dataclasses.replace(
+        ticker,
+        mark_price_micro_usdt=convert(ticker.mark_price_micro_usdt),
+        index_price_micro_usdt=convert(ticker.index_price_micro_usdt),
+        best_bid_micro_usdt=convert(ticker.best_bid_micro_usdt),
+        best_ask_micro_usdt=convert(ticker.best_ask_micro_usdt),
+        quote_currency="USDT")
+
+
+def _inr_book_to_usdt(book: matcher.OrderBook, rate_paise: int) -> matcher.OrderBook:
+    if rate_paise <= 0:
+        return book
+    def convert(value):
+        return max(1, int(Decimal(int(value)) * Decimal(100)
+                         / Decimal(rate_paise)))
+    return matcher.OrderBook(
+        book.instrument_symbol,
+        bids=tuple(matcher.BookLevel(convert(level.price_micro_usdt),
+                                     level.size_contracts) for level in book.bids),
+        asks=tuple(matcher.BookLevel(convert(level.price_micro_usdt),
+                                     level.size_contracts) for level in book.asks))
 
 
 def _quote_currency(row: sqlite3.Row) -> str:
@@ -1098,12 +1211,18 @@ class ForwardExecutionPipeline:
             return None
 
     def _refresh_oracle(self, underlying: str,
-                        fallback: sentinel.OracleState
+                        fallback: sentinel.OracleState,
+                        exchange: str = "DELTA_INDIA"
                         ) -> Optional[sentinel.OracleState]:
         if self._oracle_provider is None:
             return fallback
         try:
-            return self._oracle_provider(underlying)
+            return self._oracle_provider(underlying, exchange)
+        except TypeError:
+            try:
+                return self._oracle_provider(underlying)
+            except Exception:
+                return None
         except Exception:
             return None
 
@@ -1120,6 +1239,27 @@ class ForwardExecutionPipeline:
             assessments=assessments,
             regime_by_underlying=regime_by_underlying,
             underlying_filter=underlying_filter)
+
+    def _record_opportunity(self, proposal: CandidateProposal, rank: int,
+                            eligible: bool, reason: str,
+                            current: dt.datetime) -> None:
+        try:
+            instrument = (proposal.parent_order.legs[0].instrument_symbol
+                          if proposal.parent_order is not None
+                          else proposal.direct_parent.leg.instrument_symbol)
+            assessment = getattr(proposal, "assessment_state", "")
+            self.conn.execute(
+                "INSERT INTO opportunity_events (candidate_id, strategy_id,"
+                " instrument_symbol, exchange, underlying, assessment_state,"
+                " confidence, rank_score, eligible, reason, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (proposal.snapshot.candidate_id, proposal.strategy_id,
+                 instrument, proposal.snapshot.exchange,
+                 proposal.snapshot.underlying, assessment,
+                 int(proposal.confidence), int(proposal.rank_score),
+                 1 if eligible else 0, reason, _iso(current)))
+        except sqlite3.Error:
+            return
 
     def _execute(self, proposal: CandidateProposal):
         if proposal.parent_order is not None:
@@ -1179,7 +1319,9 @@ class ForwardExecutionPipeline:
                 "reason": "PROPOSAL_RESOLUTION_FAILED: {0}".format(
                     type(exc).__name__)}])
         proposals = [p for p in proposals if isinstance(p, CandidateProposal)]
-        proposals.sort(key=lambda p: (p.strategy_id, p.snapshot.underlying))
+        proposals.sort(key=lambda p: (
+            -p.rank_score, p.strategy_id, p.snapshot.exchange,
+            p.snapshot.underlying, p.snapshot.candidate_id))
         executed = 0
         evaluated = 0
         dispatched: List[str] = []
@@ -1209,7 +1351,10 @@ class ForwardExecutionPipeline:
                                   "DUPLICATE_SIGNAL", moment=current)
         funnel.record(self.conn, funnel.CANDIDATE,
                       str(len(proposals)), moment=current)
-        for proposal in proposals[:MAX_PROPOSALS_PER_CYCLE]:
+        for rank_index, proposal in enumerate(
+                proposals[:MAX_PROPOSALS_PER_CYCLE]):
+            self._record_opportunity(proposal, rank_index, eligible=True,
+                                     reason="RANKED", current=current)
             try:
                 proposal.validate()
             except PipelineError as exc:
@@ -1217,14 +1362,21 @@ class ForwardExecutionPipeline:
                     "candidate_id": proposal.snapshot.candidate_id,
                     "strategy_id": proposal.strategy_id,
                     "reason": str(exc), "gate_id": "SYS"})
+                funnel.record(self.conn, funnel.REJECT_CONTRACT,
+                              "INVALID_CANDIDATE:" + str(exc), moment=current)
                 continue
-            expected = regimes_map.get(proposal.snapshot.underlying)
+            composite = "{0}:{1}".format(
+                proposal.snapshot.exchange, proposal.snapshot.underlying)
+            expected = (regimes_map.get(composite)
+                        or regimes_map.get(proposal.snapshot.underlying))
             expected_id = expected.regime_id if expected is not None else regime_id
             if proposal.regime_id != expected_id:
                 vetoed.append({
                     "candidate_id": proposal.snapshot.candidate_id,
                     "strategy_id": proposal.strategy_id,
                     "reason": "REGIME_MISMATCH", "gate_id": "SYS"})
+                funnel.record(self.conn, funnel.REJECT_CONTRACT,
+                              "REGIME_MISMATCH", moment=current)
                 continue
             triggered.append({
                 "candidate_id": proposal.snapshot.candidate_id,
@@ -1233,6 +1385,10 @@ class ForwardExecutionPipeline:
                 "trigger_names": list(proposal.trigger_names),
                 "entry_path": proposal.entry_path,
                 "instrument_class": proposal.snapshot.instrument_class,
+                "exchange": proposal.snapshot.exchange,
+                "rank": rank_index,
+                "confidence": proposal.confidence,
+                "expected_r": str(proposal.expected_r),
             })
             # Revalidate against a portfolio built after every prior fill. A
             # stale snapshot can never approve a later candidate in the batch.
@@ -1250,7 +1406,8 @@ class ForwardExecutionPipeline:
                     break
                 current_portfolio = refreshed
             current_oracle = self._refresh_oracle(
-                proposal.snapshot.underlying, oracle_state)
+                proposal.snapshot.underlying, oracle_state,
+                proposal.snapshot.exchange)
             if current_oracle is None:
                 funnel.record(self.conn, funnel.REJECT_STALE,
                               "ORACLE_UNAVAILABLE", moment=current)
@@ -1265,6 +1422,9 @@ class ForwardExecutionPipeline:
                 self.sentinel_config,
                 self.matcher_config.cost_model_version)
             if not decision.authorized:
+                self._record_opportunity(
+                    proposal, rank_index, eligible=False,
+                    reason=str(decision.reason), current=current)
                 rejected_sentinel += 1
                 vetoed.append({
                     "candidate_id": proposal.snapshot.candidate_id,

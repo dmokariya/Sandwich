@@ -105,3 +105,14 @@ and `EXECUTION_SPECIFICATION.md`.
 Read-only dashboard endpoints: `/api/dashboard`, `/api/intelligence`,
 `/api/telemetry/status`. Control remains `POST /api/power/state` (loopback,
 `source=POWERSTATION`) and `POST /api/state` (loopback same-origin).
+
+---
+
+## Engine 3.0 (multi-venue)
+
+Public read-only adapters cover Delta Exchange India, Binance Spot and Binance
+USDⓈ-M Futures. The engine discovers instruments, hydrates a 28-symbol
+five-minute watchlist, ranks opportunities across the universe, executes paper
+options/perpetuals/futures/USDT-equivalent spot, and maintains an internal
+INR/USDT/USD/crypto wallet. See `INSTRUMENT_UNIVERSE.md`, `DATA_INTEGRITY.md`,
+`RISK_MANAGEMENT.md` §2E and `LEARNING_ENGINE.md`.

@@ -83,14 +83,17 @@ class CandidateSnapshot:
     instrument_class: str = "OPTION"
     underlying_notional_atomic: int = 0
     signal_key: str = ""
+    exchange: str = "DELTA_INDIA"
 
     def validate(self) -> None:
         if not self.candidate_id or not self.strategy_id:
             raise SentinelError("candidate and strategy ids are required")
         if self.underlying not in UNDERLYINGS:
             raise SentinelError("unsupported underlying")
-        if self.instrument_class not in ("OPTION", "PERP", "SPOT"):
+        if self.instrument_class not in ("OPTION", "PERP", "FUTURE", "SPOT"):
             raise SentinelError("unsupported instrument class")
+        if not self.exchange:
+            raise SentinelError("exchange is required")
         _integer(self.margin_required_atomic, "margin_required_atomic", minimum=0)
         _integer(self.r_contract_atomic, "r_contract_atomic", minimum=1)
         _integer(self.vega_candidate_micro_usdt, "vega_candidate_micro_usdt")
@@ -180,6 +183,7 @@ class SentinelConfig:
     max_tail_risk_pct: Decimal = Decimal("0.35")
     max_underlying_exposure_pct: Decimal = Decimal("0.45")
     max_directional_concentration_pct: Decimal = Decimal("0.60")
+    max_correlated_exposure_pct: Decimal = Decimal("0.80")
     min_available_cash_pct: Decimal = Decimal("0.10")
     vega_cap_micro_usdt: Optional[int] = 5_000_000
     oracle_divergence_pct: Decimal = Decimal("0.010")
@@ -190,6 +194,7 @@ class SentinelConfig:
                      "max_net_delta", "max_tail_risk_pct",
                      "max_underlying_exposure_pct",
                      "max_directional_concentration_pct",
+                     "max_correlated_exposure_pct",
                      "min_available_cash_pct",
                      "oracle_divergence_pct", "oracle_max_age_seconds"):
             value = _decimal(getattr(self, name), name)
@@ -362,6 +367,17 @@ def _evaluate_validated(candidate: CandidateSnapshot, portfolio: PortfolioState,
             projected_exposure_atomic=int(gross),
             ratio=str(underlying_ratio))
 
+    # Gate 12: correlated-bucket gross exposure. Venue diversification does
+    # not create new risk budget for the same crypto bucket.
+    total_gross = sum(
+        int(value) for value in portfolio.gross_exposure_by_underlying.values())
+    correlated = (Decimal(total_gross) + notional) / wallet
+    if correlated > config.max_correlated_exposure_pct:
+        return _veto(
+            "GATE-12", "CORRELATED_EXPOSURE_LIMIT",
+            projected_gross_atomic=int(Decimal(total_gross) + notional),
+            ratio=str(correlated))
+
     # Gate 11: available cash after the projected margin. Margin is reserved,
     # not spent, but cash must still be positive after the entry.
     available = Decimal(portfolio.available_cash_atomic
@@ -445,4 +461,20 @@ __all__ = [
     "UNDERLYINGS", "SentinelError", "CandidateSnapshot", "PortfolioState",
     "OracleState", "SentinelConfig", "SentinelDecision", "evaluate",
     "record_decision", "evaluate_and_record", "normalize_delta",
+    "risk_based_capacity",
 ]
+
+
+def risk_based_capacity(equity_atomic: int, planned_risk_atomic: int,
+                        config: Optional["SentinelConfig"] = None) -> int:
+    """Largest parent count the tail-risk budget can support.
+
+    Capacity is min(configured cap, floor(equity × max_tail_risk / R_plan)).
+    It is advisory for reporting; Sentinel still vetoes every entry.
+    """
+    cfg = config or SentinelConfig()
+    if equity_atomic <= 0 or planned_risk_atomic <= 0:
+        return 1
+    budget = Decimal(equity_atomic) * cfg.max_tail_risk_pct
+    computed = int(budget // Decimal(planned_risk_atomic))
+    return max(1, min(cfg.max_positions, computed))

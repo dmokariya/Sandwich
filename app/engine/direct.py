@@ -18,19 +18,20 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from app.domain import universe
-from app.engine import matcher, scorecard
+from app.domain import universe, wallet
+from app.engine import learning, matcher, scorecard
 
 UTC = dt.timezone.utc
 MULTIPLIER_SCALE = 100_000_000
 SETTLEMENT = "USDT"
 PERP = "PERP"
+FUTURE = "FUTURE"
 SPOT = "SPOT"
-DIRECT_CLASSES = (PERP, SPOT)
+DIRECT_CLASSES = (PERP, FUTURE, SPOT)
 FUNDING_HOURS_UTC = (0, 8, 16)
 
 
@@ -48,18 +49,24 @@ class DirectConfig:
     floor_bps_e8: int = 200_000               # 20 bps LTP floor
     illiquidity_step_bps_e8: int = 200_000
     maintenance_margin_e8: int = 50_000_000   # 50% initial (venue: 0.5)
+    allow_partial: bool = False
+    min_fill_ratio_e8: int = 10_000_000
+    liquidation_penalty_e8: int = 12_500_000  # 1.25% of notional
     cost_model_version: str = "delta-direct-1"
 
     def validate(self) -> None:
         for name in ("perp_taker_rate_e8", "spot_taker_rate_e8",
                      "spot_buy_fee_rate_e8", "gst_rate_e8", "tds_rate_e8",
                      "floor_bps_e8", "illiquidity_step_bps_e8",
-                     "maintenance_margin_e8"):
+                     "maintenance_margin_e8", "liquidation_penalty_e8"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise DirectError("{0} must be a non-negative integer".format(name))
         if not self.cost_model_version:
             raise DirectError("cost_model_version is required")
+        _int(self.min_fill_ratio_e8, "min_fill_ratio_e8", minimum=0)
+        if self.min_fill_ratio_e8 > MULTIPLIER_SCALE:
+            raise DirectError("min_fill_ratio_e8 must be <= 1e8")
 
 
 def _int(value: object, field_name: str, minimum: Optional[int] = None) -> int:
@@ -109,6 +116,7 @@ class DirectLeg:
     mark_micro_usdt: int
     quote_currency: str = "USDT"
     funding_rate_e8: Optional[int] = None
+    exchange: str = "DELTA_INDIA"
 
     def validate(self) -> None:
         if not self.instrument_symbol:
@@ -116,7 +124,7 @@ class DirectLeg:
         if self.underlying not in universe.UNDERLYINGS:
             raise DirectError("unsupported underlying")
         if self.instrument_class not in DIRECT_CLASSES:
-            raise DirectError("direct execution requires PERP or SPOT")
+            raise DirectError("direct execution requires PERP, FUTURE or SPOT")
         if self.side not in ("BUY", "SELL"):
             raise DirectError("side must be BUY or SELL")
         _int(self.quantity, "quantity", minimum=1)
@@ -179,6 +187,8 @@ class DirectFill:
     notional_micro_usdt: int
     fee_micro_usdt: int
     gst_micro_usdt: int
+    partial: bool = False
+    requested_quantity: int = 0
 
 
 @dataclass(frozen=True)
@@ -228,17 +238,30 @@ def _build_fill(leg: DirectLeg, config: DirectConfig) -> DirectFill:
     side = matcher.OrderSide(leg.side)
     levels = leg.book.levels(side)
     top = levels[0].price_micro_usdt
-    slippage = _slippage(leg.book, side, leg.quantity, leg.mark_micro_usdt, config)
+    quantity = leg.quantity
+    partial = False
+    if config.allow_partial:
+        depth = sum(level.size_contracts for level in levels)
+        fillable = min(quantity, depth)
+        if fillable < quantity:
+            if fillable * MULTIPLIER_SCALE < config.min_fill_ratio_e8 * quantity:
+                raise DirectError("insufficient depth for a viable partial fill")
+            quantity = max(1, fillable)
+            partial = True
+            leg = replace(leg, quantity=quantity)
+    slippage = _slippage(leg.book, side, quantity, leg.mark_micro_usdt, config)
     fill_price = (top + slippage if side is matcher.OrderSide.BUY
                   else max(1, top - slippage))
     notional = notional_micro_usdt(
-        fill_price, leg.quantity, leg.contract_multiplier_e8)
+        fill_price, quantity, leg.contract_multiplier_e8)
     fee = _fee(leg, notional, config)
     gst = _ceil_ratio(fee * config.gst_rate_e8, MULTIPLIER_SCALE)
     return DirectFill(
         leg=leg, top_price_micro_usdt=top, slippage_micro_usdt=slippage,
         fill_price_micro_usdt=fill_price, notional_micro_usdt=notional,
-        fee_micro_usdt=fee, gst_micro_usdt=gst)
+        fee_micro_usdt=fee, gst_micro_usdt=gst,
+        partial=partial, requested_quantity=(
+            leg.quantity if partial else 0))
 
 
 def _now_iso() -> str:
@@ -250,6 +273,7 @@ def _metadata(parent: DirectParent, fill: DirectFill) -> str:
         "strategy_id": parent.strategy_id,
         "regime_id": parent.regime_id,
         "instrument_class": parent.leg.instrument_class,
+        "exchange": parent.leg.exchange,
         "side": parent.leg.side,
         "contract_multiplier_e8": parent.leg.contract_multiplier_e8,
         "underlying_mark_micro_usdt": parent.leg.mark_micro_usdt,
@@ -267,9 +291,26 @@ def _metadata(parent: DirectParent, fill: DirectFill) -> str:
         "last_funding_at": "",
         "trailing_high_micro_usdt": fill.fill_price_micro_usdt,
         "trailing_low_micro_usdt": fill.fill_price_micro_usdt,
+        "partial_fill": 1 if fill.partial else 0,
+        "requested_quantity": fill.requested_quantity or parent.leg.quantity,
     }
     payload.update(dict(parent.exit_metadata))
     return json.dumps(payload, sort_keys=True)
+
+
+def _wallet_seeded(conn: sqlite3.Connection) -> bool:
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM wallet_balances").fetchone()[0] > 0
+    except sqlite3.Error:
+        return False
+
+
+def _post_wallet(conn: sqlite3.Connection, exchange: str, entry_type: str,
+                 amount: int, reference: str) -> None:
+    if amount == 0 or not _wallet_seeded(conn):
+        return
+    wallet.post(conn, exchange, "USDT", entry_type, amount, reference)
 
 
 def _require_paper_account(conn: sqlite3.Connection) -> int:
@@ -285,10 +326,11 @@ def _signal_insert(conn: sqlite3.Connection, parent: DirectParent) -> None:
     if not parent.signal_key:
         return
     conn.execute(
-        "INSERT INTO signal_events (signal_key, strategy_id, underlying,"
-        " candle_open_at, direction, trade_id, instrument_class, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?)",
-        (parent.signal_key, parent.strategy_id, parent.leg.underlying,
+        "INSERT INTO signal_events (signal_key, strategy_id, exchange,"
+        " underlying, candle_open_at, direction, trade_id, instrument_class,"
+        " created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (parent.signal_key, parent.strategy_id, parent.leg.exchange,
+         parent.leg.underlying,
          str(parent.exit_metadata.get("candle_open_at") or ""),
          str(parent.exit_metadata.get("direction") or ""),
          parent.parent_trade_id, parent.leg.instrument_class, _now_iso()))
@@ -323,30 +365,35 @@ def execute_direct(conn: sqlite3.Connection, parent: DirectParent,
         order_id = "{0}-O0".format(parent.parent_trade_id)
         position_ref = "{0}-P0".format(parent.parent_trade_id)
         conn.execute(
-            "INSERT INTO orders (order_id, trade_id, instrument_symbol,"
-            " underlying, side, quantity, limit_price_micro_usdt,"
-            " fill_price_micro_usdt, premium_micro_usdt, status,"
-            " cost_model_version) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (order_id, parent.parent_trade_id, leg.instrument_symbol,
-             leg.underlying, leg.side, leg.quantity,
+            "INSERT INTO orders (order_id, trade_id, exchange,"
+            " instrument_symbol, underlying, side, quantity,"
+            " limit_price_micro_usdt, fill_price_micro_usdt,"
+            " premium_micro_usdt, status, cost_model_version)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (order_id, parent.parent_trade_id, leg.exchange,
+             leg.instrument_symbol, leg.underlying, leg.side, leg.quantity,
              fill.fill_price_micro_usdt, fill.fill_price_micro_usdt,
-             fill.notional_micro_usdt, "FILLED", cfg.cost_model_version))
+             fill.notional_micro_usdt,
+             "PARTIALLY_FILLED" if fill.partial else "FILLED",
+             cfg.cost_model_version))
         btc_satoshi = (
             _round_signed(leg.quantity * leg.contract_multiplier_e8,
                           MULTIPLIER_SCALE) if leg.underlying == "BTC" else None)
         conn.execute(
-            "INSERT INTO positions (reference, trade_id, instrument_symbol,"
-            " underlying, instrument_type, settlement_currency,"
-            " strike_price_micro_usdt, contract_multiplier, lot_size,"
-            " btc_quantity_satoshi, status, quantity,"
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, strike_price_micro_usdt,"
+            " contract_multiplier, lot_size, btc_quantity_satoshi,"
+            " base_quantity_units, base_scale, status, quantity,"
             " entry_price_micro_usdt, premium_micro_usdt, fees_micro_usdt,"
             " funding_micro_usdt, metadata_json)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (position_ref, parent.parent_trade_id, leg.instrument_symbol,
-             leg.underlying, leg.instrument_class, SETTLEMENT, None,
-             leg.contract_multiplier_e8, leg.lot_size, btc_satoshi, "OPEN",
-             leg.quantity, fill.fill_price_micro_usdt, 0,
-             fill.fee_micro_usdt, 0, _metadata(parent, fill)))
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (position_ref, parent.parent_trade_id, leg.exchange,
+             leg.instrument_symbol, leg.underlying, leg.instrument_class,
+             SETTLEMENT, None, leg.contract_multiplier_e8, leg.lot_size,
+             btc_satoshi, btc_satoshi, 100_000_000, "OPEN", leg.quantity,
+             fill.fill_price_micro_usdt, 0, fill.fee_micro_usdt, 0,
+             _metadata(parent, fill)))
         conn.execute(
             "INSERT INTO trade_risk (trade_id, margin_requirement_micro_usdt,"
             " r_contract_micro_usdt, created_at) VALUES (?,?,?,?)",
@@ -359,6 +406,11 @@ def execute_direct(conn: sqlite3.Connection, parent: DirectParent,
                 " balance_micro_usdt + ?, updated_at = ?"
                 " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
                 (cash_delta, _now_iso()))
+        if leg.instrument_class == SPOT:
+            _post_wallet(conn, leg.exchange, "SPOT_COST",
+                         -fill.notional_micro_usdt, parent.parent_trade_id)
+        _post_wallet(conn, leg.exchange, "ENTRY_FEE", -friction,
+                     parent.parent_trade_id)
         conn.execute("COMMIT")
     except DirectError:
         if conn.in_transaction:
@@ -399,7 +451,8 @@ def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
         rows = conn.execute(
             "SELECT id, reference, quantity, contract_multiplier,"
             " entry_price_micro_usdt, metadata_json, fees_micro_usdt,"
-            " funding_micro_usdt, underlying, instrument_type"
+            " funding_micro_usdt, underlying, instrument_type,"
+            " instrument_symbol"
             " FROM positions WHERE trade_id = ? AND status <> 'CLOSED'"
             " ORDER BY id", (parent_trade_id,)).fetchall()
         if not rows:
@@ -448,10 +501,16 @@ def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
             cfg.spot_taker_rate_e8 if klass == SPOT
             else cfg.perp_taker_rate_e8), MULTIPLIER_SCALE)
         exit_gst = _ceil_ratio(exit_fee * cfg.gst_rate_e8, MULTIPLIER_SCALE)
+        liquidation_penalty = (
+            _ceil_ratio(exit_notional * cfg.liquidation_penalty_e8,
+                        MULTIPLIER_SCALE)
+            if exit_reason == "LIQUIDATION" else 0)
         tds = (_ceil_ratio(gross * cfg.tds_rate_e8, MULTIPLIER_SCALE)
                if gross > 0 else 0)
-        net = gross - entry_fee - entry_gst - exit_fee - exit_gst - funding - tds
-        cash_delta = cash_credit - exit_fee - exit_gst - funding - tds
+        net = (gross - entry_fee - entry_gst - exit_fee - exit_gst
+               - liquidation_penalty - funding - tds)
+        cash_delta = (cash_credit - exit_fee - exit_gst
+                      - liquidation_penalty - funding - tds)
         conn.execute(
             "UPDATE positions SET status='CLOSED', exit_price_micro_usdt=?,"
             " closed_at=?, pnl_micro_usdt=? WHERE id=?",
@@ -467,6 +526,18 @@ def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
             " balance_micro_usdt + ?, updated_at = ?"
             " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
             (cash_delta, stamp))
+        exchange_name = str(metadata.get("exchange") or "DELTA_INDIA")
+        if klass == SPOT:
+            _post_wallet(conn, exchange_name, "SPOT_PROCEEDS",
+                         exit_notional, parent_trade_id)
+        else:
+            _post_wallet(conn, exchange_name, "REALISED_PNL", gross,
+                         parent_trade_id)
+        _post_wallet(conn, exchange_name, "EXIT_FEE",
+                     -(exit_fee + exit_gst + liquidation_penalty),
+                     parent_trade_id)
+        _post_wallet(conn, exchange_name, "FUNDING", -funding, parent_trade_id)
+        _post_wallet(conn, exchange_name, "TDS_RESERVE", -tds, parent_trade_id)
         conn.execute(
             "INSERT INTO exit_events (trade_id, exit_reason,"
             " exit_price_micro_usdt, net_pnl_micro_usdt, metadata_json,"
@@ -479,6 +550,16 @@ def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
                         sort_keys=True), stamp))
         outcome = scorecard.apply_trade_locked(
             conn, parent_trade_id, strategy_id, regime_id, net, r_plan)
+        try:
+            learning.record_outcome(
+                conn, parent_trade_id, strategy_id, str(row[10]),
+                str(metadata.get("exchange") or "DELTA_INDIA"),
+                "LONG" if side == "BUY" else "SHORT", regime_id,
+                outcome.outcome.value, gross, net,
+                entry_fee + entry_gst + exit_fee + exit_gst, funding,
+                stamp, "5m")
+        except Exception:
+            pass
         conn.execute("COMMIT")
     except DirectError:
         if conn.in_transaction:
@@ -495,7 +576,7 @@ def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
     return DirectClose(
         parent_trade_id=parent_trade_id, gross_micro_usdt=gross,
         entry_friction_micro_usdt=entry_fee + entry_gst,
-        exit_friction_micro_usdt=exit_fee + exit_gst,
+        exit_friction_micro_usdt=exit_fee + exit_gst + liquidation_penalty,
         funding_micro_usdt=funding, tds_reserve_micro_usdt=tds,
         net_realized_pnl_micro_usdt=net, closed_positions=1,
         outcome=outcome.outcome.value, r_multiple=outcome.r_multiple,

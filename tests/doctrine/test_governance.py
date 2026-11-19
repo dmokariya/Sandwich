@@ -113,6 +113,7 @@ class SchemaSourceTests(unittest.TestCase):
         expected_002 = module.extract_002()
         expected_003 = module.extract_003()
         expected_004 = module.extract_004()
+        expected_005 = module.extract_005()
         self.assertEqual(
             expected_001,
             (ROOT / "db" / "migrations" / "001_schema.sql").read_text(
@@ -128,6 +129,10 @@ class SchemaSourceTests(unittest.TestCase):
         self.assertEqual(
             expected_004,
             (ROOT / "db" / "migrations" / "004_engine_expansion.sql").read_text(
+                encoding="utf-8"))
+        self.assertEqual(
+            expected_005,
+            (ROOT / "db" / "migrations" / "005_multi_asset_check.sql").read_text(
                 encoding="utf-8"))
 
     def test_schema_document_owns_the_only_ddl_block(self) -> None:

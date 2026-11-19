@@ -150,7 +150,7 @@ class DirectAccountingTests(unittest.TestCase):
 
     def test_unsupported_and_short_spot_are_rejected(self):
         parent = self.spot_parent("bad-underlying")
-        object.__setattr__(parent.leg, "underlying", "DOGE")
+        object.__setattr__(parent.leg, "underlying", "ZZZZ")
         with self.assertRaises(direct.DirectError):
             direct.execute_direct(self.conn, parent)
         parent = self.spot_parent("short-spot")

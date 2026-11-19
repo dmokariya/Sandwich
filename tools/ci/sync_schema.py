@@ -20,6 +20,7 @@ TARGET_001 = ROOT / "db" / "migrations" / "001_schema.sql"
 TARGET_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 TARGET_003 = ROOT / "db" / "migrations" / "003_underlying_check.sql"
 TARGET_004 = ROOT / "db" / "migrations" / "004_engine_expansion.sql"
+TARGET_005 = ROOT / "db" / "migrations" / "005_multi_asset_check.sql"
 
 HEADER_001 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 -- Source: docs/DATABASE_SCHEMA.md (single canonical DDL, T-DOC-07)
@@ -69,7 +70,8 @@ HEADER_004 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
 EXPECTED_TABLES_001 = 8
 EXPECTED_TABLES_002 = 12
 EXPECTED_TABLES_003 = 4
-EXPECTED_TABLES_004 = 7
+EXPECTED_TABLES_004 = 14
+EXPECTED_TABLES_005 = 3
 
 
 def _section(text: str, start_marker: str, end_marker: str | None) -> str:
@@ -112,16 +114,36 @@ def extract_003() -> str:
         section, "§6.2 UNIVERSE WIDENING", EXPECTED_TABLES_003) + "\n"
 
 
+HEADER_005 = """-- GENERATED FILE - DO NOT EDIT BY HAND.
+-- Source: docs/DATABASE_SCHEMA.md §6.4 (multi-asset widening, T-DOC-07)
+-- Regenerate: python3 tools/ci/sync_schema.py
+-- Verify:     python3 tools/ci/sync_schema.py --check
+--
+-- Amendment 3.0.0. Rebuilds the three append-only event tables whose old
+-- underlying CHECK was limited to four assets. Every row is preserved.
+
+"""
+
+
 def extract_004() -> str:
     text = SOURCE.read_text(encoding="utf-8")
-    section = _section(text, "### 6.3 Engine expansion (migration 004)", None)
+    section = _section(text, "### 6.3 Engine expansion (migration 004)",
+                       "### 6.4 Multi-asset event tables")
     return HEADER_004 + _extract(
         section, "§6.3 ENGINE EXPANSION", EXPECTED_TABLES_004) + "\n"
 
 
+def extract_005() -> str:
+    text = SOURCE.read_text(encoding="utf-8")
+    section = _section(text, "### 6.4 Multi-asset event tables", None)
+    return HEADER_005 + _extract(
+        section, "§6.4 MULTI-ASSET EVENT TABLES", EXPECTED_TABLES_005) + "\n"
+
+
 def main(argv) -> int:
     bodies = ((TARGET_001, extract_001()), (TARGET_002, extract_002()),
-              (TARGET_003, extract_003()), (TARGET_004, extract_004()))
+              (TARGET_003, extract_003()), (TARGET_004, extract_004()),
+              (TARGET_005, extract_005()))
     if "--check" in argv:
         failed = False
         for target, body in bodies:

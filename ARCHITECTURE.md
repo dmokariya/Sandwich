@@ -817,7 +817,7 @@ POWER_ON/AUTOTRADER_RUNNING
                 ├─ option → perpetual → spot contract selection
                 ├─ Liquidity Gate L-1…L-8
                 ├─ fresh portfolio rebuild
-                ├─ Sentinel Gates 1–11
+                ├─ Sentinel Gates 1–12
                 ├─ atomic paper fill
                 └─ fresh portfolio rebuild
 POWER_OFF
@@ -874,3 +874,45 @@ rejections, entries, closed positions, W/L/S and promotion/demotion counts, plus
 the per-underlying assessment and the capability matrix. There is no client-side
 polling loop; the SSE stream is the only live channel and it closes in
 `POWER_OFF`.
+
+---
+
+## AMENDMENT 3.0.0 — VENUE-INDEPENDENT MULTI-ASSET TOPOLOGY
+
+```text
+venue registry (app/domain/venues.py)
+  ├─ DELTA_INDIA        option chain + perps + INR spot
+  ├─ BINANCE_SPOT       USDT/USD spot (813 verified pairs)
+  └─ BINANCE_FUTURES    perpetual + dated USDT-M futures (562 products)
+
+discovery
+  per-venue public products/tickers → normalised InstrumentSpec/Ticker
+  → instruments(exchange, symbol, class, quote, sizes, fees, margin, expiry)
+  → universe_assets (dynamic register)
+  → instrument_capabilities + exchange_health
+
+market data
+  28-symbol watchlist: Delta perps/spot + Binance spot/futures majors
+  Delta WS feed + REST catch-up for every venue
+  one CandleRing per qualified symbol, one assessment per closed bar
+
+opportunity engine
+  all assessments → strategy compatibility → executable structure
+  → expected net R/R and rank score → Liquidity Gate L-1…L-8
+  → fresh portfolio snapshot → Sentinel Gate 1…11 → atomic paper fill
+  → fresh portfolio snapshot
+
+wallet / learning
+  wallet_ledger (INR/USDT/USD/crypto per exchange)
+  combination_outcomes + strategy_instrument_stats (strategy×instrument×
+  direction×regime×timeframe×exchange)
+  promotion is evidence-gated; Sentinel and sizing are untouched
+```
+
+Venue-qualified symbols are `EXCHANGE:VENUE_SYMBOL`; legacy Delta symbols
+remain valid. `venues.underlying_for` is exact and handles `_INR`, `USDT`,
+perpetual and option forms without prefix guessing.
+
+The engine dispatches one ranked universe cycle per closed bar once every warm
+ring is current; a stale venue is excluded after two bar intervals instead of
+blocking the others.

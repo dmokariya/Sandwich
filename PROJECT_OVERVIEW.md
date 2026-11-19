@@ -30,7 +30,7 @@ used to fit or optimise a strategy.
 | WebSocket | `wss://socket.india.delta.exchange` |
 | Access | Public market data only; no private execution or transfer API |
 | Underlyings | BTC, ETH |
-| Instruments | European Calls/Puts; USDT perpetuals (directional or hedge); crypto/INR spot (paper USDT-equivalent) |
+| Instruments | Delta options/perps/INR spot; Binance USDT spot, perpetuals and dated futures; paper USDT-equivalent multi-venue accounting |
 | Settlement | USDT or INR per contract metadata |
 | Symbol format | `C-BTC-90000-261120`, `P-ETH-3200-261120` |
 | Trading calendar | 24/7/365 |

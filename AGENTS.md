@@ -70,6 +70,13 @@ These rules apply to every agent working in this repository.
 - The authorized Phase 5.4 surface is `app/engine/bootstrap.py`, the live
   normalization paths in `app/adapters/delta_client.py`, the lifecycle wiring in
   `app/main.py` and `app/web.py`, and `tests/smoke/`.
+- The authorized Phase 7.0 surface (owner amendment 3.0.0) adds
+  `app/domain/venues.py`, `app/domain/wallet.py`, `app/adapters/binance_client.py`,
+  `app/engine/learning.py`, the multi-venue paths in `app/orchestrator.py`,
+  `app/engine/pipeline.py`, `app/engine/matcher.py`, `app/engine/direct.py` and
+  the wallet/learning/opportunity endpoints in `app/web.py`. Public read-only
+  venues are Delta Exchange India and Binance spot/USDⓈ-M futures. No private
+  endpoint, credential or live order route is permitted.
 - The authorized Phase 6.0 surface (owner amendment 2.0.0) is
   `app/domain/intelligence.py` (directional assessment),
   `app/domain/venue.py` (discovery and capability matrix),

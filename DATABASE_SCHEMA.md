@@ -1,8 +1,8 @@
 # SANDWICH — DATABASE SCHEMA
 
 **Document ID:** `DOC-SW-DB-001`  
-**Version:** `4.0.0-LOCKED`
-**Status:** `PERMANENT — ACTIVE ENGINE AND INSTRUMENT CLASSES`
+**Version:** `5.0.0-LOCKED`
+**Status:** `PERMANENT — VENUE-INDEPENDENT MULTI-ASSET LEDGER`
 **Phase:** `1.0.0-ACTIVE`
 
 This document owns the canonical DDL. `db/migrations/001_schema.sql` is generated
@@ -80,20 +80,30 @@ CREATE TABLE IF NOT EXISTS system_state (
 );
 
 CREATE TABLE IF NOT EXISTS instruments (
-    instrument_symbol TEXT PRIMARY KEY,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
-    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
-    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
+    instrument_symbol TEXT PRIMARY KEY, -- dynamic_universe_v3
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'FUTURE', 'SPOT')),
+    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'USD', 'INR')),
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'USD', 'INR')),
+    base_currency TEXT NOT NULL DEFAULT '',
     tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
     strike_price_micro_usdt INTEGER,
     lot_size INTEGER NOT NULL CHECK (lot_size > 0),
+    min_order_size_units INTEGER NOT NULL DEFAULT 1 CHECK (min_order_size_units >= 0),
+    quantity_precision INTEGER NOT NULL DEFAULT 0 CHECK (quantity_precision >= 0),
     contract_multiplier INTEGER NOT NULL CHECK (contract_multiplier > 0),
     expiry_at TEXT,
+    trading_status TEXT NOT NULL DEFAULT 'operational',
+    paper_eligible INTEGER NOT NULL DEFAULT 1 CHECK (paper_eligible IN (0, 1)),
+    live_eligible INTEGER NOT NULL DEFAULT 0 CHECK (live_eligible IN (0, 1)),
+    data_quality TEXT NOT NULL DEFAULT 'VERIFIED',
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    last_verified_at TEXT,
     CHECK (
         (instrument_type IN ('PERP', 'SPOT') AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        OR (instrument_type = 'FUTURE' AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NULL)
         OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
     )
 );
@@ -104,14 +114,17 @@ CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference TEXT NOT NULL UNIQUE,
     trade_id TEXT,
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
     instrument_symbol TEXT,
-    underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
-    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
+    underlying TEXT,
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'FUTURE', 'SPOT')),
+    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'USD', 'INR')),
     strike_price_micro_usdt INTEGER,
     contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),
     lot_size INTEGER CHECK (lot_size IS NULL OR lot_size > 0),
     btc_quantity_satoshi INTEGER CHECK (btc_quantity_satoshi IS NULL OR btc_quantity_satoshi >= 0),
+    base_quantity_units INTEGER CHECK (base_quantity_units IS NULL OR base_quantity_units >= 0),
+    base_scale INTEGER CHECK (base_scale IS NULL OR base_scale > 0),
     status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_CLOSED', 'CLOSED', 'MANUAL_CONTROL')),
     quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
     entry_price_paise INTEGER,
@@ -318,7 +331,8 @@ CREATE INDEX IF NOT EXISTS idx_score_events_bucket
 CREATE TABLE IF NOT EXISTS market_candles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     candle_open_at TEXT NOT NULL,
     open_micro_usdt INTEGER NOT NULL CHECK (open_micro_usdt > 0),
     high_micro_usdt INTEGER NOT NULL CHECK (high_micro_usdt > 0),
@@ -363,8 +377,9 @@ END;
 CREATE TABLE IF NOT EXISTS orders (
     order_id TEXT PRIMARY KEY,
     trade_id TEXT NOT NULL,
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    underlying TEXT NOT NULL,
     side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     limit_price_micro_usdt INTEGER CHECK (limit_price_micro_usdt IS NULL OR limit_price_micro_usdt > 0),
@@ -550,46 +565,66 @@ BEGIN SELECT RAISE(ABORT, 'tax_reserve_entries is append-only'); END;
 - Score, risk, FX and tax-reserve ledgers are append-only.
 - Monetary columns use only `*_micro_usdt` or `*_paise` integers.
 
-### 6.2 Universe widening (migration 003)
+### 6.2 Universe widening and multi-venue shape (migration 003)
 
-The register in Constitution Annex A (`BTC`, `ETH`, `SOL`, `XRP`) must be
-enforced at the storage layer, not only in code. Migration `003` widens the
-four `underlying` constraints and nothing else. It is generated from the block
-below; `make schema` writes `db/migrations/003_underlying_check.sql`.
+Owner amendment 3.0.0 makes the register discoverable and the instruments
+multi-venue. Migration `003` rebuilds `instruments`, `positions`,
+`market_candles` and `orders` by copy-and-rename. It removes the fixed
+underlying CHECK (the authorised set is the persisted `universe_assets` table
+and the runtime register), adds `exchange`, `base_currency`, quantity precision,
+order-size, trading-status and eligibility columns, and admits the `FUTURE`
+instrument class. No row is dropped; old rows default to `DELTA_INDIA` and
+`USDT`. `make schema` writes `db/migrations/003_underlying_check.sql`.
 
 ```sql
 BEGIN IMMEDIATE;
 DROP TABLE IF EXISTS instruments_003;
 CREATE TABLE instruments_003 (
-    instrument_symbol TEXT PRIMARY KEY,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
-    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'INR')),
-    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
+    instrument_symbol TEXT PRIMARY KEY, -- dynamic_universe_v3
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
+    instrument_type TEXT NOT NULL CHECK (instrument_type IN ('CALL', 'PUT', 'PERP', 'FUTURE', 'SPOT')),
+    settlement_currency TEXT NOT NULL CHECK (settlement_currency IN ('USDT', 'USD', 'INR')),
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'USD', 'INR')),
+    base_currency TEXT NOT NULL DEFAULT '',
     tick_size_micro_usdt INTEGER NOT NULL CHECK (tick_size_micro_usdt > 0),
     strike_price_micro_usdt INTEGER,
     lot_size INTEGER NOT NULL CHECK (lot_size > 0),
+    min_order_size_units INTEGER NOT NULL DEFAULT 1 CHECK (min_order_size_units >= 0),
+    quantity_precision INTEGER NOT NULL DEFAULT 0 CHECK (quantity_precision >= 0),
     contract_multiplier INTEGER NOT NULL CHECK (contract_multiplier > 0),
     expiry_at TEXT,
+    trading_status TEXT NOT NULL DEFAULT 'operational',
+    paper_eligible INTEGER NOT NULL DEFAULT 1 CHECK (paper_eligible IN (0, 1)),
+    live_eligible INTEGER NOT NULL DEFAULT 0 CHECK (live_eligible IN (0, 1)),
+    data_quality TEXT NOT NULL DEFAULT 'VERIFIED',
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    last_verified_at TEXT,
     CHECK (
         (instrument_type IN ('PERP', 'SPOT') AND expiry_at IS NULL AND strike_price_micro_usdt IS NULL)
+        OR (instrument_type = 'FUTURE' AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NULL)
         OR (instrument_type IN ('CALL', 'PUT') AND expiry_at IS NOT NULL AND strike_price_micro_usdt IS NOT NULL)
     )
 );
 INSERT INTO instruments_003 (
-    instrument_symbol, underlying, instrument_type, settlement_currency,
-    quote_currency, tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
-    contract_multiplier, expiry_at, is_active, synced_at)
+    instrument_symbol, exchange, underlying, instrument_type,
+    settlement_currency, quote_currency, base_currency, tick_size_micro_usdt,
+    strike_price_micro_usdt, lot_size, min_order_size_units,
+    quantity_precision, contract_multiplier, expiry_at, trading_status,
+    paper_eligible, live_eligible, data_quality, is_active, synced_at,
+    last_verified_at)
 SELECT
-    instrument_symbol, underlying, instrument_type, settlement_currency,
-    'USDT', tick_size_micro_usdt, strike_price_micro_usdt, lot_size,
-    contract_multiplier, expiry_at, is_active, synced_at
+    instrument_symbol, 'DELTA_INDIA', underlying, instrument_type,
+    settlement_currency, 'USDT', underlying, tick_size_micro_usdt,
+    strike_price_micro_usdt, lot_size, lot_size, 0, contract_multiplier,
+    expiry_at, 'operational', 1, 0, 'VERIFIED', is_active, synced_at,
+    synced_at
 FROM instruments;
 DROP TABLE instruments;
 ALTER TABLE instruments_003 RENAME TO instruments;
 CREATE INDEX IF NOT EXISTS idx_instruments_underlying ON instruments (underlying, expiry_at);
+CREATE INDEX IF NOT EXISTS idx_instruments_exchange ON instruments (exchange, is_active);
 CREATE INDEX IF NOT EXISTS idx_instruments_active ON instruments (is_active);
 
 DROP TABLE IF EXISTS positions_003;
@@ -597,14 +632,17 @@ CREATE TABLE positions_003 (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference TEXT NOT NULL UNIQUE,
     trade_id TEXT,
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
     instrument_symbol TEXT,
-    underlying TEXT CHECK (underlying IS NULL OR underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
-    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'SPOT')),
-    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'INR')),
+    underlying TEXT,
+    instrument_type TEXT CHECK (instrument_type IS NULL OR instrument_type IN ('CALL', 'PUT', 'PERP', 'FUTURE', 'SPOT')),
+    settlement_currency TEXT CHECK (settlement_currency IS NULL OR settlement_currency IN ('USDT', 'USD', 'INR')),
     strike_price_micro_usdt INTEGER,
     contract_multiplier INTEGER CHECK (contract_multiplier IS NULL OR contract_multiplier > 0),
     lot_size INTEGER CHECK (lot_size IS NULL OR lot_size > 0),
     btc_quantity_satoshi INTEGER CHECK (btc_quantity_satoshi IS NULL OR btc_quantity_satoshi >= 0),
+    base_quantity_units INTEGER CHECK (base_quantity_units IS NULL OR base_quantity_units >= 0),
+    base_scale INTEGER CHECK (base_scale IS NULL OR base_scale > 0),
     status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_CLOSED', 'CLOSED', 'MANUAL_CONTROL')),
     quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
     entry_price_paise INTEGER,
@@ -623,19 +661,21 @@ CREATE TABLE positions_003 (
     CHECK (settlement_currency <> 'INR' OR (entry_price_micro_usdt IS NULL AND exit_price_micro_usdt IS NULL))
 );
 INSERT INTO positions_003 (
-    id, reference, trade_id, instrument_symbol, underlying, instrument_type,
-    settlement_currency, strike_price_micro_usdt, contract_multiplier,
-    lot_size, btc_quantity_satoshi, status, quantity, entry_price_paise,
-    exit_price_paise, entry_price_micro_usdt, exit_price_micro_usdt,
-    premium_micro_usdt, fees_micro_usdt, funding_micro_usdt, pnl_micro_usdt,
-    opened_at, closed_at, metadata_json)
+    id, reference, trade_id, exchange, instrument_symbol, underlying,
+    instrument_type, settlement_currency, strike_price_micro_usdt,
+    contract_multiplier, lot_size, btc_quantity_satoshi, base_quantity_units,
+    base_scale, status, quantity, entry_price_paise, exit_price_paise,
+    entry_price_micro_usdt, exit_price_micro_usdt, premium_micro_usdt,
+    fees_micro_usdt, funding_micro_usdt, pnl_micro_usdt, opened_at,
+    closed_at, metadata_json)
 SELECT
-    id, reference, trade_id, instrument_symbol, underlying, instrument_type,
-    settlement_currency, strike_price_micro_usdt, contract_multiplier,
-    lot_size, btc_quantity_satoshi, status, quantity, entry_price_paise,
-    exit_price_paise, entry_price_micro_usdt, exit_price_micro_usdt,
-    premium_micro_usdt, fees_micro_usdt, funding_micro_usdt, pnl_micro_usdt,
-    opened_at, closed_at, metadata_json
+    id, reference, trade_id, 'DELTA_INDIA', instrument_symbol, underlying,
+    instrument_type, settlement_currency, strike_price_micro_usdt,
+    contract_multiplier, lot_size, btc_quantity_satoshi, btc_quantity_satoshi,
+    100000000, status, quantity, entry_price_paise, exit_price_paise,
+    entry_price_micro_usdt, exit_price_micro_usdt, premium_micro_usdt,
+    fees_micro_usdt, funding_micro_usdt, pnl_micro_usdt, opened_at,
+    closed_at, metadata_json
 FROM positions;
 DROP TABLE positions;
 ALTER TABLE positions_003 RENAME TO positions;
@@ -656,7 +696,8 @@ DROP TABLE IF EXISTS market_candles_003;
 CREATE TABLE market_candles_003 (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     candle_open_at TEXT NOT NULL,
     open_micro_usdt INTEGER NOT NULL CHECK (open_micro_usdt > 0),
     high_micro_usdt INTEGER NOT NULL CHECK (high_micro_usdt > 0),
@@ -672,13 +713,13 @@ CREATE TABLE market_candles_003 (
     CHECK (low_micro_usdt <= close_micro_usdt)
 );
 INSERT INTO market_candles_003 (
-    id, instrument_symbol, underlying, candle_open_at, open_micro_usdt,
-    high_micro_usdt, low_micro_usdt, close_micro_usdt, volume_micro_usdt,
-    bar_seconds, ingested_at)
+    id, instrument_symbol, exchange, underlying, candle_open_at,
+    open_micro_usdt, high_micro_usdt, low_micro_usdt, close_micro_usdt,
+    volume_micro_usdt, bar_seconds, ingested_at)
 SELECT
-    id, instrument_symbol, underlying, candle_open_at, open_micro_usdt,
-    high_micro_usdt, low_micro_usdt, close_micro_usdt, volume_micro_usdt,
-    bar_seconds, ingested_at
+    id, instrument_symbol, 'DELTA_INDIA', underlying, candle_open_at,
+    open_micro_usdt, high_micro_usdt, low_micro_usdt, close_micro_usdt,
+    volume_micro_usdt, bar_seconds, ingested_at
 FROM market_candles;
 DROP TABLE market_candles;
 ALTER TABLE market_candles_003 RENAME TO market_candles;
@@ -711,8 +752,9 @@ DROP TABLE IF EXISTS orders_003;
 CREATE TABLE orders_003 (
     order_id TEXT PRIMARY KEY,
     trade_id TEXT NOT NULL,
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    underlying TEXT NOT NULL,
     side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     limit_price_micro_usdt INTEGER CHECK (limit_price_micro_usdt IS NULL OR limit_price_micro_usdt > 0),
@@ -725,13 +767,13 @@ CREATE TABLE orders_003 (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 INSERT INTO orders_003 (
-    order_id, trade_id, instrument_symbol, underlying, side, quantity,
-    limit_price_micro_usdt, fill_price_micro_usdt, premium_micro_usdt,
-    status, cost_model_version, created_at, updated_at)
+    order_id, trade_id, exchange, instrument_symbol, underlying, side,
+    quantity, limit_price_micro_usdt, fill_price_micro_usdt,
+    premium_micro_usdt, status, cost_model_version, created_at, updated_at)
 SELECT
-    order_id, trade_id, instrument_symbol, underlying, side, quantity,
-    limit_price_micro_usdt, fill_price_micro_usdt, premium_micro_usdt,
-    status, cost_model_version, created_at, updated_at
+    order_id, trade_id, 'DELTA_INDIA', instrument_symbol, underlying, side,
+    quantity, limit_price_micro_usdt, fill_price_micro_usdt,
+    premium_micro_usdt, status, cost_model_version, created_at, updated_at
 FROM orders;
 DROP TABLE orders;
 ALTER TABLE orders_003 RENAME TO orders;
@@ -739,7 +781,6 @@ CREATE INDEX IF NOT EXISTS idx_orders_trade ON orders (trade_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
 COMMIT;
 ```
-
 ### 6.3 Engine expansion (migration 004)
 
 Owner amendment 2.0.0 adds seven observational/execution tables. They are
@@ -754,7 +795,8 @@ CREATE TABLE IF NOT EXISTS signal_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     signal_key TEXT NOT NULL UNIQUE,
     strategy_id TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     candle_open_at TEXT NOT NULL DEFAULT '',
     direction TEXT NOT NULL DEFAULT '',
     trade_id TEXT NOT NULL,
@@ -767,7 +809,8 @@ CREATE INDEX IF NOT EXISTS idx_signal_events_created ON signal_events (created_a
 CREATE TABLE IF NOT EXISTS market_assessments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     instrument_symbol TEXT NOT NULL,
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     candle_open_at TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (
         'BULLISH', 'BEARISH', 'NEUTRAL', 'RANGE', 'HIGH_VOLATILITY',
@@ -833,8 +876,9 @@ CREATE INDEX IF NOT EXISTS idx_bucket_events_bucket
 
 CREATE TABLE IF NOT EXISTS instrument_capabilities (
     instrument_symbol TEXT PRIMARY KEY,
-    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'SPOT')),
-    underlying TEXT NOT NULL CHECK (underlying IN ('BTC', 'ETH', 'SOL', 'XRP')),
+    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'FUTURE', 'SPOT')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
     quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'INR')),
     status TEXT NOT NULL,
     liquidity_verified INTEGER NOT NULL DEFAULT 0 CHECK (liquidity_verified IN (0, 1)),
@@ -842,6 +886,138 @@ CREATE TABLE IF NOT EXISTS instrument_capabilities (
     captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_instruments_exchange ON instruments (exchange, is_active);
+
+CREATE TABLE IF NOT EXISTS universe_assets (
+    asset_symbol TEXT PRIMARY KEY,
+    asset_name TEXT NOT NULL DEFAULT '',
+    asset_class TEXT NOT NULL DEFAULT 'CRYPTO' CHECK (asset_class IN ('CRYPTO', 'FIAT', 'STABLECOIN', 'COMMODITY')),
+    authorised INTEGER NOT NULL DEFAULT 1 CHECK (authorised IN (0, 1)),
+    paper_eligible INTEGER NOT NULL DEFAULT 1 CHECK (paper_eligible IN (0, 1)),
+    live_eligible INTEGER NOT NULL DEFAULT 0 CHECK (live_eligible IN (0, 1)),
+    source TEXT NOT NULL DEFAULT 'discovery',
+    first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS wallet_balances (
+    wallet_id TEXT PRIMARY KEY,
+    exchange TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    atomic_scale INTEGER NOT NULL CHECK (atomic_scale > 0),
+    holding_units INTEGER NOT NULL DEFAULT 0,
+    available_units INTEGER NOT NULL DEFAULT 0,
+    reserved_units INTEGER NOT NULL DEFAULT 0 CHECK (reserved_units >= 0),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (holding_units = available_units + reserved_units)
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_exchange ON wallet_balances (exchange, currency);
+
+CREATE TABLE IF NOT EXISTS wallet_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    wallet_id TEXT NOT NULL,
+    entry_type TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    atomic_scale INTEGER NOT NULL CHECK (atomic_scale > 0),
+    delta_units INTEGER NOT NULL,
+    units_after INTEGER NOT NULL,
+    reference TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_ledger_wallet ON wallet_ledger (wallet_id, id);
+
+CREATE TABLE IF NOT EXISTS strategy_instrument_stats (
+    strategy_id TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    regime_id TEXT NOT NULL,
+    timeframe TEXT NOT NULL DEFAULT '5m',
+    observations INTEGER NOT NULL DEFAULT 0 CHECK (observations >= 0),
+    wins INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
+    losses INTEGER NOT NULL DEFAULT 0 CHECK (losses >= 0),
+    scratches INTEGER NOT NULL DEFAULT 0 CHECK (scratches >= 0),
+    gross_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    net_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    fees_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    funding_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    distinct_days INTEGER NOT NULL DEFAULT 0 CHECK (distinct_days >= 0),
+    oos_observations INTEGER NOT NULL DEFAULT 0 CHECK (oos_observations >= 0),
+    oos_net_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    lifecycle_state TEXT NOT NULL DEFAULT 'PAPER_EXPLORATION'
+        CHECK (lifecycle_state IN ('PAPER_EXPLORATION', 'VERIFIED', 'SUSPENDED')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (strategy_id, instrument_symbol, direction, regime_id, timeframe, exchange)
+);
+CREATE INDEX IF NOT EXISTS idx_si_stats_state ON strategy_instrument_stats (lifecycle_state);
+
+CREATE TABLE IF NOT EXISTS combination_outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id TEXT NOT NULL UNIQUE,
+    strategy_id TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    regime_id TEXT NOT NULL,
+    timeframe TEXT NOT NULL DEFAULT '5m',
+    gross_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    net_pnl_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    fees_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    funding_micro_usdt INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL CHECK (outcome IN ('WIN', 'LOSS', 'SCRATCH')),
+    closed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_combination_combo
+    ON combination_outcomes (strategy_id, instrument_symbol, direction, regime_id);
+
+CREATE TABLE IF NOT EXISTS opportunity_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id TEXT NOT NULL,
+    strategy_id TEXT NOT NULL,
+    instrument_symbol TEXT NOT NULL,
+    exchange TEXT NOT NULL,
+    underlying TEXT NOT NULL,
+    assessment_state TEXT NOT NULL DEFAULT '',
+    confidence INTEGER NOT NULL DEFAULT 0,
+    rank_score INTEGER NOT NULL DEFAULT 0,
+    eligible INTEGER NOT NULL DEFAULT 1 CHECK (eligible IN (0, 1)),
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_opportunity_created ON opportunity_events (created_at);
+
+CREATE TABLE IF NOT EXISTS exchange_health (
+    exchange TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    last_ok_at TEXT,
+    last_error_at TEXT,
+    last_error TEXT NOT NULL DEFAULT '',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    instruments_seen INTEGER NOT NULL DEFAULT 0 CHECK (instruments_seen >= 0),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_wallet_ledger_no_update
+BEFORE UPDATE ON wallet_ledger
+BEGIN SELECT RAISE(ABORT, 'wallet_ledger is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_wallet_ledger_no_delete
+BEFORE DELETE ON wallet_ledger
+BEGIN SELECT RAISE(ABORT, 'wallet_ledger is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_combination_no_update
+BEFORE UPDATE ON combination_outcomes
+BEGIN SELECT RAISE(ABORT, 'combination_outcomes is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_combination_no_delete
+BEFORE DELETE ON combination_outcomes
+BEGIN SELECT RAISE(ABORT, 'combination_outcomes is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_opportunity_no_update
+BEFORE UPDATE ON opportunity_events
+BEGIN SELECT RAISE(ABORT, 'opportunity_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_opportunity_no_delete
+BEFORE DELETE ON opportunity_events
+BEGIN SELECT RAISE(ABORT, 'opportunity_events is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS trg_signal_events_no_update
 BEFORE UPDATE ON signal_events
 BEGIN SELECT RAISE(ABORT, 'signal_events is append-only'); END;
@@ -877,3 +1053,106 @@ BEGIN SELECT RAISE(ABORT, 'bucket_events is append-only'); END;
 Migration `004` is applied unconditionally and idempotently on every boot after
 `003`. `instrument_capabilities` is a snapshot of the public metadata check; it
 does not authorise trading by itself.
+
+### 6.4 Multi-asset event tables (migration 005)
+
+Amendment 3.0.0 removes the remaining four-asset CHECK from the append-only
+event tables and adds the `exchange` column. The tables are rebuilt by
+copy-and-rename; every row and every trigger is preserved. `make schema` writes
+`db/migrations/005_multi_asset_check.sql`; `app/db.py` applies it only when an
+old four-asset CHECK is detected.
+
+```sql
+BEGIN IMMEDIATE;
+DROP TABLE IF EXISTS signal_events_005;
+CREATE TABLE signal_events_005 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    signal_key TEXT NOT NULL UNIQUE,
+    strategy_id TEXT NOT NULL,
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
+    candle_open_at TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL DEFAULT '',
+    trade_id TEXT NOT NULL,
+    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'FUTURE', 'SPOT')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+INSERT INTO signal_events_005 (
+    id, signal_key, strategy_id, exchange, underlying, candle_open_at,
+    direction, trade_id, instrument_class, created_at)
+SELECT id, signal_key, strategy_id, 'DELTA_INDIA', underlying,
+    candle_open_at, direction, trade_id, instrument_class, created_at
+FROM signal_events;
+DROP TABLE signal_events;
+ALTER TABLE signal_events_005 RENAME TO signal_events;
+CREATE INDEX IF NOT EXISTS idx_signal_events_trade ON signal_events (trade_id);
+CREATE INDEX IF NOT EXISTS idx_signal_events_created ON signal_events (created_at);
+CREATE TRIGGER IF NOT EXISTS trg_signal_events_no_update
+BEFORE UPDATE ON signal_events
+BEGIN SELECT RAISE(ABORT, 'signal_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_signal_events_no_delete
+BEFORE DELETE ON signal_events
+BEGIN SELECT RAISE(ABORT, 'signal_events is append-only'); END;
+
+DROP TABLE IF EXISTS market_assessments_005;
+CREATE TABLE market_assessments_005 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    instrument_symbol TEXT NOT NULL,
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
+    candle_open_at TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (
+        'BULLISH', 'BEARISH', 'NEUTRAL', 'RANGE', 'HIGH_VOLATILITY',
+        'INSUFFICIENT_DATA')),
+    confidence INTEGER NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+    score INTEGER NOT NULL CHECK (score BETWEEN -100 AND 100),
+    observations_json TEXT NOT NULL DEFAULT '[]',
+    indicators_json TEXT NOT NULL DEFAULT '{}',
+    higher_timeframe_json TEXT NOT NULL DEFAULT '{}',
+    bars INTEGER NOT NULL DEFAULT 0 CHECK (bars >= 0),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (instrument_symbol, candle_open_at)
+);
+INSERT INTO market_assessments_005 (
+    id, instrument_symbol, exchange, underlying, candle_open_at, state,
+    confidence, score, observations_json, indicators_json,
+    higher_timeframe_json, bars, created_at)
+SELECT id, instrument_symbol, 'DELTA_INDIA', underlying, candle_open_at,
+    state, confidence, score, observations_json, indicators_json,
+    higher_timeframe_json, bars, created_at
+FROM market_assessments;
+DROP TABLE market_assessments;
+ALTER TABLE market_assessments_005 RENAME TO market_assessments;
+CREATE INDEX IF NOT EXISTS idx_assessments_underlying
+    ON market_assessments (underlying, candle_open_at);
+CREATE INDEX IF NOT EXISTS idx_assessments_exchange
+    ON market_assessments (exchange, candle_open_at);
+CREATE TRIGGER IF NOT EXISTS trg_assessments_no_update
+BEFORE UPDATE ON market_assessments
+BEGIN SELECT RAISE(ABORT, 'market_assessments is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_assessments_no_delete
+BEFORE DELETE ON market_assessments
+BEGIN SELECT RAISE(ABORT, 'market_assessments is append-only'); END;
+
+DROP TABLE IF EXISTS instrument_capabilities_005;
+CREATE TABLE instrument_capabilities_005 (
+    instrument_symbol TEXT PRIMARY KEY,
+    instrument_class TEXT NOT NULL CHECK (instrument_class IN ('OPTION', 'PERP', 'FUTURE', 'SPOT')),
+    exchange TEXT NOT NULL DEFAULT 'DELTA_INDIA',
+    underlying TEXT NOT NULL,
+    quote_currency TEXT NOT NULL DEFAULT 'USDT' CHECK (quote_currency IN ('USDT', 'USD', 'INR')),
+    status TEXT NOT NULL,
+    liquidity_verified INTEGER NOT NULL DEFAULT 0 CHECK (liquidity_verified IN (0, 1)),
+    note TEXT NOT NULL DEFAULT '',
+    captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+INSERT INTO instrument_capabilities_005 (
+    instrument_symbol, instrument_class, exchange, underlying, quote_currency,
+    status, liquidity_verified, note, captured_at)
+SELECT instrument_symbol, instrument_class, 'DELTA_INDIA', underlying,
+    quote_currency, status, liquidity_verified, note, captured_at
+FROM instrument_capabilities;
+DROP TABLE instrument_capabilities;
+ALTER TABLE instrument_capabilities_005 RENAME TO instrument_capabilities;
+COMMIT;
+```

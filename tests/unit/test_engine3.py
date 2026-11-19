@@ -1,0 +1,341 @@
+"""Amendment 3.0 acceptance tests: partial fills, liquidation, ranking,
+learning evidence and correlation risk."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+from decimal import Decimal
+
+from app import db
+from app.adapters import binance_client as bc
+from app.domain import sentinel
+from app.engine import bootstrap, direct, learning, matcher, position_manager
+
+UTC = dt.timezone.utc
+MICRO = 1_000_000
+SYMBOL = "C-BTC-100000-261231"
+EXPIRY = "2026-12-31T08:00:00.000Z"
+
+
+def book(symbol=SYMBOL, bid=9_900, ask=10_000, size=1_000):
+    return matcher.OrderBook(
+        symbol, bids=(matcher.BookLevel(bid, size),),
+        asks=(matcher.BookLevel(ask, size),))
+
+
+def option_parent(trade_id="partial-1", quantity=1_000, size=100):
+    return matcher.ParentOrder(
+        parent_trade_id=trade_id, strategy_id="STRAT-01",
+        regime_id="REG-01", settlement_currency="USDT",
+        legs=(matcher.OrderLeg(
+            instrument_symbol=SYMBOL, underlying="BTC", option_type="CALL",
+            side="BUY", quantity=quantity, contract_multiplier_e8=100_000,
+            strike_price_micro_usdt=100_000_000, lot_size=1,
+            book=book(size=size), ltp_micro_usdt=1_000_000,
+            underlying_mark_micro_usdt=100 * MICRO, expiry_at=EXPIRY),),
+        margin_required_micro_usdt=1_000_000,
+        r_contract_micro_usdt=1_000_000, r_plan_micro_usdt=500_000)
+
+
+class PartialFillTests(unittest.TestCase):
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        bootstrap.ensure_account(self.conn)
+        self.conn.execute(
+            "INSERT INTO instruments (instrument_symbol, exchange, underlying,"
+            " instrument_type, settlement_currency, quote_currency,"
+            " tick_size_micro_usdt, strike_price_micro_usdt, lot_size,"
+            " contract_multiplier, expiry_at, is_active)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
+            (SYMBOL, "DELTA_INDIA", "BTC", "CALL", "USDT", "USDT", 100_000,
+             100_000_000, 1, 100_000, EXPIRY))
+
+    def tearDown(self):
+        self.conn.close()
+        self._raw.cleanup()
+
+    def test_option_parent_scales_all_legs_and_records_partial(self):
+        result = matcher.execute_parent(
+            self.conn, option_parent(size=100),
+            matcher.MatcherConfig(allow_partial=True,
+                                  illiquidity_step_bps_e8=0))
+        self.assertTrue(result.fills[0].partial)
+        self.assertEqual(result.fills[0].leg.quantity, 100)
+        order = self.conn.execute(
+            "SELECT status, quantity FROM orders WHERE trade_id='partial-1'"
+        ).fetchone()
+        self.assertEqual(tuple(order), ("PARTIALLY_FILLED", 100))
+        position = self.conn.execute(
+            "SELECT quantity FROM positions WHERE trade_id='partial-1'"
+        ).fetchone()
+        self.assertEqual(position[0], 100)
+
+    def test_multileg_partial_uses_one_common_scale(self):
+        first = option_parent("multi-partial", quantity=100, size=50)
+        second_symbol = "C-BTC-101000-261231"
+        second = matcher.OrderLeg(
+            instrument_symbol=second_symbol, underlying="BTC",
+            option_type="CALL", side="BUY", quantity=100,
+            contract_multiplier_e8=100_000,
+            strike_price_micro_usdt=101_000_000, lot_size=1,
+            book=book(second_symbol, size=100), ltp_micro_usdt=1_000_000,
+            underlying_mark_micro_usdt=100 * MICRO, expiry_at=EXPIRY)
+        parent = matcher.ParentOrder(
+            parent_trade_id="multi-partial", strategy_id="STRAT-03",
+            regime_id="REG-01", settlement_currency="USDT",
+            legs=(first.legs[0], second),
+            margin_required_micro_usdt=1_000_000,
+            r_contract_micro_usdt=1_000_000, r_plan_micro_usdt=500_000)
+        result = matcher.execute_parent(
+            self.conn, parent,
+            matcher.MatcherConfig(allow_partial=True,
+                                  illiquidity_step_bps_e8=0))
+        self.assertEqual([fill.leg.quantity for fill in result.fills], [50, 50])
+        quantities = [row[0] for row in self.conn.execute(
+            "SELECT quantity FROM positions WHERE trade_id='multi-partial'"
+            " ORDER BY id")]
+        self.assertEqual(quantities, [50, 50])
+
+    def test_direct_partial_fill_is_recorded(self):
+        mark = 100 * MICRO
+        parent = direct.DirectParent(
+            parent_trade_id="direct-partial", strategy_id="STRAT-02",
+            regime_id="REG-02",
+            leg=direct.DirectLeg(
+                instrument_symbol="BTCUSD", underlying="BTC",
+                instrument_class="PERP", side="BUY", quantity=1_000,
+                contract_multiplier_e8=100_000, lot_size=1,
+                book=book("BTCUSD", mark - 1000, mark + 1000, size=100),
+                mark_micro_usdt=mark),
+            margin_required_micro_usdt=50 * MICRO,
+            r_contract_micro_usdt=100 * MICRO,
+            r_plan_micro_usdt=1 * MICRO,
+            stop_price_micro_usdt=99 * MICRO,
+            target_price_micro_usdt=102 * MICRO)
+        result = direct.execute_direct(
+            self.conn, parent,
+            direct.DirectConfig(allow_partial=True,
+                                min_fill_ratio_e8=10_000_000))
+        self.assertTrue(result.fill.partial)
+        self.assertEqual(result.fill.leg.quantity, 100)
+        self.assertEqual(self.conn.execute(
+            "SELECT status FROM orders WHERE trade_id='direct-partial'"
+        ).fetchone()[0], "PARTIALLY_FILLED")
+
+
+class LiquidationTests(unittest.TestCase):
+    def test_liquidation_precedes_stop(self):
+        snapshot = position_manager.PositionSnapshot(
+            trade_id="liq", strategy_id="STRAT-02", regime_id="REG-02",
+            instrument_class="PERP", underlying="BTC",
+            opened_at=dt.datetime.now(UTC), expiry_at=None,
+            entry_mark=100 * MICRO, exit_price=94 * MICRO,
+            gross_micro_usdt=-6 * MICRO, gain_micro_usdt=-6 * MICRO,
+            r_contract_micro_usdt=10 * MICRO,
+            stop_amount_micro_usdt=5 * MICRO,
+            target_amount_micro_usdt=10 * MICRO,
+            stop_price=90 * MICRO, target_price=110 * MICRO,
+            trail_arm=0, trail_distance=0, trail_enabled=False,
+            liquidation_price=95 * MICRO, side="BUY", quantity=1_000,
+            multiplier_e8=100_000, single_leg=True, metadata={})
+        self.assertEqual(
+            position_manager.decide(snapshot, dt.datetime.now(UTC)),
+            position_manager.LIQUIDATION)
+
+
+class LearningEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self._raw.cleanup()
+
+    def seed(self, count=40):
+        for index in range(count):
+            day = 15 + (index % 5)
+            net = 2_000_000 if index % 4 else -100_000
+            learning.record_outcome(
+                self.conn, "t-{0}".format(index), "STRAT-01",
+                "BINANCE_SPOT:BTCUSDT", "BINANCE_SPOT", "LONG",
+                "REG-01", "WIN" if net > 0 else "LOSS",
+                net, net, 10_000, 0,
+                "2026-11-{0:02d}T12:00:00.000Z".format(day))
+
+    def test_statistics_are_idempotent_and_evidence_gated(self):
+        self.seed()
+        row = self.conn.execute(
+            "SELECT observations, distinct_days, oos_observations,"
+            " oos_net_micro_usdt FROM strategy_instrument_stats").fetchone()
+        self.assertEqual(row[0], 40)
+        self.assertEqual(row[1], 5)
+        self.assertGreater(row[2], 0)
+        self.assertGreater(row[3], 0)
+        verdict = learning.promotion_eligible(
+            self.conn, "STRAT-01", "BINANCE_SPOT:BTCUSDT", "LONG",
+            "REG-01", "5m", "BINANCE_SPOT")
+        self.assertTrue(verdict["eligible"], verdict)
+        learning.record_outcome(
+            self.conn, "t-0", "STRAT-01", "BINANCE_SPOT:BTCUSDT",
+            "BINANCE_SPOT", "LONG", "REG-01", "WIN",
+            2_000_000, 2_000_000, 0, 0, "2026-11-15T12:00:00.000Z")
+        self.assertEqual(self.conn.execute(
+            "SELECT observations FROM strategy_instrument_stats"
+        ).fetchone()[0], 40)
+
+    def test_negative_expectancy_is_not_promoted(self):
+        for index in range(40):
+            learning.record_outcome(
+                self.conn, "loss-{0}".format(index), "STRAT-02",
+                "BINANCE_FUTURES:BTCUSDT", "BINANCE_FUTURES", "SHORT",
+                "REG-02", "LOSS", -1_000_000, -1_000_000, 0, 0,
+                "2026-11-{0:02d}T12:00:00.000Z".format(15 + index % 5))
+        verdict = learning.promotion_eligible(
+            self.conn, "STRAT-02", "BINANCE_FUTURES:BTCUSDT", "SHORT",
+            "REG-02", "5m", "BINANCE_FUTURES")
+        self.assertFalse(verdict["eligible"])
+        self.assertEqual(verdict["reason"],
+                         "NEGATIVE_AFTER_COST_EXPECTANCY")
+
+    def test_out_of_sample_partition(self):
+        self.seed()
+        metrics = learning.out_of_sample_validation(
+            self.conn, "STRAT-01", "BINANCE_SPOT:BTCUSDT", "LONG",
+            "REG-01", "5m", "BINANCE_SPOT")
+        self.assertEqual(metrics["status"], "OK")
+        self.assertEqual(metrics["in_sample"]["n"] + metrics["out_of_sample"]["n"],
+                         metrics["n"])
+        self.assertIn("oos_positive", metrics)
+
+
+class CorrelationRiskTests(unittest.TestCase):
+    def test_single_underlying_exposure_is_a_veto(self):
+        config = sentinel.SentinelConfig(
+            max_underlying_exposure_pct=Decimal("0.10"))
+        candidate = sentinel.CandidateSnapshot(
+            candidate_id="c", strategy_id="STRAT-01", underlying="BTC",
+            margin_required_atomic=1_000_000,
+            delta_candidate=Decimal("0.5"),
+            vega_candidate_micro_usdt=0, r_contract_atomic=1_000_000,
+            underlying_notional_atomic=2_000_000_000)
+        portfolio = sentinel.PortfolioState(
+            equity_start_of_day_atomic=10_000_000_000,
+            current_equity_atomic=10_000_000_000,
+            peak_equity_atomic=10_000_000_000,
+            realized_pnl_atomic=0, unrealized_pnl_atomic=0,
+            margin_committed_atomic=0, wallet_balance_atomic=10_000_000_000,
+            open_positions_count=0, open_positions_by_strategy={},
+            net_delta_by_underlying={}, tail_risk_by_underlying={},
+            gross_exposure_by_underlying={"BTC": 500_000_000},
+            available_cash_atomic=10_000_000_000)
+        decision = sentinel.evaluate(
+            candidate, portfolio,
+            sentinel.OracleState(100, 100, Decimal("1")), config)
+        self.assertFalse(decision.authorized)
+        self.assertEqual(decision.gate_id, "GATE-10")
+
+
+class ListingUpdateTests(unittest.TestCase):
+    def test_new_listing_appears_and_suspended_product_disappears(self):
+        state = {"symbols": [{
+            "symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC",
+            "quoteAsset": "USDT", "isSpotTradingAllowed": True,
+            "filters": [
+                {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                {"filterType": "LOT_SIZE", "stepSize": "0.00001",
+                 "minQty": "0.00001"}]}]}
+
+        def transport(url):
+            return json.dumps(state)
+
+        client = bc.BinancePublicClient(bc.SPOT, transport=transport)
+        self.assertEqual(len(client.fetch_products()), 1)
+        state["symbols"][0]["status"] = "BREAK"
+        self.assertEqual(len(client.fetch_products()), 0)
+        state["symbols"][0]["status"] = "TRADING"
+        state["symbols"][0]["symbol"] = "ETHUSDT"
+        state["symbols"][0]["baseAsset"] = "ETH"
+        products = client.fetch_products()
+        self.assertEqual(products[0].symbol, "BINANCE_SPOT:ETHUSDT")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class MultiVenueResolverTests(unittest.TestCase):
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        from app.domain import regimes, sentinel
+        from app.engine import pipeline
+        from app.adapters.delta_client import Ticker
+        self.pipeline = pipeline
+        self.regimes = regimes
+        self.sentinel = sentinel
+        self.Ticker = Ticker
+
+    def tearDown(self):
+        self.conn.close()
+        self._raw.cleanup()
+
+    def test_binance_spot_candidate_uses_its_own_exchange(self):
+        symbol = "BINANCE_SPOT:BNBUSDT"
+        self.conn.execute(
+            "INSERT INTO instruments (instrument_symbol, exchange, underlying,"
+            " instrument_type, settlement_currency, quote_currency,"
+            " base_currency, tick_size_micro_usdt, lot_size,"
+            " min_order_size_units, contract_multiplier, is_active)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
+            (symbol, "BINANCE_SPOT", "BNB", "SPOT", "USDT", "USDT", "BNB",
+             1_000, 1_000_000, 1_000_000, 1))
+        ticker = self.Ticker(
+            symbol=symbol, mark_price_micro_usdt=600 * MICRO,
+            index_price_micro_usdt=600 * MICRO, best_bid_micro_usdt=599_990_000,
+            best_ask_micro_usdt=600_010_000,
+            timestamp="2026-11-19T12:00:00.000Z",
+            turnover_24h_micro_usdt=20_000_000_000_000,
+            open_interest_micro_usdt=0, bid_size_contracts=1_000_000,
+            ask_size_contracts=1_000_000, exchange="BINANCE_SPOT")
+        resolver = self.pipeline.ForwardProposalResolver(
+            self.conn, tickers={symbol: ticker},
+            directions={"STRAT-01": "CALL"})
+        resolver.current_time_utc = dt.datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
+        assessment = type("A", (), {
+            "state": "BULLISH", "confidence": 70, "direction": "CALL",
+            "observations": (), "indicators": {},
+            "candle_open_at": "2026-11-19T11:55:00.000Z"})()
+        regime = self.regimes.RegimeEvaluation(
+            regime_id="REG-01", regime_name="BULL", gate_matched="G3",
+            bar_count=200, adx=Decimal(30), plus_di=Decimal(20),
+            minus_di=Decimal(5), ema_20=Decimal(100), ema_slope=Decimal(1),
+            atr_14=Decimal(1), atr_percentile=Decimal(50),
+            bbw_percentile=Decimal(50), in_squeeze=False)
+        with mock.patch.object(
+                self.pipeline.triggers, "trigger_for",
+                return_value=self.pipeline.triggers.TriggerSpec(
+                    ("all",), (lambda view: True,))):
+            proposals = resolver.resolve_candidate_proposals(
+                regime, {symbol: book(symbol, 599_990_000, 600_010_000,
+                                      size=1_000_000)},
+                self.sentinel.OracleState(600 * MICRO, 600 * MICRO,
+                                          Decimal("1")),
+                ["STRAT-01"],
+                market_views={"BINANCE_SPOT:BNB": object()},
+                assessments={"BINANCE_SPOT:BNB": assessment},
+                regime_by_underlying={"BINANCE_SPOT:BNB": regime})
+        direct = [p for p in proposals if p.strategy_id == "STRAT-01"]
+        self.assertEqual(len(direct), 1)
+        self.assertEqual(direct[0].snapshot.exchange, "BINANCE_SPOT")
+        self.assertEqual(direct[0].direct_parent.leg.exchange,
+                         "BINANCE_SPOT")
+
+
+if __name__ == "__main__":
+    unittest.main()

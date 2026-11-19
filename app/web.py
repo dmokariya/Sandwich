@@ -23,8 +23,9 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from app import db, state
 from app.config import Settings
-from app.domain import intelligence, sentinel, strategies
-from app.engine import bootstrap, funnel, horology, pipeline, scorecard
+from app.domain import intelligence, sentinel, strategies, venues
+from app.engine import bootstrap, funnel, horology, learning, pipeline, scorecard
+from app.domain import wallet as wallet_module
 
 MAX_BODY_BYTES = 4096
 POWERSTATION_TARGETS = frozenset({"POWER_ON", "POWER_OFF"})
@@ -637,6 +638,78 @@ class Context:
             "states": list(intelligence.STATES),
         }
 
+    def wallet(self) -> Dict[str, object]:
+        with self.lock:
+            rate = bootstrap.usdt_inr_reference_rate_paise(self.conn)
+            balances = [
+                {"wallet_id": row[0], "exchange": row[1], "currency": row[2],
+                 "atomic_scale": row[3], "holding_units": row[4],
+                 "available_units": row[5], "reserved_units": row[6],
+                 "updated_at": row[7]}
+                for row in self.conn.execute(
+                    "SELECT wallet_id, exchange, currency, atomic_scale,"
+                    " holding_units, available_units, reserved_units,"
+                    " updated_at FROM wallet_balances"
+                    " ORDER BY exchange, currency")]
+            ledger = [
+                {"id": row[0], "entry_type": row[1], "exchange": row[2],
+                 "currency": row[3], "delta_units": row[4],
+                 "units_after": row[5], "reference": row[6],
+                 "created_at": row[7]}
+                for row in self.conn.execute(
+                    "SELECT id, entry_type, exchange, currency, delta_units,"
+                    " units_after, reference, created_at FROM wallet_ledger"
+                    " ORDER BY id DESC LIMIT 100")]
+            prices = {}
+            market = self.market
+            if market is not None:
+                for symbol, ticker in getattr(market, "tickers", {}).items():
+                    if ticker.index_price_micro_usdt <= 0:
+                        continue
+                    underlying = venues.underlying_for(symbol)
+                    if underlying and underlying not in prices:
+                        prices[underlying] = ticker.index_price_micro_usdt
+            try:
+                valuation = wallet_module.consolidated_valuation(
+                    self.conn, prices, rate)
+            except Exception:
+                valuation = {"total_paise": 0, "items": [],
+                             "missing_marks": []}
+            return {"rate_paise": rate, "balances": balances,
+                    "ledger": ledger, "valuation": valuation}
+
+    def learning(self) -> Dict[str, object]:
+        with self.lock:
+            return learning.snapshot(self.conn)
+
+    def opportunities(self) -> Dict[str, object]:
+        with self.lock:
+            rows = [
+                {"candidate_id": row[0], "strategy_id": row[1],
+                 "instrument_symbol": row[2], "exchange": row[3],
+                 "underlying": row[4], "assessment_state": row[5],
+                 "confidence": row[6], "rank_score": row[7],
+                 "eligible": row[8], "reason": row[9], "created_at": row[10]}
+                for row in self.conn.execute(
+                    "SELECT candidate_id, strategy_id, instrument_symbol,"
+                    " exchange, underlying, assessment_state, confidence,"
+                    " rank_score, eligible, reason, created_at"
+                    " FROM opportunity_events ORDER BY id DESC LIMIT 200")]
+            return {"opportunities": rows}
+
+    def exchanges(self) -> Dict[str, object]:
+        with self.lock:
+            rows = [
+                {"exchange": row[0], "status": row[1], "last_ok_at": row[2],
+                 "last_error_at": row[3], "last_error": row[4],
+                 "consecutive_failures": row[5], "instruments_seen": row[6],
+                 "updated_at": row[7]}
+                for row in self.conn.execute(
+                    "SELECT exchange, status, last_ok_at, last_error_at,"
+                    " last_error, consecutive_failures, instruments_seen,"
+                    " updated_at FROM exchange_health ORDER BY exchange")]
+            return {"exchanges": rows}
+
     def dashboard(self) -> Dict[str, object]:
         """One coherent payload for SSE pushes and first paint."""
         with self.lock:
@@ -651,6 +724,9 @@ class Context:
                 "ledger": self._ledger_unlocked(),
                 "finance": self._finance_unlocked(),
                 "intelligence": self._intelligence_unlocked(),
+                "wallet": self.wallet(),
+                "learning": learning.snapshot(self.conn),
+                "exchanges": self.exchanges(),
             }
 
     def publish(self, payload: Dict[str, object]) -> None:
@@ -811,6 +887,18 @@ def _handler_for(ctx: Context, index_html: bytes):
                 return
             if path == "/api/intelligence":
                 self._json(HTTPStatus.OK, ctx.intelligence())
+                return
+            if path == "/api/wallet":
+                self._json(HTTPStatus.OK, ctx.wallet())
+                return
+            if path == "/api/learning":
+                self._json(HTTPStatus.OK, ctx.learning())
+                return
+            if path == "/api/opportunities":
+                self._json(HTTPStatus.OK, ctx.opportunities())
+                return
+            if path == "/api/exchanges":
+                self._json(HTTPStatus.OK, ctx.exchanges())
                 return
             if path in ("/", "/index.html"):
                 self.send_response(HTTPStatus.OK)

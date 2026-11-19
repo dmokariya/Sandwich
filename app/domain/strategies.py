@@ -149,6 +149,9 @@ class StrategySpec:
     assessment_min_confidence: int = 0
     requires_direction: bool = False
     purpose: str = ""
+    strike_anchor: str = "ATM"
+    near_dte_max: Optional[int] = None
+    far_dte_min: Optional[int] = None
 
     def all_leg_sets(self) -> Tuple[Tuple[LegTemplate, ...], ...]:
         if self.variants:
@@ -190,6 +193,8 @@ class StrategySpec:
             raise StrategyError("assessment confidence must be in 0..100")
         if self.variants and not self.requires_direction:
             raise StrategyError("variant strategies require a direction")
+        if self.strike_anchor not in ("ATM", "MAX_OI"):
+            raise StrategyError("unknown strike anchor")
         for legs in self.all_leg_sets():
             if not legs:
                 raise StrategyError("strategy needs at least one leg")
@@ -327,6 +332,9 @@ def _spec(strategy_id: str, name: str, family: str, regimes: Tuple[str, ...],
         assessment_min_confidence=int(profile.get("confidence", 0)),
         requires_direction=bool(profile.get("direction", False)),
         purpose=str(profile.get("purpose", "")),
+        strike_anchor=str(profile.get("anchor", "ATM")),
+        near_dte_max=profile.get("near_dte_max"),
+        far_dte_min=profile.get("far_dte_min"),
     )
 
 
@@ -359,13 +367,15 @@ _PROFILES: Dict[str, Dict[str, object]] = {
     "STRAT-07": dict(classes=("OPTION",), stop="0.176", target="0.106",
                      states=("RANGE",), obs=(), confidence=0),
     "STRAT-08": dict(classes=("OPTION",), stop="0.60", target="0.60",
-                     states=("RANGE",), obs=(), confidence=0),
+                     states=("RANGE",), obs=(), confidence=0,
+                     anchor="MAX_OI"),
     "STRAT-09": dict(classes=("OPTION",), stop="0.18", target="0.30",
                      states=("HIGH_VOLATILITY",), obs=(), confidence=0),
     "STRAT-10": dict(classes=("OPTION",), stop="0.25", target="0.40",
                      states=("HIGH_VOLATILITY",), obs=(), confidence=0),
     "STRAT-11": dict(classes=("OPTION",), stop="1.00", target="0.50",
-                     states=("RANGE",), obs=(), confidence=0),
+                     states=("RANGE",), obs=(), confidence=0,
+                     anchor="MAX_OI"),
     "STRAT-12": dict(classes=("OPTION", "PERP", "SPOT"), stop="0.20",
                      target="0.35", arm="0.20", trail="0.10", trail_on=True,
                      states=("BULLISH",), obs=("vwap", "ema_short"),
@@ -375,7 +385,8 @@ _PROFILES: Dict[str, Dict[str, object]] = {
                      states=("BEARISH",), obs=("vwap", "ema_short"),
                      confidence=50, direction=True),
     "STRAT-14": dict(classes=("OPTION",), stop="0.20", target="0.25",
-                     states=("RANGE",), obs=(), confidence=0),
+                     states=("RANGE",), obs=(), confidence=0,
+                     near_dte_max=2, far_dte_min=7),
     "STRAT-15": dict(classes=("OPTION", "PERP"), stop="0.25", target="0.50",
                      states=("BULLISH", "BEARISH"),
                      obs=("breakout",), confidence=55, direction=True,

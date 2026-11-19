@@ -20,6 +20,7 @@ MIGRATION = ROOT / "db" / "migrations" / "001_schema.sql"
 MIGRATION_002 = ROOT / "db" / "migrations" / "002_crypto_ledger.sql"
 MIGRATION_003 = ROOT / "db" / "migrations" / "003_underlying_check.sql"
 MIGRATION_004 = ROOT / "db" / "migrations" / "004_engine_expansion.sql"
+MIGRATION_005 = ROOT / "db" / "migrations" / "005_multi_asset_check.sql"
 SEED = ROOT / "db" / "seeds" / "001_reference_data.sql"
 
 # Amendment 1.3.0: tables that must accept the Annex A underlying register.
@@ -67,6 +68,13 @@ EXPANSION_TABLES = {
     "funding_payments",
     "bucket_events",
     "instrument_capabilities",
+    "universe_assets",
+    "wallet_balances",
+    "wallet_ledger",
+    "strategy_instrument_stats",
+    "combination_outcomes",
+    "opportunity_events",
+    "exchange_health",
 }
 
 REQUIRED_TABLES = BASE_TABLES | PHASE2_TABLES | EXPANSION_TABLES
@@ -93,6 +101,12 @@ REQUIRED_TRIGGERS = {
     "trg_funding_payments_no_delete",
     "trg_bucket_events_no_update",
     "trg_bucket_events_no_delete",
+    "trg_wallet_ledger_no_update",
+    "trg_wallet_ledger_no_delete",
+    "trg_combination_no_update",
+    "trg_combination_no_delete",
+    "trg_opportunity_no_update",
+    "trg_opportunity_no_delete",
 }
 
 ATOMIC_SUFFIXES = ("_paise", "_micro_usdt", "_satoshi")
@@ -129,7 +143,24 @@ def initialise(db_path: pathlib.Path) -> sqlite3.Connection:
                     conn.rollback()
                 raise
         conn.executescript(MIGRATION_004.read_text(encoding="utf-8"))
+        if multi_asset_check_needed(conn):
+            try:
+                conn.executescript(MIGRATION_005.read_text(encoding="utf-8"))
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
         conn.executescript(SEED.read_text(encoding="utf-8"))
+        from app.domain import universe as _universe
+        for _asset in sorted(_universe.SEED_ASSETS):
+            conn.execute(
+                "INSERT OR IGNORE INTO universe_assets"
+                " (asset_symbol, asset_name, asset_class, authorised,"
+                " paper_eligible, live_eligible, source)"
+                " VALUES (?,?,?,1,1,0,'seed')",
+                (_asset, _asset,
+                 "FIAT" if _asset in ("INR", "USD") else
+                 ("STABLECOIN" if _asset in ("USDT", "USDC") else "CRYPTO")))
         verify_schema(conn)
     except Exception:
         conn.close()
@@ -147,10 +178,11 @@ def universe_widening_needed(conn: sqlite3.Connection) -> bool:
     for a completed migration.
     """
     required = {
-        "instruments": ("'SOL'", "'SPOT'", "quote_currency"),
-        "positions": ("'SOL'", "'SPOT'"),
-        "market_candles": ("'SOL'",),
-        "orders": ("'SOL'",),
+        "instruments": ("dynamic_universe_v3", "exchange",
+                        "'FUTURE'", "quote_currency"),
+        "positions": ("exchange", "'FUTURE'", "base_quantity_units"),
+        "market_candles": ("exchange",),
+        "orders": ("exchange",),
     }
     for table, tokens in required.items():
         row = conn.execute(
@@ -159,6 +191,24 @@ def universe_widening_needed(conn: sqlite3.Connection) -> bool:
         if row is None or not row[0]:
             return False
         if any(token not in row[0] for token in tokens):
+            return True
+    return False
+
+
+def multi_asset_check_needed(conn: sqlite3.Connection) -> bool:
+    """True when an event table still carries the four-asset CHECK."""
+    for table in ("signal_events", "market_assessments",
+                  "instrument_capabilities"):
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,)).fetchone()
+        if row is None or not row[0]:
+            continue
+        if "underlying IN ('BTC', 'ETH', 'SOL', 'XRP')" in row[0]:
+            return True
+        if "exchange" not in row[0]:
+            return True
+        if table == "signal_events" and "FUTURE" not in row[0]:
             return True
     return False
 
@@ -201,13 +251,18 @@ def verify_schema(conn: sqlite3.Connection) -> None:
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
             (table,)).fetchone()
-        if row is None or not row[0] or "'SOL'" not in row[0]:
+        if row is None or not row[0]:
+            raise BootError("{0} is missing".format(table))
+        if "exchange" not in row[0]:
             raise BootError(
-                "{0} does not accept the Annex A underlying register".format(
+                "{0} does not carry the multi-venue exchange column".format(
                     table))
-        if table in ("instruments", "positions") and "'SPOT'" not in row[0]:
+        if table == "instruments" and "dynamic_universe_v3" not in row[0]:
             raise BootError(
-                "{0} does not accept the SPOT instrument class".format(table))
+                "instruments does not carry the dynamic universe shape")
+        if table in ("instruments", "positions") and "'FUTURE'" not in row[0]:
+            raise BootError(
+                "{0} does not accept the FUTURE instrument class".format(table))
         if table == "instruments" and "quote_currency" not in row[0]:
             raise BootError(
                 "instruments does not carry the venue quote currency")

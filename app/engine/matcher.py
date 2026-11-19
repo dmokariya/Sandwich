@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Mapping, Optional, Sequence, Tuple
 
-from app.domain import universe
-from app.engine import scorecard
+from app.domain import universe, wallet
+from app.engine import learning, scorecard
 
 UNDERLYINGS = universe.UNDERLYINGS
 OPTION_TYPES = frozenset({"CALL", "PUT"})
@@ -107,6 +107,8 @@ class MatcherConfig:
     premium_cap_e8: int = 10_000_000  # 0.10
     gst_rate_e8: int = 18_000_000     # 0.18
     tds_rate_e8: int = 1_000_000      # 0.01
+    allow_partial: bool = False
+    min_fill_ratio_e8: int = 10_000_000  # 10% of the requested parent
     cost_model_version: str = "delta-in-1"
 
     def validate(self) -> None:
@@ -116,6 +118,9 @@ class MatcherConfig:
             _integer(getattr(self, name), name, minimum=0)
         if not self.cost_model_version:
             raise MatcherError("cost_model_version is required")
+        _integer(self.min_fill_ratio_e8, "min_fill_ratio_e8", minimum=0)
+        if self.min_fill_ratio_e8 > MULTIPLIER_SCALE:
+            raise MatcherError("min_fill_ratio_e8 must be <= 1e8")
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,7 @@ class OrderLeg:
     ltp_micro_usdt: int
     underlying_mark_micro_usdt: int
     expiry_at: str = ""
+    exchange: str = "DELTA_INDIA"
 
     def validate(self) -> None:
         if not self.instrument_symbol:
@@ -198,6 +204,8 @@ class Fill:
     premium_micro_usdt: int
     signed_premium_micro_usdt: int
     exchange_fee_micro_usdt: int
+    partial: bool = False
+    requested_quantity: int = 0
 
 
 @dataclass(frozen=True)
@@ -295,25 +303,43 @@ def _fee_components(price: int, quantity: int, multiplier_e8: int,
 
 def _fills(request: ParentOrder, config: MatcherConfig) -> Tuple[Fill, ...]:
     fills = []
-    for leg in request.legs:
+    quantities = [leg.quantity for leg in request.legs]
+    if config.allow_partial:
+        available = []
+        for leg in request.legs:
+            levels = leg.book.levels(OrderSide(leg.side))
+            depth = sum(level.size_contracts for level in levels)
+            available.append(min(leg.quantity, depth))
+        ratios = [available[i] / request.legs[i].quantity
+                  for i in range(len(request.legs))]
+        factor = min(ratios) if ratios else 0
+        if factor * MULTIPLIER_SCALE < config.min_fill_ratio_e8:
+            raise MatcherError("insufficient depth for a viable partial fill")
+        quantities = [max(1, int(request.legs[i].quantity * factor))
+                      for i in range(len(request.legs))]
+    for index, leg in enumerate(request.legs):
+        quantity = quantities[index]
         side = OrderSide(leg.side)
         slippage = calculate_slippage(
-            leg.book, side, leg.quantity, leg.ltp_micro_usdt, config)
+            leg.book, side, quantity, leg.ltp_micro_usdt, config)
         best_ask = min(level.price_micro_usdt for level in leg.book.asks)
         best_bid = max(level.price_micro_usdt for level in leg.book.bids)
         top = best_ask if side is OrderSide.BUY else best_bid
         fill_price = (top + slippage if side is OrderSide.BUY
                       else max(1, top - slippage))
-        premium, fee = _fee(leg, fill_price, config)
+        filled_leg = replace(leg, quantity=quantity)
+        premium, fee = _fee(filled_leg, fill_price, config)
         signed = -premium if side is OrderSide.BUY else premium
         fills.append(Fill(
-            leg=leg,
+            leg=filled_leg,
             top_price_micro_usdt=top,
             slippage_micro_usdt=slippage,
             fill_price_micro_usdt=fill_price,
             premium_micro_usdt=premium,
             signed_premium_micro_usdt=signed,
             exchange_fee_micro_usdt=fee,
+            partial=(quantity < leg.quantity),
+            requested_quantity=leg.quantity,
         ))
     return tuple(fills)
 
@@ -323,6 +349,7 @@ def _metadata(leg: OrderLeg, fill: Fill, strategy_id: str, regime_id: str,
     return json.dumps({
         "strategy_id": strategy_id,
         "regime_id": regime_id,
+        "exchange": leg.exchange,
         "r_plan_micro_usdt": r_plan_micro_usdt,
         "expiry_at": leg.expiry_at,
         "side": leg.side,
@@ -334,7 +361,24 @@ def _metadata(leg: OrderLeg, fill: Fill, strategy_id: str, regime_id: str,
         "entry_gst_micro_usdt": entry_gst_micro_usdt,
         "slippage_micro_usdt": fill.slippage_micro_usdt,
         "top_price_micro_usdt": fill.top_price_micro_usdt,
+        "partial_fill": 1 if fill.partial else 0,
+        "requested_quantity": fill.requested_quantity or leg.quantity,
     }, sort_keys=True)
+
+
+def _wallet_seeded(conn: sqlite3.Connection) -> bool:
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM wallet_balances").fetchone()[0] > 0
+    except sqlite3.Error:
+        return False
+
+
+def _post_wallet(conn: sqlite3.Connection, exchange: str, entry_type: str,
+                 amount: int, reference: str) -> None:
+    if amount == 0 or not _wallet_seeded(conn):
+        return
+    wallet.post(conn, exchange, "USDT", entry_type, amount, reference)
 
 
 def _require_paper_account(conn: sqlite3.Connection) -> None:
@@ -375,28 +419,33 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
             order_id = "{0}-O{1}".format(request.parent_trade_id, index)
             position_ref = "{0}-P{1}".format(request.parent_trade_id, index)
             conn.execute(
-                "INSERT INTO orders (order_id, trade_id, instrument_symbol,"
-                " underlying, side, quantity, limit_price_micro_usdt,"
-                " fill_price_micro_usdt, premium_micro_usdt, status,"
-                " cost_model_version) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (order_id, request.parent_trade_id, leg.instrument_symbol,
-                 leg.underlying, leg.side, leg.quantity,
+                "INSERT INTO orders (order_id, trade_id, exchange,"
+                " instrument_symbol, underlying, side, quantity,"
+                " limit_price_micro_usdt, fill_price_micro_usdt,"
+                " premium_micro_usdt, status, cost_model_version)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (order_id, request.parent_trade_id, leg.exchange,
+                 leg.instrument_symbol, leg.underlying, leg.side, leg.quantity,
                  fill.fill_price_micro_usdt, fill.fill_price_micro_usdt,
-                 fill.premium_micro_usdt, "FILLED", cfg.cost_model_version))
+                 fill.premium_micro_usdt,
+                 "PARTIALLY_FILLED" if fill.partial else "FILLED",
+                 cfg.cost_model_version))
             btc_satoshi = (leg.quantity * leg.contract_multiplier_e8
                            if leg.underlying == "BTC" else None)
             conn.execute(
-                "INSERT INTO positions (reference, trade_id, instrument_symbol,"
-                " underlying, instrument_type, settlement_currency,"
-                " strike_price_micro_usdt, contract_multiplier, lot_size,"
-                " btc_quantity_satoshi, status, quantity,"
+                "INSERT INTO positions (reference, trade_id, exchange,"
+                " instrument_symbol, underlying, instrument_type,"
+                " settlement_currency, strike_price_micro_usdt,"
+                " contract_multiplier, lot_size, btc_quantity_satoshi,"
+                " base_quantity_units, base_scale, status, quantity,"
                 " entry_price_micro_usdt, premium_micro_usdt, fees_micro_usdt,"
                 " funding_micro_usdt, metadata_json)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (position_ref, request.parent_trade_id, leg.instrument_symbol,
-                 leg.underlying, leg.option_type, SETTLEMENT,
-                 leg.strike_price_micro_usdt, leg.contract_multiplier_e8,
-                 leg.lot_size, btc_satoshi, "OPEN", leg.quantity,
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (position_ref, request.parent_trade_id, leg.exchange,
+                 leg.instrument_symbol, leg.underlying, leg.option_type,
+                 SETTLEMENT, leg.strike_price_micro_usdt,
+                 leg.contract_multiplier_e8, leg.lot_size, btc_satoshi,
+                 btc_satoshi, 100_000_000, "OPEN", leg.quantity,
                  fill.fill_price_micro_usdt, fill.premium_micro_usdt,
                  fill.exchange_fee_micro_usdt, 0,
                  _metadata(leg, fill, request.strategy_id,
@@ -411,12 +460,12 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
             meta = dict(request.signal_metadata)
             conn.execute(
                 "INSERT INTO signal_events (signal_key, strategy_id,"
-                " underlying, candle_open_at, direction, trade_id,"
-                " instrument_class, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                " exchange, underlying, candle_open_at, direction, trade_id,"
+                " instrument_class, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 (request.signal_key, request.strategy_id,
-                 meta.get("underlying", ""), meta.get("candle_open_at", ""),
-                 meta.get("direction", ""), request.parent_trade_id,
-                 "OPTION", _now_iso()))
+                 request.legs[0].exchange, meta.get("underlying", ""),
+                 meta.get("candle_open_at", ""), meta.get("direction", ""),
+                 request.parent_trade_id, "OPTION", _now_iso()))
         friction = exchange_fee + gst
         if friction > 0:
             conn.execute(
@@ -424,6 +473,8 @@ def execute_parent(conn: sqlite3.Connection, request: ParentOrder,
                 " balance_micro_usdt - ?, updated_at = ?"
                 " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
                 (friction, _now_iso()))
+        _post_wallet(conn, request.legs[0].exchange if request.legs else "DELTA_INDIA",
+                     "ENTRY_FEE", -friction, request.parent_trade_id)
         conn.execute("COMMIT")
     except MatcherError:
         if conn.in_transaction:
@@ -479,7 +530,7 @@ def settle_parent(conn: sqlite3.Connection,
         rows = conn.execute(
             "SELECT id, reference, quantity, contract_multiplier,"
             " entry_price_micro_usdt, metadata_json, fees_micro_usdt,"
-            " underlying"
+            " underlying, instrument_symbol"
             " FROM positions WHERE trade_id = ? AND status <> 'CLOSED'"
             " ORDER BY id", (parent_trade_id,)).fetchall()
         if not rows:
@@ -578,9 +629,22 @@ def settle_parent(conn: sqlite3.Connection,
             " balance_micro_usdt + ?, updated_at = ?"
             " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
             (balance_delta, _now_iso()))
+        _post_wallet(conn, "DELTA_INDIA", "REALISED_PNL", gross,
+                     parent_trade_id)
+        _post_wallet(conn, "DELTA_INDIA", "EXIT_FEE",
+                     -(exit_friction + tds), parent_trade_id)
         outcome = scorecard.apply_trade_locked(
             conn, parent_trade_id, strategy_id, regime_id,
             net_realized, r_plan)
+        try:
+            side = str(json.loads(rows[0][5] or "{}").get("side") or "LONG")
+            learning.record_outcome(
+                conn, parent_trade_id, strategy_id, str(rows[0][8]),
+                "DELTA_INDIA", "LONG" if side == "BUY" else "SHORT",
+                regime_id, outcome.outcome.value, gross, net_realized,
+                entry_friction + exit_friction, 0, _now_iso())
+        except Exception:
+            pass
         conn.execute(
             "INSERT INTO exit_events (trade_id, exit_reason,"
             " exit_price_micro_usdt, net_pnl_micro_usdt, metadata_json,"
