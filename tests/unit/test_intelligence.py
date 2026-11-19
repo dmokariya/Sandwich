@@ -78,6 +78,11 @@ class AssessmentTests(unittest.TestCase):
             self.assertIsInstance(item.weight, int)
         self.assertIn("atr14_micro_usdt", result.indicators)
         self.assertIn("m15", result.higher_timeframe)
+        self.assertGreater(result.entry_high_micro_usdt, 0)
+        self.assertGreater(result.stop_loss_micro_usdt, 0)
+        self.assertGreater(result.target_micro_usdt, 0)
+        self.assertTrue(result.reward_risk)
+        self.assertTrue(result.compatible_strategies)
 
     def test_duplicate_or_invalid_bars_fail_closed(self):
         duplicate = bars("bull")

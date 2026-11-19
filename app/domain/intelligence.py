@@ -72,6 +72,14 @@ class DirectionalAssessment:
     indicators: Mapping[str, str]
     higher_timeframe: Mapping[str, str] = field(default_factory=dict)
     bars: int = 0
+    entry_low_micro_usdt: int = 0
+    entry_high_micro_usdt: int = 0
+    stop_loss_micro_usdt: int = 0
+    target_micro_usdt: int = 0
+    reward_risk: str = ""
+    evidence_for: Tuple[str, ...] = ()
+    evidence_against: Tuple[str, ...] = ()
+    compatible_strategies: Tuple[str, ...] = ()
 
     @property
     def direction(self) -> Optional[str]:
@@ -102,6 +110,14 @@ class DirectionalAssessment:
             "indicators": dict(self.indicators),
             "higher_timeframe": dict(self.higher_timeframe),
             "bars": self.bars,
+            "entry_zone_micro_usdt": [self.entry_low_micro_usdt,
+                                      self.entry_high_micro_usdt],
+            "stop_loss_micro_usdt": self.stop_loss_micro_usdt,
+            "target_micro_usdt": self.target_micro_usdt,
+            "reward_risk": self.reward_risk,
+            "evidence_for": list(self.evidence_for),
+            "evidence_against": list(self.evidence_against),
+            "compatible_strategies": list(self.compatible_strategies),
         }
 
 
@@ -493,11 +509,53 @@ def assess(bars: Sequence[regimes.Bar], instrument_symbol: str,
         "last_bar": last.candle_open_at,
         "prev_bar": "" if previous is None else previous.candle_open_at,
     }
+    atr_value = max(1, int(atr.to_integral_value(rounding="ROUND_HALF_UP")))
+    if state == BULLISH:
+        entry_low = int(close) - atr_value // 4
+        entry_high = int(close) + atr_value // 10
+        stop_loss = int(close) - (3 * atr_value) // 2
+        target = int(close) + 3 * atr_value
+    elif state == BEARISH:
+        entry_low = int(close) - atr_value // 10
+        entry_high = int(close) + atr_value // 4
+        stop_loss = int(close) + (3 * atr_value) // 2
+        target = max(1, int(close) - 3 * atr_value)
+    else:
+        entry_low = int(features.bb_lower)
+        entry_high = int(features.bb_upper)
+        stop_loss = max(1, int(features.bb_lower) - atr_value // 2)
+        target = int(features.bb_upper) + atr_value // 2
+    risk = abs(int(close) - stop_loss)
+    reward = abs(target - int(close))
+    rr = str(Decimal(reward) / Decimal(risk)) if risk > 0 else ""
+    supporting = []
+    contradictory = []
+    for item in observations:
+        bullish_weight = item.weight > 0
+        if state == BEARISH:
+            bullish_weight = item.weight < 0
+        if item.weight == 0:
+            continue
+        (supporting if bullish_weight else contradictory).append(item.name)
+    try:
+        from app.domain import strategies as strategy_register
+        compatible = tuple(
+            spec.strategy_id for spec in strategy_register.STRATEGIES
+            if (not spec.assessment_states or state in spec.assessment_states)
+            and (not spec.requires_direction
+                 or state in (BULLISH, BEARISH)))
+    except Exception:
+        compatible = ()
     return DirectionalAssessment(
         instrument_symbol=instrument_symbol, underlying=underlying,
         candle_open_at=stamp, state=state, confidence=abs(score),
         score=score, observations=tuple(observations),
-        indicators=indicators, higher_timeframe=mtf, bars=len(rolling))
+        indicators=indicators, higher_timeframe=mtf, bars=len(rolling),
+        entry_low_micro_usdt=entry_low, entry_high_micro_usdt=entry_high,
+        stop_loss_micro_usdt=stop_loss, target_micro_usdt=target,
+        reward_risk=rr, evidence_for=tuple(supporting),
+        evidence_against=tuple(contradictory),
+        compatible_strategies=compatible)
 
 
 def _finite(value: Optional[Decimal]) -> bool:
