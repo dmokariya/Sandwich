@@ -16,8 +16,8 @@
     "docs/EXECUTION_SPECIFICATION.md": "f36267f70307bd54760886bb0debae8fcefc649838170f5631c939897a01a283",
     "app/static/favicon.svg": "dd39477830f739e817751585e89432e7acb499514a5ef4b27cd21c9717d39755",
     "app/static/logo.svg": "503b76ab1f487f2c6b954516a86c74ffc169521121541c4f265d2ace2e75e8fd",
-    "app/static/style.css": "f109bc95bc124314c2917931957c7f46d2cc4f9776f5073a74aa5b0608a42784",
-    "app/static/app.js": "69dddfca0d636c72ba1bc13a711358b5d3a863389d2eb38d3f926c98672dd5fa",
-    "app/templates/index.html": "09ce7f37e890ec900b41b994ca1fdbe4c5bb556bad7fb85ea708ebae65e4deea"
+    "app/static/style.css": "685354a1d7431fb2fb8a68522b0aabfcd084b763b24f016af4487e2a27a1c9cb",
+    "app/static/app.js": "0b7e18d790578cc7e9bd8e9ddfa914760482ee7796c12b9c1139907147c78519",
+    "app/templates/index.html": "203f63e6a80761c743eb85cd6631351727dd477084fb161ebd7d19bf037b14f4"
   }
 }

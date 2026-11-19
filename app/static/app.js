@@ -359,7 +359,8 @@
       cell.setAttribute("data-score", score > 0 ? "positive" : (score < 0 ? "negative" : "zero"));
       cell.title = bucket.strategy_id + " / " + bucket.regime_id +
         "\nn=" + bucket.n + "  LCB=" + (bucket.lcb == null ? "INSUFFICIENT_SAMPLE" : bucket.lcb) +
-        "\nlast R=" + (bucket.last_r == null ? "—" : bucket.last_r);
+        "\nlast R=" + (bucket.last_r == null ? "—" : bucket.last_r) +
+        "\npromotions=" + bucket.promotions + "  demotions=" + bucket.demotions;
       var idLine = document.createElement("div");
       idLine.className = "mono";
       idLine.textContent = bucket.strategy_id.replace("STRAT-", "S") + "/" + bucket.regime_id;
@@ -368,7 +369,7 @@
       scoreLine.textContent = String(score);
       var counterLine = document.createElement("div");
       counterLine.className = "faint";
-      counterLine.textContent = "W" + bucket.wins + " · L" + bucket.losses;
+      counterLine.textContent = "W" + bucket.wins + "/10 · L" + bucket.losses + "/10";
       cell.appendChild(idLine);
       cell.appendChild(scoreLine);
       cell.appendChild(counterLine);
@@ -384,6 +385,45 @@
     return text.replace(/\.?0+$/, "");
   }
 
+  function formatCompactMicro(value) {
+    if (value == null || value === "") { return "—"; }
+    var number = Number(value) / 1000000;
+    if (!isFinite(number)) { return String(value); }
+    if (Math.abs(number) >= 1000000) { return (number / 1000000).toFixed(2) + "M"; }
+    if (Math.abs(number) >= 1000) { return (number / 1000).toFixed(1) + "k"; }
+    return number.toFixed(2);
+  }
+
+  function formatDuration(seconds) {
+    if (seconds == null || !isFinite(Number(seconds))) { return "—"; }
+    var total = Math.max(0, Math.round(Number(seconds)));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var secs = total % 60;
+    if (hours) { return hours + "h " + minutes + "m"; }
+    if (minutes) { return minutes + "m " + (secs < 10 ? "0" : "") + secs + "s"; }
+    return secs + "s";
+  }
+
+  function formatRateE8(value) {
+    if (value == null) { return "—"; }
+    var number = Number(value);
+    if (!isFinite(number)) { return String(value); }
+    return (number / 1000000).toFixed(4) + "%";
+  }
+
+  function formatWhen(value) {
+    if (!value) { return "—"; }
+    return String(value).slice(0, 19).replace("T", " ");
+  }
+
+  function ledgerAmount(row) {
+    if (row.currency === "INR" && row.amount_paise != null) {
+      return "₹" + (Number(row.amount_paise) / 100).toFixed(2);
+    }
+    return formatMicro(row.amount_micro_usdt) + " USDT";
+  }
+
   function renderPositions(positions) {
     text("position-count", positions.length);
     var body = byId("positions-body");
@@ -391,14 +431,66 @@
     body.textContent = "";
     positions.forEach(function (row) {
       var tr = document.createElement("tr");
-      [row.reference, row.strategy_id, row.option_type, row.underlying,
-       row.status, row.quantity, formatMicro(row.entry_price_micro_usdt)].forEach(function (value) {
+      var windowInfo = row.window || {};
+      var cells = [
+        row.reference, row.strategy_id, row.option_type, row.underlying,
+        row.status, row.quantity, formatMicro(row.entry_price_micro_usdt)
+      ];
+      cells.forEach(function (value) {
         var td = document.createElement("td");
         td.textContent = value == null ? "—" : String(value);
         tr.appendChild(td);
       });
+      var exitCell = document.createElement("td");
+      if (windowInfo.exit_at_utc) {
+        var countdown = document.createElement("span");
+        countdown.setAttribute("data-exit-at", windowInfo.exit_at_utc);
+        countdown.textContent = formatDuration(windowInfo.seconds_to_exit);
+        exitCell.appendChild(countdown);
+        var rule = document.createElement("span");
+        rule.className = "faint";
+        rule.textContent = " · " + windowInfo.exit_rule;
+        exitCell.appendChild(rule);
+      } else {
+        exitCell.textContent = "—";
+      }
+      tr.appendChild(exitCell);
+      var planCell = document.createElement("td");
+      planCell.textContent = formatMicro(windowInfo.r_plan_micro_usdt) + " USDT";
+      tr.appendChild(planCell);
+      var costCell = document.createElement("td");
+      costCell.textContent = formatMicro(row.fees_micro_usdt) + " / " +
+        formatMicro(row.funding_micro_usdt);
+      tr.appendChild(costCell);
       body.appendChild(tr);
     });
+    startExitCountdown();
+  }
+
+  var exitTimer = null;
+
+  function startExitCountdown() {
+    if (exitTimer) {
+      window.clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+    if (snapshotState === "POWER_OFF") { return; }
+    var nodes = document.querySelectorAll("[data-exit-at]");
+    if (!nodes.length) { return; }
+    function tick() {
+      if (snapshotState === "POWER_OFF") {
+        exitTimer = null;
+        return;
+      }
+      var nowMs = Date.now();
+      nodes.forEach(function (node) {
+        var at = Date.parse(node.getAttribute("data-exit-at"));
+        if (!isFinite(at)) { return; }
+        node.textContent = formatDuration(Math.round((at - nowMs) / 1000));
+      });
+      exitTimer = window.setTimeout(tick, 1000);
+    }
+    tick();
   }
 
   function renderChain(payload) {
@@ -433,6 +525,15 @@
         if (spec[0] === "strike") {
           td.className = "strike";
           td.textContent = spec[2] == null ? "—" : String(spec[2]);
+          var liquidity = document.createElement("span");
+          liquidity.className = "liquidity";
+          var spread = row.spread_bps == null ? "—" : row.spread_bps + " bps";
+          liquidity.textContent = "OI " + formatCompactMicro(row.oi_micro_usdt) +
+            " · 24h " + formatCompactMicro(row.turnover_24h_micro_usdt) +
+            " · " + spread;
+          liquidity.title = "Open interest, 24h turnover and widest leg spread " +
+            "in bps of underlying notional (Liquidity Gate L-3/L-5/L-6)";
+          td.appendChild(liquidity);
         } else {
           td.className = "quote " + spec[0] + " " + spec[1];
           var depth = document.createElement("span");
@@ -455,12 +556,75 @@
     });
   }
 
+  function renderTrades(trades) {
+    text("trade-count", trades.length);
+    var body = byId("trades-body");
+    if (!body) { return; }
+    body.textContent = "";
+    trades.forEach(function (row) {
+      var tr = document.createElement("tr");
+      var rText = row.r_i == null ? "—" : (Number(row.r_i) >= 0 ? "+" : "") + row.r_i;
+      var cells = [
+        row.trade_id, row.strategy_id, row.regime_id, row.outcome, rText,
+        formatMicro(row.r_plan_micro_usdt), formatMicro(row.net_pnl_micro_usdt),
+        formatMicro(row.fees_micro_usdt), formatMicro(row.funding_micro_usdt),
+        formatWhen(row.closed_at)
+      ];
+      cells.forEach(function (value, index) {
+        var td = document.createElement("td");
+        td.textContent = value == null ? "—" : String(value);
+        if (index === 3) {
+          td.className = "outcome " + String(row.outcome || "").toLowerCase();
+        }
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  function renderRisk(payload) {
+    var summary = (payload && payload.summary) || {};
+    text("risk-approve", summary.APPROVE == null ? 0 : summary.APPROVE);
+    text("risk-veto", summary.VETO == null ? 0 : summary.VETO);
+    var events = (payload && payload.events) || [];
+    var logs = (payload && payload.logs) || [];
+    text("risk-event-count", events.length);
+    text("log-count", logs.length);
+    fillTable("risk-events-body", events.map(function (row) {
+      return [row.gate_id, row.verdict, row.reason, row.candidate_id,
+        row.cost_model_version, formatWhen(row.created_at)];
+    }));
+    fillTable("logs-body", logs.map(function (row) {
+      return [row.level, row.subsystem, row.message, formatWhen(row.created_at)];
+    }));
+  }
+
+  function renderLedger(payload) {
+    var entries = (payload && payload.entries) || [];
+    var funding = (payload && payload.funding) || [];
+    text("ledger-count", entries.length);
+    fillTable("ledger-body", entries.map(function (row) {
+      return [row.entry_type, row.currency, ledgerAmount(row),
+        formatMicro(row.balance_after_micro_usdt), row.description,
+        formatWhen(row.created_at)];
+    }));
+    fillTable("funding-body", funding.map(function (row) {
+      return [row.instrument_symbol, formatRateE8(row.funding_rate_e8),
+        formatMicro(row.mark_price_micro_usdt) + " / " +
+          formatMicro(row.index_price_micro_usdt),
+        formatWhen(row.funding_at)];
+    }));
+  }
+
   function applyDashboard(payload) {
     lastDashboard = payload;
     renderSnapshot(payload.snapshot || {});
     renderBuckets(payload.buckets || []);
     renderPositions(payload.positions || []);
     renderChain(payload.chain || {});
+    renderTrades(payload.trades || []);
+    renderRisk(payload.risk || {});
+    renderLedger(payload.ledger || {});
     renderTelemetry(payload.telemetry);
     if (payload.telemetry) {
       drainEvents(payload.telemetry.events);

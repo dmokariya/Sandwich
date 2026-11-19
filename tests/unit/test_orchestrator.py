@@ -231,6 +231,13 @@ class LifecycleTests(unittest.TestCase):
             index_price_micro_usdt=100_000_000,
             best_bid_micro_usdt=None, best_ask_micro_usdt=None,
             timestamp=expiry)
+        self.orchestrator.tickers["C-BTC-100000"] = delta_client.Ticker(
+            symbol="C-BTC-100000", mark_price_micro_usdt=10_800_000,
+            index_price_micro_usdt=100_000_000,
+            best_bid_micro_usdt=10_500_000, best_ask_micro_usdt=11_000_000,
+            timestamp=expiry, turnover_24h_micro_usdt=2_000_000_000_000,
+            open_interest_micro_usdt=300_000_000_000,
+            bid_size_contracts=4, ask_size_contracts=6)
 
         payload = self.orchestrator.chain_snapshot()
         self.assertEqual(payload["status"], "LIVE")
@@ -242,6 +249,15 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(first["call_ask"], "11")
         self.assertEqual(first["call_bid_size"], 4)
         self.assertEqual(first["put_bid"], "9.5")
+        self.assertEqual(first["call_oi_micro_usdt"], 300_000_000_000)
+        self.assertEqual(first["call_turnover_24h_micro_usdt"],
+                         2_000_000_000_000)
+        self.assertEqual(first["call_spread_bps"], "50.00")
+        self.assertEqual(first["oi_micro_usdt"], 300_000_000_000)
+        self.assertEqual(first["turnover_24h_micro_usdt"],
+                         2_000_000_000_000)
+        self.assertEqual(first["spread_bps"], "50.00")
+        self.assertEqual(payload["underlying_index_micro_usdt"], 100_000_000)
 
     def test_bar_close_dispatches_only_when_running(self):
         ring = self.orchestrator.rings.setdefault(

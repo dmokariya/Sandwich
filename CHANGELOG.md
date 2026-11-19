@@ -4,6 +4,45 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — DATA SURFACE AUDIT: STORED STATE NOW RENDERED
+
+### Added
+
+- `GET /api/trades`: closed parents from `score_events` with the authoritative
+  post-cost `R_i`, `R_plan`, net PnL, summed fees and funding, outcome and close
+  time.
+- `GET /api/risk`: `risk_events` approvals/vetoes with exact gate id, reason,
+  candidate and cost-model version, plus recent `system_logs`.
+- `GET /api/ledger`: recent `ledger_entries` (the wallet ledger) and
+  `funding_rates` cycles.
+- Open positions now carry the Article IX exit window: family cap, contract
+  expiry, `min(cap, expiry − 15 min)`, the governing rule, seconds remaining and
+  minutes to settlement, plus `R_plan`, fees and funding per leg.
+- Strike ladder now shows per-strike open interest, 24h turnover and the widest
+  leg spread in bps of underlying notional (Liquidity Gate L-3/L-5/L-6), with
+  per-leg values in the payload.
+- Dashboard: new Trades tab (closed trades and ledger/funding) and Risk tab
+  tables (gate verdicts and system log). Position rows show a live exit
+  countdown and cost column. Matrix counters render as `Wn/10 · Ln/10`, with
+  promotions/demotions in the tooltip.
+
+### Compliance
+
+- Article X: no new pollers. The exit countdown is a single `setTimeout` chain
+  that stops immediately in `POWER_OFF` and only runs while positions exist,
+  matching the existing scan countdown. The server additions are request-driven
+  reads; no worker or timer was added.
+- Article VI: the matrix carries an explicit diagnostics-only notice; balances
+  remain in the telemetry bar and ledger, visually separate from score cells.
+
+### Pinned assets
+
+`app/templates/index.html`, `app/static/app.js` and `app/static/style.css` are
+protected. Their hashes changed and were re-pinned with `make pin`; `make
+verify` and the doctrine suite confirm the new manifest.
+
+---
+
 ## 2026-11-19 — REGIME DIAGNOSTICS INSTEAD OF A BARE INSUFFICIENT_DATA
 
 ### Added

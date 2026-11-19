@@ -452,6 +452,20 @@ tbody tr:hover {
   border-bottom: 1px solid var(--border);
 }
 
+.chain .strike .liquidity {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.outcome.win { color: var(--emerald); }
+.outcome.scratch { color: var(--amber); }
+.outcome.loss { color: var(--crimson); }
+
 .chain .quote {
   position: relative;
   min-width: 92px;

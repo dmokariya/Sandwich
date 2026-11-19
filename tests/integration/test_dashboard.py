@@ -152,6 +152,82 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(live["diagnostic"]["code"], "NO_MATCH")
         self.assertIn("35–65", live["diagnostic"]["detail"])
 
+    def test_closed_trade_risk_and_ledger_endpoints(self):
+        import datetime as dt
+        opened = dt.datetime.now(dt.timezone.utc)
+        expiry = (opened + dt.timedelta(hours=6)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        self.conn.execute(
+            "INSERT INTO instruments (instrument_symbol, underlying,"
+            " instrument_type, settlement_currency, tick_size_micro_usdt,"
+            " strike_price_micro_usdt, lot_size, contract_multiplier,"
+            " expiry_at, is_active) VALUES (?,?,?,?,?,?,?,?,?,1)",
+            ("C-BTC-100000", "BTC", "CALL", "USDT", 1000, 100_000_000,
+             1, 100_000, expiry))
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, instrument_symbol,"
+            " underlying, instrument_type, settlement_currency,"
+            " strike_price_micro_usdt, contract_multiplier, lot_size, status,"
+            " quantity, entry_price_micro_usdt, opened_at, fees_micro_usdt,"
+            " funding_micro_usdt, metadata_json)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("p-leg", "t-1", "C-BTC-100000", "BTC", "CALL", "USDT",
+             100_000_000, 100_000, 1, "OPEN", 1, 10_000_000,
+             opened.strftime("%Y-%m-%dT%H:%M:%S.000Z"), 1_500_000, 0,
+             json.dumps({"strategy_id": "STRAT-01", "regime_id": "REG-01",
+                         "r_plan_micro_usdt": 5_000_000})))
+        self.conn.execute(
+            "INSERT INTO score_events (trade_id, strategy_id, regime_id,"
+            " outcome, score_delta, net_pnl_micro_usdt, r_multiple_x10000)"
+            " VALUES (?,?,?,?,?,?,?)",
+            ("t-1", "STRAT-01", "REG-01", "WIN", 10, 2_000_000, 4000))
+        self.conn.execute(
+            "INSERT INTO risk_events (gate_id, candidate_id, verdict, reason,"
+            " cost_model_version) VALUES (?,?,?,?,?)",
+            ("GATE-4", "c-1", "VETO", "NET_DELTA_LIMIT", "delta-in-1"))
+        self.conn.execute(
+            "INSERT INTO system_logs (level, subsystem, message)"
+            " VALUES (?,?,?)", ("WARNING", "hydration", "ring short"))
+        self.conn.execute(
+            "INSERT INTO ledger_entries (entry_type, currency,"
+            " amount_micro_usdt, balance_after_micro_usdt, description)"
+            " VALUES (?,?,?,?,?)",
+            ("PAPER_SEED", "USDT", 10_000_000_000, 10_000_000_000, "seed"))
+        self.conn.execute(
+            "INSERT INTO funding_rates (instrument_symbol, funding_at,"
+            " funding_rate_e8, mark_price_micro_usdt, index_price_micro_usdt)"
+            " VALUES (?,?,?,?,?)",
+            ("BTCUSD", "2026-11-20T08:00:00.000Z", 8595,
+             62_000_000_000, 62_010_000_000))
+
+        position = self.ctx.positions()["positions"][0]
+        self.assertEqual(position["strategy_id"], "STRAT-01")
+        self.assertEqual(position["fees_micro_usdt"], 1_500_000)
+        window = position["window"]
+        self.assertEqual(window["max_hold_minutes"], 240)
+        self.assertEqual(window["exit_rule"], "FAMILY_CAP")
+        self.assertGreater(window["seconds_to_exit"], 0)
+        self.assertEqual(window["r_plan_micro_usdt"], 5_000_000)
+
+        trade = self.ctx.trades()["trades"][0]
+        self.assertEqual(trade["outcome"], "WIN")
+        self.assertEqual(trade["r_i"], "0.4")
+        self.assertEqual(trade["r_plan_micro_usdt"], 5_000_000)
+
+        risk = self.ctx.risk()
+        self.assertEqual(risk["summary"]["VETO"], 1)
+        self.assertEqual(risk["events"][0]["gate_id"], "GATE-4")
+        self.assertEqual(risk["logs"][0]["subsystem"], "hydration")
+
+        ledger = self.ctx.ledger()
+        self.assertEqual(ledger["entries"][0]["description"], "seed")
+        self.assertEqual(ledger["funding"][0]["funding_rate_e8"], 8595)
+
+        for path in ("/api/trades", "/api/risk", "/api/ledger"):
+            with self.get(path) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("json", response.headers["Content-Type"])
+
     def test_dashboard_payload_has_snapshot_buckets_positions_and_chain(self):
         self.ctx.attach_market(FakeMarket())
         with self.get("/api/dashboard") as response:

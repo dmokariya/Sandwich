@@ -938,6 +938,11 @@ class Orchestrator:
         priced = 0
         for strike in strikes:
             item = {"strike": _price(strike)}
+            oi_total = 0
+            turnover_total = 0
+            oi_seen = False
+            turnover_seen = False
+            spreads = []
             for option_type, prefix in (("CALL", "call"), ("PUT", "put")):
                 symbol = by_key.get((strike, option_type))
                 bid, ask, bid_size, ask_size = self._quote(symbol)
@@ -947,12 +952,57 @@ class Orchestrator:
                 item[prefix + "_ask"] = None if ask is None else _price(ask)
                 item[prefix + "_bid_size"] = bid_size
                 item[prefix + "_ask_size"] = ask_size
+                liquidity = self._leg_liquidity(symbol, reference)
+                item[prefix + "_oi_micro_usdt"] = liquidity["oi"]
+                item[prefix + "_turnover_24h_micro_usdt"] = liquidity["turnover"]
+                item[prefix + "_spread_bps"] = liquidity["spread_bps"]
+                if liquidity["oi"] is not None:
+                    oi_total += liquidity["oi"]
+                    oi_seen = True
+                if liquidity["turnover"] is not None:
+                    turnover_total += liquidity["turnover"]
+                    turnover_seen = True
+                if liquidity["spread_bps"] is not None:
+                    spreads.append(liquidity["spread_bps"])
+            item["oi_micro_usdt"] = oi_total if oi_seen else None
+            item["turnover_24h_micro_usdt"] = (
+                turnover_total if turnover_seen else None)
+            item["spread_bps"] = max(spreads) if spreads else None
             chain.append(item)
         return {
             "status": "LIVE" if priced else "NO_LIVE_FEED",
             "expiry_at": expiry_at,
             "underlying": underlying,
+            "underlying_index_micro_usdt": reference,
             "strikes": chain,
+        }
+
+    def _leg_liquidity(self, symbol: Optional[str],
+                       index_micro_usdt: Optional[int]) -> Dict[str, object]:
+        """Public liquidity for one contract, for the strike ladder.
+
+        Values are taken from the ticker the resolver already uses for the
+        Liquidity Gate. Missing values stay ``None``; the UI renders them as
+        "—" rather than inventing a number.
+        """
+        empty = {"oi": None, "turnover": None, "spread_bps": None}
+        if not symbol:
+            return empty
+        ticker = self.tickers.get(symbol)
+        if ticker is None:
+            return empty
+        bid = ticker.best_bid_micro_usdt
+        ask = ticker.best_ask_micro_usdt
+        index = index_micro_usdt or ticker.index_price_micro_usdt
+        spread_bps = None
+        if bid and ask and ask > bid and index:
+            spread_bps = str(
+                (Decimal(ask - bid) * Decimal(10_000) / Decimal(index))
+                .quantize(Decimal("0.01")))
+        return {
+            "oi": ticker.open_interest_micro_usdt,
+            "turnover": ticker.turnover_24h_micro_usdt,
+            "spread_bps": spread_bps,
         }
 
     def _quote(self, symbol: Optional[str]) -> Tuple[

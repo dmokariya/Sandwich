@@ -27,6 +27,7 @@
     <button data-tab="chain">Option Chain</button>
     <button data-tab="matrix">120 Matrix</button>
     <button data-tab="positions">Positions</button>
+    <button data-tab="trades">Trades</button>
     <button data-tab="risk">Risk</button>
     <button data-tab="logs">System</button>
   </nav>
@@ -99,6 +100,7 @@
       <div class="card">
         <div class="card-header"><span class="card-title">20 Strategies × 6 Regimes</span><span class="pill" id="matrix-count">120 buckets</span></div>
         <div class="bucket-grid" id="bucket-grid"></div>
+        <div class="alert">Experience score, win/loss counters, promotions, LCB and R are observational diagnostics. They never size, rank, gate or dispatch a trade.</div>
       </div>
     </section>
 
@@ -107,7 +109,7 @@
         <div class="card-header"><span class="card-title">Open Positions</span><span class="pill" id="position-count">0</span></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Reference</th><th>Strategy</th><th>Leg</th><th>Underlying</th><th>Status</th><th>Qty</th><th>Entry</th></tr></thead>
+            <thead><tr><th>Reference</th><th>Strategy</th><th>Leg</th><th>Underlying</th><th>Status</th><th>Qty</th><th>Entry</th><th>Exit window</th><th>R plan</th><th>Fees / funding</th></tr></thead>
             <tbody id="positions-body"></tbody>
           </table>
         </div>
@@ -119,8 +121,56 @@
         <div class="card"><div class="metric-label">Integrity</div><div class="metric-value sm" id="risk-integrity">—</div></div>
         <div class="card"><div class="metric-label">Audit events</div><div class="metric-value" id="risk-audit">—</div></div>
         <div class="card"><div class="metric-label">Ledger entries</div><div class="metric-value" id="risk-ledger">—</div></div>
+        <div class="card"><div class="metric-label">Gate approvals</div><div class="metric-value" id="risk-approve">—</div></div>
+        <div class="card"><div class="metric-label">Gate vetoes</div><div class="metric-value" id="risk-veto">—</div></div>
       </div>
       <div class="alert">Layer 4 Sentinel is the sole execution veto. Missing Greeks, IV or variant direction causes a fail-closed skip.</div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Recent gate verdicts</span><span class="pill" id="risk-event-count">0</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Gate</th><th>Verdict</th><th>Reason</th><th>Candidate</th><th>Cost model</th><th>At</th></tr></thead>
+            <tbody id="risk-events-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">System log</span><span class="pill" id="log-count">0</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Level</th><th>Subsystem</th><th>Message</th><th>At</th></tr></thead>
+            <tbody id="logs-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-trades">
+      <div class="card">
+        <div class="card-header"><span class="card-title">Closed trades — post-cost R</span><span class="pill" id="trade-count">0</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Trade</th><th>Strategy</th><th>Regime</th><th>Outcome</th><th>R_i</th><th>R plan</th><th>Net PnL</th><th>Fees</th><th>Funding</th><th>Closed</th></tr></thead>
+            <tbody id="trades-body"></tbody>
+          </table>
+        </div>
+        <div class="alert">R_i is the authoritative post-cost classifier: WIN ≥ +0.35, SCRATCH −0.10…+0.35, LOSS &lt; −0.10. Fees, GST, funding and the TDS reserve are already deducted from net PnL.</div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Ledger and funding</span><span class="pill" id="ledger-count">0</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Type</th><th>Currency</th><th>Amount</th><th>Balance after</th><th>Description</th><th>At</th></tr></thead>
+            <tbody id="ledger-body"></tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Funding rate</th><th>Symbol</th><th>Rate (8h)</th><th>Mark / index</th><th>At</th></tr></thead>
+            <tbody id="funding-body"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <section class="tab" id="tab-logs">

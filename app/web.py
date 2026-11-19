@@ -23,8 +23,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from app import db, state
 from app.config import Settings
-from app.domain import sentinel
-from app.engine import pipeline, scorecard
+from app.domain import sentinel, strategies
+from app.engine import horology, pipeline, scorecard
 
 MAX_BODY_BYTES = 4096
 POWERSTATION_TARGETS = frozenset({"POWER_ON", "POWER_OFF"})
@@ -97,6 +97,26 @@ def _utc_timestamp(value: object) -> str:
         "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def _iso_utc(value: dt.datetime) -> str:
+    stamp = value
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=dt.timezone.utc)
+    return stamp.astimezone(dt.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _parse_utc(value: object) -> Optional[dt.datetime]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
 def validate_power_request(payload: Dict[str, object]) -> Tuple[state.Power, str]:
     if not isinstance(payload, dict):
         raise PowerRequestError("body must be an object")
@@ -106,6 +126,46 @@ def validate_power_request(payload: Dict[str, object]) -> Tuple[state.Power, str
     if not isinstance(target_raw, str) or target_raw not in POWERSTATION_TARGETS:
         raise PowerRequestError("target_state must be POWER_ON or POWER_OFF")
     return state.Power(target_raw), _utc_timestamp(payload.get("timestamp_utc"))
+
+
+def _position_window(metadata: Dict[str, object], opened_at: object,
+                     expiry_at: object, now: dt.datetime) -> Dict[str, object]:
+    """Article IX exit window for one open leg, or nulls when unavailable.
+
+    The hard exit is ``min(opened_at + family cap, expiry - 15 minutes)``.
+    Nothing is invented: an unknown strategy or expiry yields nulls.
+    """
+    payload: Dict[str, object] = {
+        "max_hold_minutes": None,
+        "expiry_at": expiry_at,
+        "exit_at_utc": None,
+        "exit_rule": None,
+        "seconds_to_exit": None,
+        "minutes_to_settlement": None,
+        "r_plan_micro_usdt": metadata.get("r_plan_micro_usdt"),
+    }
+    try:
+        spec = strategies.get_strategy(str(metadata.get("strategy_id") or ""))
+    except strategies.StrategyError:
+        return payload
+    payload["max_hold_minutes"] = spec.max_hold_minutes
+    opened = _parse_utc(opened_at)
+    expiry = _parse_utc(expiry_at)
+    if opened is None or expiry is None:
+        return payload
+    cap_at = opened + dt.timedelta(minutes=spec.max_hold_minutes)
+    buffer_at = expiry - horology.EXPIRY_BUFFER
+    exit_at = min(cap_at, buffer_at)
+    payload.update({
+        "expiry_at": _iso_utc(expiry),
+        "exit_at_utc": _iso_utc(exit_at),
+        "exit_rule": ("FAMILY_CAP" if cap_at <= buffer_at
+                      else "EXPIRY_BUFFER"),
+        "seconds_to_exit": max(0, int((exit_at - now).total_seconds())),
+        "minutes_to_settlement": max(
+            0, int((expiry - now).total_seconds() // 60)),
+    })
+    return payload
 
 
 class ResourceRegistry:
@@ -323,25 +383,135 @@ class Context:
 
     def _positions_unlocked(self) -> Dict[str, object]:
         rows = self.conn.execute(
-            "SELECT reference, trade_id, instrument_symbol, underlying,"
-            " instrument_type, status, quantity, entry_price_micro_usdt,"
-            " metadata_json, opened_at FROM positions WHERE status <> 'CLOSED'"
-            " ORDER BY id DESC").fetchall()
+            "SELECT p.reference, p.trade_id, p.instrument_symbol, p.underlying,"
+            " p.instrument_type, p.status, p.quantity, p.entry_price_micro_usdt,"
+            " p.metadata_json, p.opened_at, p.fees_micro_usdt,"
+            " p.funding_micro_usdt, p.premium_micro_usdt, p.pnl_micro_usdt,"
+            " i.expiry_at, t.r_contract_micro_usdt"
+            " FROM positions p"
+            " LEFT JOIN instruments i"
+            "   ON i.instrument_symbol = p.instrument_symbol"
+            " LEFT JOIN trade_risk t ON t.trade_id = p.trade_id"
+            " WHERE p.status <> 'CLOSED' ORDER BY p.id DESC").fetchall()
+        now = dt.datetime.now(dt.timezone.utc)
         result = []
         for row in rows:
             try:
                 metadata = json.loads(row[8] or "{}")
             except ValueError:
                 metadata = {}
+            window = _position_window(
+                metadata, row[9], row[14] or metadata.get("expiry_at"), now)
             result.append({
                 "reference": row[0], "trade_id": row[1],
                 "instrument_symbol": row[2], "underlying": row[3],
                 "option_type": row[4], "status": row[5],
                 "quantity": row[6], "entry_price_micro_usdt": row[7],
                 "strategy_id": metadata.get("strategy_id", ""),
+                "regime_id": metadata.get("regime_id", ""),
                 "opened_at": row[9],
+                "fees_micro_usdt": row[10],
+                "funding_micro_usdt": row[11],
+                "premium_micro_usdt": row[12],
+                "pnl_micro_usdt": row[13],
+                "r_contract_micro_usdt": row[15],
+                "window": window,
             })
         return {"positions": result}
+
+    def trades(self) -> Dict[str, object]:
+        with self.lock:
+            return self._trades_unlocked()
+
+    def _trades_unlocked(self) -> Dict[str, object]:
+        """Closed parents with the authoritative post-cost R classification."""
+        rows = self.conn.execute(
+            "SELECT trade_id, strategy_id, regime_id, outcome, score_delta,"
+            " net_pnl_micro_usdt, r_multiple_x10000, created_at"
+            " FROM score_events ORDER BY id DESC LIMIT 50").fetchall()
+        identifiers = [row[0] for row in rows]
+        costs: Dict[str, Dict[str, int]] = {}
+        if identifiers:
+            marks = ",".join("?" for _ in identifiers)
+            for (trade_id, metadata_json, fees, funding) in self.conn.execute(
+                    "SELECT trade_id, metadata_json, fees_micro_usdt,"
+                    " funding_micro_usdt FROM positions"
+                    " WHERE trade_id IN ({0})".format(marks), identifiers):
+                try:
+                    metadata = json.loads(metadata_json or "{}")
+                except ValueError:
+                    metadata = {}
+                bucket = costs.setdefault(
+                    trade_id, {"fees": 0, "funding": 0, "r_plan": 0})
+                bucket["fees"] += int(fees or 0)
+                bucket["funding"] += int(funding or 0)
+                r_plan = metadata.get("r_plan_micro_usdt")
+                if isinstance(r_plan, int) and not isinstance(r_plan, bool):
+                    bucket["r_plan"] = max(bucket["r_plan"], r_plan)
+        result = []
+        for row in rows:
+            cost = costs.get(row[0], {"fees": 0, "funding": 0, "r_plan": 0})
+            result.append({
+                "trade_id": row[0], "strategy_id": row[1],
+                "regime_id": row[2], "outcome": row[3],
+                "score_delta": row[4], "net_pnl_micro_usdt": row[5],
+                "r_i": (None if row[6] is None
+                        else str(Decimal(row[6]) / Decimal(10000))),
+                "r_plan_micro_usdt": cost["r_plan"] or None,
+                "fees_micro_usdt": cost["fees"],
+                "funding_micro_usdt": cost["funding"],
+                "closed_at": row[7],
+            })
+        return {"trades": result}
+
+    def risk(self) -> Dict[str, object]:
+        with self.lock:
+            return self._risk_unlocked()
+
+    def _risk_unlocked(self) -> Dict[str, object]:
+        summary = {"APPROVE": 0, "VETO": 0}
+        for verdict, count in self.conn.execute(
+                "SELECT verdict, COUNT(*) FROM risk_events GROUP BY verdict"):
+            summary[str(verdict)] = int(count)
+        events = [
+            {"gate_id": row[0], "verdict": row[1], "reason": row[2],
+             "candidate_id": row[3], "cost_model_version": row[4],
+             "created_at": row[5]}
+            for row in self.conn.execute(
+                "SELECT gate_id, verdict, reason, candidate_id,"
+                " cost_model_version, created_at FROM risk_events"
+                " ORDER BY id DESC LIMIT 50")]
+        logs = [
+            {"level": row[0], "subsystem": row[1], "message": row[2],
+             "created_at": row[3]}
+            for row in self.conn.execute(
+                "SELECT level, subsystem, message, created_at FROM system_logs"
+                " ORDER BY id DESC LIMIT 50")]
+        return {"summary": summary, "events": events, "logs": logs}
+
+    def ledger(self) -> Dict[str, object]:
+        with self.lock:
+            return self._ledger_unlocked()
+
+    def _ledger_unlocked(self) -> Dict[str, object]:
+        entries = [
+            {"entry_type": row[0], "currency": row[1],
+             "amount_micro_usdt": row[2], "amount_paise": row[3],
+             "balance_after_micro_usdt": row[4],
+             "description": row[5], "created_at": row[6]}
+            for row in self.conn.execute(
+                "SELECT entry_type, currency, amount_micro_usdt, amount_paise,"
+                " balance_after_micro_usdt, description, created_at"
+                " FROM ledger_entries ORDER BY id DESC LIMIT 50")]
+        funding = [
+            {"instrument_symbol": row[0], "funding_at": row[1],
+             "funding_rate_e8": row[2], "mark_price_micro_usdt": row[3],
+             "index_price_micro_usdt": row[4]}
+            for row in self.conn.execute(
+                "SELECT instrument_symbol, funding_at, funding_rate_e8,"
+                " mark_price_micro_usdt, index_price_micro_usdt"
+                " FROM funding_rates ORDER BY funding_at DESC LIMIT 20")]
+        return {"entries": entries, "funding": funding}
 
     def chain(self) -> Dict[str, object]:
         with self.lock:
@@ -366,6 +536,9 @@ class Context:
                 "positions": self._positions_unlocked()["positions"],
                 "chain": self._chain_unlocked(),
                 "telemetry": self._telemetry_unlocked(),
+                "trades": self._trades_unlocked()["trades"],
+                "risk": self._risk_unlocked(),
+                "ledger": self._ledger_unlocked(),
             }
 
     def publish(self, payload: Dict[str, object]) -> None:
@@ -503,6 +676,15 @@ def _handler_for(ctx: Context, index_html: bytes):
                 return
             if path == "/api/chain":
                 self._json(HTTPStatus.OK, ctx.chain())
+                return
+            if path == "/api/trades":
+                self._json(HTTPStatus.OK, ctx.trades())
+                return
+            if path == "/api/risk":
+                self._json(HTTPStatus.OK, ctx.risk())
+                return
+            if path == "/api/ledger":
+                self._json(HTTPStatus.OK, ctx.ledger())
                 return
             if path in ("/", "/index.html"):
                 self.send_response(HTTPStatus.OK)
