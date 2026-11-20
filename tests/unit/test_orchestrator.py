@@ -185,6 +185,23 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.orchestrator.tickers, {})
         self.assertEqual(self.orchestrator.order_books, {})
 
+    def test_closed_bar_recovery_only_scans_execution_symbols(self):
+        orchestrator = Orchestrator(
+            self.conn,
+            ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "ZZZUSD", "AAAUSD"],
+            sentinel.SentinelConfig(),
+            matcher.MatcherConfig(illiquidity_step_bps_e8=0),
+            feed_factory=lambda on_event: FakeFeed(),
+            proposal_pipeline=FakePipeline(),
+            oracle_provider=oracle, portfolio_provider=portfolio,
+            clock=now)
+        try:
+            self.assertEqual(
+                orchestrator._recovery_symbols(),
+                ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD"])
+        finally:
+            orchestrator.sync_state(state.Power.POWER_OFF)
+
     def test_open_option_positions_are_not_hydrated_as_candles(self):
         expiry = (now() + dt.timedelta(hours=12)).strftime(
             "%Y-%m-%dT%H:%M:%S.000Z")

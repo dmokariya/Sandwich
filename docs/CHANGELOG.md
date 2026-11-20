@@ -4,6 +4,23 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — FEED RECOVERY: BOUNDED CLOSED-BAR CATCH-UP
+
+- `app/orchestrator.py`: after a WebSocket gap, `_catch_up_closed_bars` no
+  longer scans the entire dynamic universe with a two-hour REST fetch and a
+  full assessment per symbol. It now recovers only the execution symbols — the
+  four frozen perpetuals, the native INR pairs and any instrument with an open
+  position — and caps each sweep at `CATCH_UP_BATCH = 8` fetches and
+  `CATCH_UP_SECONDS = 5.0`. The live feed and the 7-day backfill own the
+  remaining dynamic symbols.
+- This prevents a single long outage from pinning the sweep thread and
+  starving the HTTP server and the feed reconnect path with thousands of
+  sequential REST calls and assessments.
+- `tests/unit/test_orchestrator.py`: pins the recovery set to the execution
+  symbols and excludes dynamic instruments.
+
+---
+
 ## 2026-11-20 — OWNER AMENDMENT: HIGH_VOLATILITY FOR REG-01 DIRECTIONAL STRATEGIES
 
 - `app/domain/strategies.py`: `STRAT-01`, `STRAT-03`, `STRAT-12`, `STRAT-15`,

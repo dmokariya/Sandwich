@@ -43,6 +43,11 @@ IST_LABEL = "Asia/Kolkata"
 # frozen register can never resolve an oracle, so it is parked for 30 minutes.
 DISPATCH_RETRY_PRIMARY = 60.0
 HYDRATION_BATCH = 4
+# Closed-bar recovery is a reconnection path, not a full-universe scan. Bound
+# it so one sweep can never starve the HTTP server or the feed thread after a
+# WebSocket gap; the live feed and the 7-day backfill own the dynamic universe.
+CATCH_UP_BATCH = 8
+CATCH_UP_SECONDS = 5.0
 DISPATCH_RETRY_VENUE = 300.0
 DISPATCH_RETRY_DYNAMIC = 1800.0
 
@@ -261,6 +266,7 @@ class Orchestrator:
         self._hydration_failures: Dict[str, int] = {}
         self._hydration_blocked: Dict[str, float] = {}
         self._universe_symbols: List[str] = []
+        self._catch_up_cursor = 0
         if self._pipeline is None:
             self._pipeline = pipeline.ForwardExecutionPipeline(
                 conn, sentinel_config, matcher_config,
@@ -1345,6 +1351,35 @@ class Orchestrator:
                 self.log.exception("sweep", "horology sweep failed", exc)
                 continue
 
+    def _recovery_symbols(self) -> List[str]:
+        """Execution symbols whose closed bars must be recovered after a gap.
+
+        The dynamic universe can contain thousands of instruments. Scanning
+        all of them with a two-hour REST fetch and a full assessment in one
+        sweep starves the HTTP server and the feed thread. Only the frozen
+        perpetuals, the native INR pairs and instruments with an open position
+        participate; the live feed and the 7-day backfill own the rest.
+        """
+        ordered: List[str] = []
+        seen = set()
+        candidates: List[str] = list(universe.PERPETUAL_SYMBOLS.values())
+        candidates.extend(universe.SPOT_SYMBOLS.values())
+        try:
+            with self._db_lock:
+                rows = self.conn.execute(
+                    "SELECT DISTINCT instrument_symbol FROM positions"
+                    " WHERE status <> 'CLOSED'").fetchall()
+            candidates.extend(str(row[0]) for row in rows)
+        except sqlite3.Error as exc:
+            self.log.exception(
+                "recovery", "open-position symbol read failed", exc)
+        available = set(self.symbols)
+        for symbol in candidates:
+            if symbol in available and symbol not in seen:
+                seen.add(symbol)
+                ordered.append(symbol)
+        return ordered
+
     def _catch_up_closed_bars(self) -> int:
         """Recover missed closed bars after a feed gap, once per new bar.
 
@@ -1352,12 +1387,25 @@ class Orchestrator:
         when the ring's latest bar is older than one bar interval, fetches the
         public closed-bar history for that window and lets ``CandleRing.add``
         reject duplicates. Each accepted bar is evaluated exactly once.
+
+        The scan is bounded to ``CATCH_UP_BATCH`` fetches and
+        ``CATCH_UP_SECONDS`` so a long outage cannot pin the sweep thread (and
+        with it the HTTP server) on thousands of dynamic symbols.
         """
         if (not self._clients and self._client is None) or not self._running:
             return 0
         now = _utc(self._clock(), "clock")
+        rotation = self._recovery_symbols()
+        if rotation:
+            start = self._catch_up_cursor % len(rotation)
+            rotation = rotation[start:] + rotation[:start]
+            self._catch_up_cursor = (start + CATCH_UP_BATCH) % len(rotation)
         recovered = 0
-        for symbol in self.symbols:
+        fetches = 0
+        deadline = time.monotonic() + CATCH_UP_SECONDS
+        for symbol in rotation:
+            if fetches >= CATCH_UP_BATCH or time.monotonic() >= deadline:
+                break
             ring = self.rings.get(symbol)
             if ring is None:
                 continue
@@ -1375,6 +1423,7 @@ class Orchestrator:
             client = self._client_for(symbol)
             if client is None:
                 continue
+            fetches += 1
             try:
                 self._inc_io()
                 candles = client.fetch_candles(
