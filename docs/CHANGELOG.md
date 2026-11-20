@@ -1279,3 +1279,7 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 - Open option positions are no longer hydrated as if they had 5-minute candles; only candle-bearing instruments enter the ring. This removes the repeated “hydration incomplete” REST retry storm.
 - Hydration is capped at four symbols per sweep and a symbol that fails twice is parked for its venue retry window (60s primary, 300s venue, 30min dynamic). One warning is logged per failure streak.
 - Added tests for full NAV/TDS/option-mark reconciliation, INR-vs-USD spot routing, option-position universe filtering and hydration backoff.
+
+## 2026-11-20 — CHEAP FAIL-CLOSED SECOND LAUNCH
+- Port 6262 is probed before database boot, worker start or candle hydration. A second launch now exits immediately with code 3 instead of initialising the engine, hydrating symbols and competing with the live server.
+- Recorded the live quieting result: the option-hydration storm dropped steady CPU from roughly 90% to roughly 5% on the same portfolio.
