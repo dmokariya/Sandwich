@@ -74,3 +74,28 @@ class WalletTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InrAllocationTests(unittest.TestCase):
+    def test_ten_lakh_inr_paper_allocation_and_reconciliation(self):
+        raw = tempfile.TemporaryDirectory()
+        path = pathlib.Path(raw.name) / "sandwich.db"
+        conn = db.initialise(path)
+        from app.engine import bootstrap
+        bootstrap.ensure_account(conn)
+        try:
+            wallet.ensure_wallets(conn)
+            wallet.ensure_inr_allocation(conn, venues.DELTA)
+            wallet.sync_account_mirror(conn, 8_850)
+            self.assertEqual(
+                wallet.balance(conn, venues.DELTA, "INR"), 100_000_000)
+            report = wallet.reconciliation(conn, 8_850)
+            self.assertTrue(report["reconciled"], report)
+            self.assertEqual(report["account_difference_micro_usdt"], 0)
+            # Idempotent allocation is not duplicated.
+            wallet.ensure_inr_allocation(conn, venues.DELTA)
+            self.assertEqual(
+                wallet.balance(conn, venues.DELTA, "INR"), 100_000_000)
+        finally:
+            conn.close()
+            raw.cleanup()

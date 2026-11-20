@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from app import logbook
 from app.domain import strategies
 from app.engine import direct, horology, matcher
 
@@ -459,9 +460,12 @@ def manage_open_positions(
                 outcome=result.outcome,
                 r_multiple=result.r_multiple,
                 score_delta=result.score_delta))
-        except Exception:
+        except Exception as exc:
             # Fail closed for this parent; the next sweep retries. A position is
             # never silently marked closed.
+            logbook.log_exception(
+                "positions", "automatic exit failed; retrying next sweep", exc,
+                {"trade_id": trade_id})
             continue
     return closed
 

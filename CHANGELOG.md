@@ -4,6 +4,35 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — DURABLE OPERATIONAL LOGGING (OWNER-AUTHORISED)
+
+- `app/logbook.py`: new auditability module. Every runtime event is written to
+  `system_logs` with level, subsystem, message and JSON metadata, and mirrored
+  to a rotating `logs/sandwich.log` (5 MB × 5). Exceptions carry type, message
+  and a bounded traceback; the project `Redactor` is applied to both channels.
+  Logging never raises into a business path.
+- `app/orchestrator.py`: feed crashes, sweep-step failures, discovery and
+  hydration errors, ticker/quote refreshes, dispatch cycles, horology sweeps,
+  scorecard bookkeeping and dashboard notify failures are now recorded with
+  tracebacks instead of `pass`.
+- `app/web.py`: unhandled GET/POST failures return `500 internal_error` and are
+  logged; chain, capability, wallet, telemetry and lifecycle fallbacks are
+  logged. New `GET /api/logs` supports `level`, `subsystem`, `contains`,
+  `limit` and `since_id`; metadata (including tracebacks) is returned.
+- `app/engine/{pipeline,position_manager,matcher,direct}.py`: silent
+  trigger, provider, automatic-exit, learning and funding fallbacks now emit
+  file-logged exceptions.
+- `app/main.py`: boot failures, auto-start failures and shutdown failures are
+  recorded; boot and shutdown success are INFO events.
+- `tools/logs.py` and `make logs`: read-only log browser with filters and
+  optional tracebacks.
+- `tests/unit/test_logbook.py`, `tests/integration/test_dashboard.py`: coverage
+  for persistence, redaction, tracebacks, filtering and the `/api/logs` route.
+- This change adds observability only. It does not alter strategy, sizing,
+  execution, risk or state-machine behaviour.
+
+---
+
 ## 2026-11-20 — SCOPE DECISION: OUT-OF-SCOPE ITEMS MARKED NOT TO BE DONE
 
 ADR-024 removes Binance options, cross-quote spot, full-universe assessment,
@@ -1218,3 +1247,9 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 - Added `wallet.reconciliation` and automatic account-mirror synchronization; the legacy `account_balances` mirror now equals wallet cash in USDT-equivalent micro-units.
 - Acceptance test covers INR-funded entry, exit, score, wallet/account reconciliation and restart.
 - Known limitation: `orders` still stores INR fill prices in its legacy micro columns; positions and wallet are exact paise records.
+
+## 2026-11-20 — 10-LAKH INR PAPER ALLOCATION AND NATIVE INR ROUTING
+- Seed a one-time 10,00,000 INR (100,000,000 paise) paper allocation on Delta, recorded as `INITIAL_INR_ALLOCATION` in the append-only wallet ledger. It is fake paper capital, not a deposit.
+- INR allocation is idempotent and included in capital reconciliation; the legacy account mirror is synchronized to the full wallet cash valuation at boot.
+- Bullish Delta strategies STRAT-01/STRAT-12 now prefer native INR spot when an INR pair is available, so the INR path can actually be exercised instead of always being shadowed by a liquid option/perpetual.
+- Reconciliation now checks wallet-vs-ledger, wallet-vs-account, realised score vs closed-position P&L, open-position marks, NAV identity and duplicate scores.

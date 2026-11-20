@@ -21,7 +21,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional, Tuple
 
-from app import db, state
+from app import db, logbook, state
 from app.config import Settings
 from app.domain import intelligence, sentinel, strategies, venues
 from app.engine import bootstrap, funnel, horology, learning, pipeline, scorecard
@@ -204,6 +204,8 @@ class Context:
         # and writes are serialized so a transition can never interleave. The
         # lock is re-entrant so it can also be handed to the orchestrator.
         self.lock = threading.RLock()
+        self.log = logbook.LogBook(
+            conn, self.lock, redactor=settings.redactor)
         self.resources = ResourceRegistry()
         self.events: "queue.Queue[Dict[str, object]]" = queue.Queue(maxsize=64)
         self.market: Optional[object] = None
@@ -289,8 +291,9 @@ class Context:
                     payload = provider()
                     if isinstance(payload, dict):
                         return payload
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.log.exception(
+                        "telemetry", "market telemetry provider failed", exc)
         return self._fallback_telemetry_unlocked()
 
     def _fallback_telemetry_unlocked(self) -> Dict[str, object]:
@@ -488,13 +491,31 @@ class Context:
                 "SELECT gate_id, verdict, reason, candidate_id,"
                 " cost_model_version, created_at FROM risk_events"
                 " ORDER BY id DESC LIMIT 50")]
-        logs = [
-            {"level": row[0], "subsystem": row[1], "message": row[2],
-             "created_at": row[3]}
-            for row in self.conn.execute(
-                "SELECT level, subsystem, message, created_at FROM system_logs"
-                " ORDER BY id DESC LIMIT 50")]
+        logs = []
+        for row in self.conn.execute(
+                "SELECT level, subsystem, message, metadata_json, created_at"
+                " FROM system_logs ORDER BY id DESC LIMIT 50"):
+            try:
+                metadata = json.loads(row[3] or "{}")
+            except ValueError:
+                metadata = {"raw": row[3]}
+            logs.append({
+                "level": row[0], "subsystem": row[1], "message": row[2],
+                "metadata": metadata, "created_at": row[4],
+            })
         return {"summary": summary, "events": events, "logs": logs}
+
+    def logs(self, level: Optional[str] = None,
+             subsystem: Optional[str] = None,
+             contains: Optional[str] = None,
+             limit: int = 200,
+             since_id: Optional[int] = None) -> Dict[str, object]:
+        """Filtered read of the durable operational log."""
+        with self.lock:
+            return logbook.query(
+                self.conn, level=level, subsystem=subsystem,
+                contains=contains, limit=limit, since_id=since_id,
+                redactor=self.settings.redactor)
 
     def ledger(self) -> Dict[str, object]:
         with self.lock:
@@ -588,7 +609,8 @@ class Context:
                     "strikes": []}
         try:
             return self.market.chain_snapshot()
-        except Exception:
+        except Exception as exc:
+            self.log.exception("web", "chain snapshot failed", exc)
             return {"status": "NO_LIVE_FEED", "expiry_at": None,
                     "strikes": []}
 
@@ -629,7 +651,9 @@ class Context:
                     " FROM instrument_capabilities"
                     " GROUP BY instrument_class, underlying, quote_currency"
                     " ORDER BY instrument_class, underlying")]
-        except Exception:
+        except Exception as exc:
+            self.log.exception(
+                "web", "instrument capability read failed", exc)
             capabilities = []
         return {
             "assessments": assessments,
@@ -672,12 +696,14 @@ class Context:
             try:
                 valuation = wallet_module.consolidated_valuation(
                     self.conn, prices, rate)
-            except Exception:
+            except Exception as exc:
+                self.log.exception("wallet", "wallet valuation failed", exc)
                 valuation = {"total_paise": 0, "items": [],
                              "missing_marks": []}
             try:
                 recon = wallet_module.reconciliation(self.conn, rate)
-            except Exception:
+            except Exception as exc:
+                self.log.exception("wallet", "wallet reconciliation failed", exc)
                 recon = {"reconciled": False}
             return {"rate_paise": rate, "balances": balances,
                     "ledger": ledger, "valuation": valuation,
@@ -776,6 +802,7 @@ class Context:
 
     def set_state(self, target: str, audit_context: str = "") -> Dict[str, object]:
         with self.lock:
+            previous = state.load(self.conn)
             new = state.transition(
                 self.conn, state.Power(target), audit_context=audit_context)
             # POWER_ON is a transient step, never an operating mode: the
@@ -789,6 +816,12 @@ class Context:
             failures: List[str] = []
             if new is state.Power.POWER_OFF:
                 failures = self.resources.teardown()
+            self.log.info("lifecycle", "power transition", {
+                "previous": previous.value,
+                "current": new.value,
+                "audit_context": audit_context,
+                "resource_failures": failures,
+            })
             result = self._snapshot_unlocked()
             result["transitioned_to"] = new.value
             result["resources_torn_down"] = (
@@ -801,6 +834,9 @@ class Context:
                 except Exception as exc:  # state stays committed; report it
                     result["lifecycle_ok"] = False
                     result["lifecycle_error"] = type(exc).__name__
+                    self.log.exception(
+                        "lifecycle", "lifecycle hook failed", exc,
+                        {"target": new.value})
         self.publish_dashboard()
         return result
 
@@ -813,11 +849,17 @@ def _handler_for(ctx: Context, index_html: bytes):
         server_version = "Sandwich/0.1"
         sys_version = ""
         protocol_version = "HTTP/1.1"
+        _headers_sent = False
 
         def log_message(self, fmt, *args):
             return  # keep the console quiet; logs belong in SQLite
 
         def _json(self, status: int, payload: Dict[str, object]) -> None:
+            if int(status) >= 500:
+                ctx.log.warning("web", "request failed", {
+                    "status": int(status), "path": self.path,
+                    "payload": payload,
+                })
             body = json.dumps(payload, sort_keys=True).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -825,6 +867,7 @@ def _handler_for(ctx: Context, index_html: bytes):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
+            self._headers_sent = True
             self.wfile.write(body)
 
         def _body(self) -> Dict[str, object]:
@@ -852,6 +895,7 @@ def _handler_for(ctx: Context, index_html: bytes):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
+            self._headers_sent = True
             self.wfile.write(body)
             return True
 
@@ -869,6 +913,7 @@ def _handler_for(ctx: Context, index_html: bytes):
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("Connection", "close")
             self.end_headers()
+            self._headers_sent = True
             try:
                 self._sse("dashboard", ctx.dashboard())
                 while not is_off:
@@ -888,6 +933,23 @@ def _handler_for(ctx: Context, index_html: bytes):
                 self.close_connection = True
 
         def do_GET(self):  # noqa: N802
+            self._headers_sent = False
+            try:
+                self._dispatch_get()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
+                ctx.log.exception(
+                    "web", "unhandled GET request failure", exc,
+                    {"path": self.path})
+                if not self._headers_sent:
+                    try:
+                        self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                                   {"error": "internal_error"})
+                    except Exception:
+                        pass
+
+        def _dispatch_get(self) -> None:
             path = self.path.split("?", 1)[0]
             if self._static(path):
                 return
@@ -914,6 +976,24 @@ def _handler_for(ctx: Context, index_html: bytes):
                 return
             if path == "/api/risk":
                 self._json(HTTPStatus.OK, ctx.risk())
+                return
+            if path == "/api/logs":
+                params = urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(self.path).query)
+                try:
+                    limit = int(params.get("limit", ["200"])[0])
+                except (TypeError, ValueError):
+                    limit = 200
+                try:
+                    since_id = int(params["since_id"][0]) \
+                        if params.get("since_id") else None
+                except (TypeError, ValueError):
+                    since_id = None
+                self._json(HTTPStatus.OK, ctx.logs(
+                    level=params.get("level", [None])[0],
+                    subsystem=params.get("subsystem", [None])[0],
+                    contains=params.get("contains", [None])[0],
+                    limit=limit, since_id=since_id))
                 return
             if path == "/api/ledger":
                 self._json(HTTPStatus.OK, ctx.ledger())
@@ -951,6 +1031,7 @@ def _handler_for(ctx: Context, index_html: bytes):
                     "script-src 'self'; img-src 'self' data:; "
                     "connect-src 'self'")
                 self.end_headers()
+                self._headers_sent = True
                 self.wfile.write(index_html)
                 return
             if path == "/api/snapshot":
@@ -1008,6 +1089,13 @@ def _handler_for(ctx: Context, index_html: bytes):
             except state.TransitionError as exc:
                 current = state.load(ctx.conn)
                 active = db.active_positions(ctx.conn)
+                ctx.log.warning("power", "power transition refused", {
+                    "previous": previous.value,
+                    "requested": target.value,
+                    "error": str(exc),
+                    "active_positions": int(active),
+                    "audit_context": "source=POWERSTATION",
+                })
                 if target is state.Power.POWER_OFF and active:
                     error = ("INVARIANT_VIOLATION: Cannot enter POWER_OFF "
                              "with active positions.")
@@ -1028,6 +1116,23 @@ def _handler_for(ctx: Context, index_html: bytes):
                 })
 
         def do_POST(self):  # noqa: N802
+            self._headers_sent = False
+            try:
+                self._dispatch_post()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
+                ctx.log.exception(
+                    "web", "unhandled POST request failure", exc,
+                    {"path": self.path})
+                if not self._headers_sent:
+                    try:
+                        self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                                   {"error": "internal_error"})
+                    except Exception:
+                        pass
+
+        def _dispatch_post(self) -> None:
             path = self.path.split("?", 1)[0]
             if path == "/api/power/state":
                 self._power_state(ctx)

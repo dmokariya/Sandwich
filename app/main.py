@@ -15,7 +15,7 @@ import signal
 import sqlite3
 import sys
 
-from app import db, integrity, state, web
+from app import db, integrity, logbook, state, web
 from app.adapters.binance_client import BinancePublicClient
 from app.adapters.delta_client import DeltaPublicClient
 from app.config import ConfigError, Settings, load_settings
@@ -70,6 +70,10 @@ def create_app(settings: Settings = None,
     # present before any worker or candidate exists. The seed is idempotent.
     bootstrap.ensure_account(conn)
     wallet.ensure_wallets(conn)
+    if auto_start:
+        wallet.ensure_inr_allocation(conn, venues.DELTA)
+        wallet.sync_account_mirror(
+            conn, bootstrap.usdt_inr_reference_rate_paise(conn))
 
     ctx = web.Context(conn, settings, report.as_dict())
     clients = {
@@ -93,22 +97,39 @@ def create_app(settings: Settings = None,
         try:
             current = start_autotrader(conn)
             orchestrator.sync_state(current)
-        except Exception:
+        except Exception as exc:
+            ctx.log.exception(
+                "boot", "auto-start lifecycle failed", exc,
+                {"action": "forced POWER_OFF"})
             try:
                 state.transition(conn, state.Power.POWER_OFF,
                                  audit_context="source=BOOT lifecycle_failure")
-            except Exception:
-                pass
+            except Exception as inner:
+                ctx.log.exception(
+                    "boot", "POWER_OFF recovery after boot failure failed",
+                    inner)
     elif current is not state.Power.POWER_OFF:
         try:
             orchestrator.sync_state(current)
-        except Exception:
+        except Exception as exc:
+            ctx.log.exception(
+                "boot", "lifecycle sync failed", exc,
+                {"action": "forced POWER_OFF"})
             try:
                 state.transition(conn, state.Power.POWER_OFF,
                                  audit_context="source=BOOT lifecycle_failure")
-            except Exception:
-                pass
+            except Exception as inner:
+                ctx.log.exception(
+                    "boot", "POWER_OFF recovery after sync failure failed",
+                    inner)
     snap = ctx.snapshot()
+    ctx.log.info("boot", "Sandwich booted", {
+        "db": str(settings.db_path),
+        "port": settings.port,
+        "state": snap["state"]["app_power_state"],
+        "integrity": report.ok,
+        "counts": snap["counts"],
+    })
     print("Sandwich boot: db={0}".format(settings.db_path))
     print("  integrity: PASS ({0} documents)".format(report.checked))
     print("  state: {0}".format(snap["state"]["app_power_state"]))
@@ -134,10 +155,11 @@ def serve(ctx: web.Context) -> None:
         if ctx.market is not None:
             try:
                 ctx.market.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                ctx.log.exception("lifecycle", "market stop failed", exc)
         ctx.resources.teardown()
         state.mark_shutdown(ctx.conn, clean=True)
+        ctx.log.info("lifecycle", "Sandwich stopped")
         ctx.conn.close()
 
 
@@ -152,15 +174,24 @@ def main() -> int:
         print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
         return 2
 
+    logbook.configure(settings.environment.get("LOG_PATH"),
+                      settings.redactor)
+
     try:
         ctx = create_app(settings)
     except (db.BootError, ConfigError) as exc:
+        logbook.log_exception("boot", "Sandwich refused to start", exc)
+        print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
+        return 1
+    except Exception as exc:
+        logbook.log_exception("boot", "unexpected boot failure", exc)
         print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
         return 1
 
     try:
         serve(ctx)
     except web.PortInUseError as exc:
+        logbook.log_exception("boot", "port 6262 unavailable", exc)
         print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
         try:
             state.mark_shutdown(ctx.conn, clean=True)

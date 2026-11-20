@@ -1,6 +1,9 @@
 PYTHON ?= python3
 
-.PHONY: all verify test schema docs pin run backup smoke
+.PHONY: all verify test schema docs pin run backup smoke logs
+
+logs:
+	$(PYTHON) tools/logs.py
 
 all: verify test
 

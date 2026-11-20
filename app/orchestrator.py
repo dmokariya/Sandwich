@@ -18,7 +18,7 @@ from collections import deque
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from app import state, web
+from app import logbook, state, web
 from app.adapters import delta_client
 from app.domain import intelligence, regimes, sentinel, strategies, signals, universe, venue, venues, wallet
 from app.engine import bootstrap, direct, funnel, horology, matcher, pipeline, position_manager
@@ -237,6 +237,8 @@ class Orchestrator:
         self._directions = dict(directions or {})
         self._on_update = on_update
         self._db_lock = db_lock or threading.RLock()
+        self.log = logbook.LogBook(
+            conn, self._db_lock, throttle_seconds=60.0)
         self._last_regime: Dict[str, Optional[str]] = {}
         self._last_diagnostics: Dict[str, regimes.RegimeDiagnostic] = {}
         self._last_cycle_bar: Optional[str] = None
@@ -442,8 +444,9 @@ class Orchestrator:
                     balance = wallet.cash_usdt_micro(
                         self.conn,
                         bootstrap.usdt_inr_reference_rate_paise(self.conn))
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception(
+                    "telemetry", "wallet cash balance read failed", exc)
             ring_counts = {
                 symbol: (len(self.rings[symbol].bars())
                          if symbol in self.rings else 0)
@@ -608,8 +611,10 @@ class Orchestrator:
                 self.assessments[key] = assessment
                 if self._persist_assessment(assessment):
                     self._count_assessment(assessment)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception(
+                    "intelligence", "directional assessment failed", exc,
+                    {"symbol": symbol})
             if symbol == self.primary_symbol:
                 self.current_regime = evaluation
         self._notify()
@@ -686,16 +691,10 @@ class Orchestrator:
                     total, names))
 
     def _log_hydration_failure(self, symbol: str, detail: str) -> None:
-        try:
-            with self._db_lock:
-                self.conn.execute(
-                    "INSERT INTO system_logs (level, subsystem, message,"
-                    " metadata_json) VALUES ('WARNING','hydration',?,?)",
-                    ("public candle hydration incomplete for {0}".format(symbol),
-                     json.dumps({"symbol": symbol, "detail": detail},
-                                sort_keys=True)))
-        except Exception:
-            pass
+        self.log.warning(
+            "hydration",
+            "public candle hydration incomplete for {0}".format(symbol),
+            {"symbol": symbol, "detail": detail})
 
     def _sync_instruments(self) -> None:
         """Discover every configured venue and persist the multi-venue matrix."""
@@ -754,7 +753,10 @@ class Orchestrator:
                 continue
             try:
                 units = client.fetch_open_interest(symbol)
-            except Exception:
+            except Exception as exc:
+                self.log.exception(
+                    "discovery", "open interest refresh failed", exc,
+                    {"symbol": symbol})
                 continue
             oi = (units * int(ticker.mark_price_micro_usdt)) // 100_000_000
             import dataclasses
@@ -903,8 +905,10 @@ class Orchestrator:
                             "  AND reason=?)",
                             (exchange_name, symbol, reason, detail,
                              exchange_name, symbol, reason))
-                    except sqlite3.Error:
-                        pass
+                    except sqlite3.Error as exc:
+                        self.log.exception(
+                            "discovery", "instrument rejection write failed",
+                            exc, {"symbol": symbol})
                 for row in self.instrument_matrix.get("rows", []):
                     if not isinstance(row, dict) or not row.get("symbols"):
                         continue
@@ -935,9 +939,12 @@ class Orchestrator:
                                  str(row.get("status")), 0,
                                  str(row.get("note") or ""), _iso(now)))
                             self.conn.execute("RELEASE capability_row")
-                        except sqlite3.Error:
+                        except sqlite3.Error as exc:
                             self.conn.execute("ROLLBACK TO capability_row")
                             self.conn.execute("RELEASE capability_row")
+                            self.log.exception(
+                                "discovery", "capability row write failed", exc,
+                                {"symbol": symbol})
                 for exchange_name in clients:
                     discovered = len([spec for spec in products_all
                                       if str(spec.exchange or venues.DELTA)
@@ -957,16 +964,8 @@ class Orchestrator:
         except sqlite3.Error as exc:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")
-            try:
-                with self._db_lock:
-                    self.conn.execute(
-                        "INSERT INTO system_logs (level, subsystem, message,"
-                        " metadata_json) VALUES ('ERROR','discovery',?,?)",
-                        ("instrument persistence failed",
-                         json.dumps({"error": str(exc)[:300]},
-                                    sort_keys=True)))
-            except sqlite3.Error:
-                pass
+            self.log.exception(
+                "discovery", "instrument persistence failed", exc)
             return
         for exchange_name in clients:
             count = persisted_by_exchange.get(exchange_name, 0)
@@ -1110,8 +1109,8 @@ class Orchestrator:
     def _feed_loop(self) -> None:
         try:
             self._feed.run()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.log.exception("feed", "public feed loop crashed", exc)
         finally:
             if self._running:
                 self._set_feed_status("RECONNECTING")
@@ -1123,14 +1122,14 @@ class Orchestrator:
         if callable(stop):
             try:
                 stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception("feed", "feed stop failed", exc)
         close = getattr(self._feed, "close", None)
         if callable(close):
             try:
                 close()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception("feed", "feed close failed", exc)
 
     def _stop_workers(self) -> None:
         self._running = False
@@ -1189,28 +1188,30 @@ class Orchestrator:
                     self._sync_instruments()
                     self._last_discovery_at = now_sweep
                     self._apply_dynamic_universe()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception(
+                    "sweep", "instrument discovery sweep failed", exc)
             try:
                 self._ensure_hydration()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception("sweep", "candle hydration failed", exc)
             try:
                 self._ensure_fresh_tickers()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception("sweep", "ticker refresh failed", exc)
             try:
                 self._ensure_feed()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception("sweep", "feed restart failed", exc)
             try:
                 self._catch_up_closed_bars()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception("sweep", "closed-bar catch-up failed", exc)
             self._notify()
             try:
                 self.run_horology_sweep()
-            except Exception:
+            except Exception as exc:
+                self.log.exception("sweep", "horology sweep failed", exc)
                 continue
 
     def _catch_up_closed_bars(self) -> int:
@@ -1249,7 +1250,10 @@ class Orchestrator:
                     venues.venue_symbol(symbol),
                     int((now - dt.timedelta(hours=2)).timestamp()),
                     int(now.timestamp()))
-            except Exception:
+            except Exception as exc:
+                self.log.exception(
+                    "recovery", "closed-bar catch-up fetch failed", exc,
+                    {"symbol": symbol})
                 continue
             added = False
             for candle in sorted(candles, key=lambda item: item.candle_open_at):
@@ -1303,8 +1307,11 @@ class Orchestrator:
                     try:
                         self._inc_io()
                         fresh = client.fetch_ticker(venues.venue_symbol(symbol))
-                    except Exception:
+                    except Exception as exc:
                         self._mark_api_failure(exchange)
+                        self.log.exception(
+                            "tickers", "ticker refresh failed", exc,
+                            {"exchange": exchange, "symbol": symbol})
                         continue
                     self.tickers[fresh.symbol] = fresh
                     refreshed += 1
@@ -1312,7 +1319,10 @@ class Orchestrator:
             try:
                 self._inc_io()
                 batch = client.fetch_tickers()
-            except Exception:
+            except Exception as exc:
+                self.log.exception(
+                    "tickers", "batch ticker refresh failed", exc,
+                    {"exchange": exchange})
                 continue
             for fresh in batch:
                 if fresh.symbol in self.tickers or fresh.symbol in symbols:
@@ -1339,7 +1349,10 @@ class Orchestrator:
             try:
                 self._inc_io()
                 ticker = client.fetch_ticker(venues.venue_symbol(symbol))
-            except Exception:
+            except Exception as exc:
+                self.log.exception(
+                    "tickers", "open-position quote refresh failed", exc,
+                    {"symbol": symbol})
                 continue
             self.tickers[ticker.symbol] = ticker
             refreshed += 1
@@ -1432,13 +1445,19 @@ class Orchestrator:
                 view = signals.build_view(
                     ring.bars(), evaluation.regime_id,
                     self._nearest_expiry_hours(underlying))
-            except Exception:
+            except Exception as exc:
+                self.log.exception(
+                    "signals", "market view build failed", exc,
+                    {"symbol": symbol})
                 view = None
             self.market_views[key] = view
             try:
                 assessment = intelligence.assess(
                     ring.bars(), symbol, underlying)
-            except Exception:
+            except Exception as exc:
+                self.log.exception(
+                    "intelligence", "bar assessment failed", exc,
+                    {"symbol": symbol})
                 assessment = None
             if assessment is not None:
                 self.assessments[key] = assessment
@@ -1463,15 +1482,9 @@ class Orchestrator:
                         detail = "{0}:{1} oracle={2} portfolio={3} tickers={4}".format(
                             exchange, underlying, oracle is not None,
                             portfolio is not None, len(self.tickers))
-                        try:
-                            self.conn.execute(
-                                "INSERT INTO system_logs (level, subsystem,"
-                                " message, metadata_json)"
-                                " VALUES ('WARNING','dispatch',?,?)",
-                                ("dispatch unavailable", json.dumps(
-                                    {"detail": detail}, sort_keys=True)))
-                        except sqlite3.Error:
-                            pass
+                        self.log.warning(
+                            "dispatch", "dispatch unavailable",
+                            {"symbol": symbol, "detail": detail})
                         funnel.record(
                             self.conn, funnel.REJECT_STALE,
                             "ORACLE_OR_PORTFOLIO_UNAVAILABLE")
@@ -1490,8 +1503,11 @@ class Orchestrator:
                         fresh_assessments, fresh_regimes, None)
                     self.last_pipeline_result = result
                     self._emit_pipeline_events(result)
-            except Exception:
+            except Exception as exc:
                 self.last_pipeline_result = None
+                self.log.exception(
+                    "dispatch", "pipeline cycle failed", exc,
+                    {"symbol": symbol})
             self._notify()
         finally:
             self._mark_scan(False)
@@ -1700,8 +1716,8 @@ class Orchestrator:
             return
         try:
             self._on_update()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.log.exception("telemetry", "dashboard notify failed", exc)
 
     def chain_snapshot(self, max_strikes: int = 9) -> Dict[str, object]:
         """Nearest-expiry option chain built only from real instruments/books."""
@@ -1843,8 +1859,9 @@ class Orchestrator:
         if current_time_utc is None:
             try:
                 self._refresh_open_quotes()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.exception(
+                    "horology", "open quote refresh failed", exc)
         with self._db_lock:
             return self._run_horology_sweep_locked(current_time_utc)
 
@@ -1853,8 +1870,8 @@ class Orchestrator:
         now = _utc(current_time_utc or self._clock(), "current_time_utc")
         try:
             direct.accrue_funding(self.conn, self.tickers, now)
-        except Exception:
-            pass
+        except Exception as exc:
+            self.log.exception("horology", "funding accrual failed", exc)
         risk_off = self._risk_off()
         closed = position_manager.manage_open_positions(
             self.conn, self.tickers, self.order_books,
@@ -1884,7 +1901,10 @@ class Orchestrator:
                         "Experience Update: {0} ({1:+d} pts)".format(
                             item.trade_id, item.score_delta))
                     self._record_bucket_event(item.trade_id, item.score_delta)
-            except sqlite3.Error:
+            except sqlite3.Error as exc:
+                self.log.exception(
+                    "scorecard", "closed-trade bookkeeping failed", exc,
+                    {"trade_id": item.trade_id})
                 continue
         if closed:
             self._notify()
@@ -1894,7 +1914,9 @@ class Orchestrator:
         """True when the Sentinel's daily-loss or drawdown floor is breached."""
         try:
             portfolio = self._portfolio_provider()
-        except Exception:
+        except Exception as exc:
+            self.log.exception(
+                "sentinel", "risk-off portfolio read failed", exc)
             return False
         if portfolio is None:
             return False
@@ -1908,7 +1930,8 @@ class Orchestrator:
                         / Decimal(portfolio.peak_equity_atomic))
             return (Decimal(daily) <= limit
                     or drawdown >= self.sentinel_config.max_drawdown_pct)
-        except Exception:
+        except Exception as exc:
+            self.log.exception("sentinel", "risk-off evaluation failed", exc)
             return False
 
     def _record_bucket_event(self, trade_id: str, score_delta: int) -> None:

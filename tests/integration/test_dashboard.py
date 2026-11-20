@@ -381,6 +381,27 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(body["error"], "transition_refused")
 
+    def test_logs_api_filters_and_reports_metadata(self):
+        self.ctx.log.warning("feed", "ticker refresh failed",
+                             {"symbol": "BTCUSD"})
+        self.ctx.log.info("boot", "Sandwich booted")
+        with self.get("/api/logs?level=WARNING&subsystem=feed") as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["returned"], 1)
+        entry = payload["logs"][0]
+        self.assertEqual(entry["subsystem"], "feed")
+        self.assertEqual(entry["metadata"]["symbol"], "BTCUSD")
+        self.assertEqual(payload["filters"]["level"], "WARNING")
+
+    def test_logs_api_clamps_limit(self):
+        self.ctx.log.info("boot", "Sandwich booted")
+        with self.get("/api/logs?limit=not-a-number") as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["limit"], 200)
+        with self.get("/api/logs?limit=99999") as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["limit"], 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -156,3 +156,9 @@ write is keyed or append-only.
 mirror, checks open/closed positions and duplicate score events. Native INR
 entry/exit synchronizes the mirror atomically. A restart reconciliation test is
 part of the acceptance suite.
+
+### INR paper allocation
+A one-time 10,00,000 INR paper allocation is recorded as
+`INITIAL_INR_ALLOCATION`. It is internal simulated capital, never a real
+deposit. Wallet reconciliation includes its USDT-equivalent value in the
+initial capital and verifies the full NAV identity.

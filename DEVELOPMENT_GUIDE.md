@@ -82,6 +82,7 @@ If another process owns it, stop that process. Do not change the port.
 | `make run` | Start the local server. |
 | `make backup` | Write one verified archive to the isolated destination. |
 | `make smoke` | Run only the port-6262 integration smoke test. |
+| `make logs` | Read the durable operational log (filters below). |
 
 `make all` runs `verify` then `test`.
 
@@ -143,3 +144,64 @@ python3 -m unittest tests.integration.test_smoke -v
 
 See `BACKUP.md` for the exact command and `BACKUP_AND_RECOVERY.md` for restore.
 Destination: `~/Dashboard/TradingBackups/Sandwich/`.
+
+---
+
+## 9. OPERATIONAL LOGS
+
+Every runtime event is written in two places:
+
+- `system_logs` in `data/sandwich.db` — level (`DEBUG`…`CRITICAL`), subsystem,
+  message, JSON metadata and a stored traceback for exceptions.
+- `logs/sandwich.log` — rotating file (5 MB, five retained), redacted with the
+  same `app/redaction.py` rules as the database rows.
+
+Runtime code should log through `app.logbook`. Use `LogBook` when a shared
+SQLite connection is available and `logbook.log_exception()` for file-only
+fallbacks inside atomic transactions. Never use a bare `except: pass` for an
+error that could hide a defect. Background `LogBook` instances collapse
+identical failures inside a 60-second window into one row carrying
+`repeat_count`; foreground errors are recorded every time.
+
+### Reading the log
+
+```bash
+make logs                                   # newest 100 rows
+python3 tools/logs.py --level ERROR --tracebacks
+python3 tools/logs.py --subsystem feed --contains ticker
+python3 tools/logs.py --since-id 480 --limit 500
+curl -s 'http://127.0.0.1:6262/api/logs?level=WARNING&subsystem=sweep&limit=100'
+```
+
+`/api/logs` accepts `level` (minimum severity), `subsystem`, `contains`,
+`limit` (1–1000) and `since_id`. Rows are newest-first and include the parsed
+`metadata` object, so a failure can be traced without opening SQLite directly.
+
+### Subsystems
+
+| Subsystem | Covers |
+|---|---|
+| `boot` | Startup, integrity refusal, auto-start recovery, shutdown |
+| `feed` | Public WebSocket loop, stop/close failures, reconnects |
+| `sweep` | 30-second lifecycle sweep steps |
+| `discovery` | Venue instrument refresh and persistence |
+| `hydration` | Seven-day candle warm-up |
+| `tickers` | Ticker and open-position quote refresh |
+| `dispatch` | Candidate cycles and unavailable oracle/portfolio |
+| `horology` | Funding, automatic exits and settlement |
+| `positions` | Per-parent automatic-exit failures |
+| `learning` | Outcome recording failures |
+| `web` | Unhandled request failures and read-only API fallbacks |
+| `lifecycle` | Power transitions and worker teardown |
+
+If the log file cannot be written, the SQLite row is still attempted; if the
+database is unavailable, the file handler is the fallback. Logging failures
+never interrupt trading.
+
+---
+
+## 10. LOG RETENTION
+
+The file log is bounded automatically. `system_logs` is append-only and is not
+pruned automatically; archive or trim it deliberately during maintenance, never
+from a background worker.

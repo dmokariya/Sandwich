@@ -217,6 +217,14 @@ def _atomic(value: Any, scale: int, field: str) -> int:
     return int(quantized)
 
 
+def _size_at_least_one(value: Any, field: str) -> int:
+    decimal = _decimal(value, field)
+    if not decimal.is_finite() or decimal < 0:
+        raise NormalizationError(
+            "NORMALIZATION_ERROR", "{0} must be non-negative".format(field))
+    return int(decimal.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def _integer(value: Any, field: str) -> int:
     decimal = _decimal(value, field)
     if decimal != decimal.to_integral_value():
@@ -422,10 +430,10 @@ def normalize_ticker(raw: Mapping[str, Any]) -> Ticker:
             _atomic(oi_raw, MICRO_USDT, "oi_value_usd")
             if oi_raw is not None else None),
         bid_size_contracts=(
-            _integer(bid_size_raw, "bid_size")
+            _size_at_least_one(bid_size_raw, "bid_size")
             if bid_size_raw is not None else None),
         ask_size_contracts=(
-            _integer(ask_size_raw, "ask_size")
+            _size_at_least_one(ask_size_raw, "ask_size")
             if ask_size_raw is not None else None),
         funding_rate_e8=(
             _atomic(funding_raw, 1_000_000, "funding_rate")
@@ -445,7 +453,7 @@ def _level(raw: Any) -> OrderBookLevel:
         raise ResponseError("RESPONSE_ERROR", "invalid order-book level")
     return OrderBookLevel(
         price_micro_usdt=_atomic(price_raw, MICRO_USDT, "book price"),
-        size_contracts=_integer(size_raw, "book size"),
+        size_contracts=_size_at_least_one(size_raw, "book size"),
     )
 
 
@@ -453,10 +461,12 @@ def normalize_orderbook(raw: Mapping[str, Any]) -> OrderBook:
     symbol = str(_pick(raw, "symbol", "instrument_symbol") or "")
     assert_symbol(symbol)
     bids = tuple(sorted(
-        (_level(item) for item in _sequence(_pick(raw, "bids") or [], "bids")),
+        (level for level in (_level(item) for item in _sequence(
+            _pick(raw, "bids") or [], "bids")) if level.size_contracts > 0),
         key=lambda level: level.price_micro_usdt, reverse=True))
     asks = tuple(sorted(
-        (_level(item) for item in _sequence(_pick(raw, "asks") or [], "asks")),
+        (level for level in (_level(item) for item in _sequence(
+            _pick(raw, "asks") or [], "asks")) if level.size_contracts > 0),
         key=lambda level: level.price_micro_usdt))
     return OrderBook(
         symbol=symbol,

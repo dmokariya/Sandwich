@@ -18,9 +18,10 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from app import logbook
 from app.domain import intelligence, regimes, sentinel, strategies, triggers
 from app.domain import signals
-from app.domain import universe
+from app.domain import universe, venues
 from app.engine import bootstrap, direct, matcher
 from app.engine import funnel
 
@@ -56,6 +57,7 @@ class LiquidityConfig:
     min_perp_turnover_micro_usdt: int = 5_000_000 * MICRO
     min_perp_oi_micro_usdt: int = 1_000_000 * MICRO
     min_spot_turnover_micro_usdt: int = 50_000 * MICRO
+    min_inr_spot_turnover_micro_usdt: int = 5_000 * MICRO
     max_funding_e8: int = 50_000  # 0.05% per 8-hour cycle
     lmax_oi_ratio_pct: int = 25
 
@@ -69,6 +71,8 @@ class LiquidityConfig:
             ("min_perp_turnover_micro_usdt", self.min_perp_turnover_micro_usdt),
             ("min_perp_oi_micro_usdt", self.min_perp_oi_micro_usdt),
             ("min_spot_turnover_micro_usdt", self.min_spot_turnover_micro_usdt),
+            ("min_inr_spot_turnover_micro_usdt",
+             self.min_inr_spot_turnover_micro_usdt),
             ("max_funding_e8", self.max_funding_e8),
             ("lmax_oi_ratio_pct", self.lmax_oi_ratio_pct),
         )
@@ -177,7 +181,8 @@ class LiquidityGate:
         return _approved()
 
     def spot(self, symbol: str, ticker: Any,
-             book: Optional[Any]) -> LiquidityVerdict:
+             book: Optional[Any],
+             quote_currency: str = "USDT") -> LiquidityVerdict:
         """L-8: spot-eligible public quote and turnover.
 
         Spot has no open interest and no expiry. It is rejected when the venue
@@ -198,7 +203,11 @@ class LiquidityGate:
         turnover = ticker.turnover_24h_micro_usdt
         if turnover is None:
             return LiquidityVerdict(False, "L-8", "SPOT_TURNOVER_UNAVAILABLE")
-        floor = getattr(cfg, "min_spot_turnover_micro_usdt", cfg.min_perp_turnover_micro_usdt)
+        floor = (getattr(cfg, "min_inr_spot_turnover_micro_usdt",
+                         cfg.min_spot_turnover_micro_usdt)
+                 if str(quote_currency).upper() == "INR"
+                 else getattr(cfg, "min_spot_turnover_micro_usdt",
+                              cfg.min_perp_turnover_micro_usdt))
         if turnover < floor:
             return LiquidityVerdict(False, "L-8", "SPOT_TURNOVER_BELOW_MINIMUM")
         resting = 0
@@ -429,7 +438,10 @@ class ForwardProposalResolver:
         self.rejections: List[Dict[str, Any]] = []
         try:
             self.inr_rate_paise = bootstrap.usdt_inr_reference_rate_paise(conn)
-        except Exception:
+        except Exception as exc:
+            logbook.log_exception(
+                "pipeline", "USDT/INR reference rate unavailable;"
+                " using frozen fallback", exc)
             self.inr_rate_paise = bootstrap.DEFAULT_USDT_INR_PAISE
 
     # -- discovery ---------------------------------------------------------
@@ -668,13 +680,19 @@ class ForwardProposalResolver:
                     continue
                 try:
                     triggered = trigger.triggered(view)
-                except Exception:
+                except Exception as exc:
+                    logbook.log_exception(
+                        "triggers", "trigger evaluation failed", exc,
+                        {"strategy_id": str(strategy_id)})
                     triggered = False
                 direction = self.directions.get(strategy_id)
                 if not direction and triggered and trigger.direction_for is not None:
                     try:
                         direction = trigger.direction_for(view)
-                    except Exception:
+                    except Exception as exc:
+                        logbook.log_exception(
+                            "triggers", "trigger direction resolution failed",
+                            exc, {"strategy_id": str(strategy_id)})
                         direction = None
                 if not direction and assessment is not None:
                     direction = assessment.direction
@@ -713,7 +731,23 @@ class ForwardProposalResolver:
                     continue
                 funnel.record(self.conn, funnel.SIGNAL, strategy_id, moment=now)
                 proposal = None
-                if "OPTION" in spec.execution_classes and bucket["options"]:
+                # Native INR spot is a first-class expression for bullish
+                # directional strategies on Delta INR pairs. Without this
+                # preference a liquid option/perp would always shadow it and
+                # the INR wallet would never be exercised.
+                prefer_inr_spot = (
+                    exchange == venues.DELTA
+                    and spec.strategy_id in ("STRAT-01", "STRAT-12")
+                    and direction != "PUT"
+                    and bucket["SPOT"] is not None
+                    and _quote_currency(bucket["SPOT"]) == "INR")
+                if prefer_inr_spot and "SPOT" in spec.execution_classes:
+                    proposal = self._resolve_direct(
+                        spec, underlying, bucket["SPOT"], order_books,
+                        regime, now, direction, key, bar_stamp, entry_path,
+                        trigger.names, assessment, exchange)
+                if proposal is None and (
+                        "OPTION" in spec.execution_classes and bucket["options"]):
                     proposal = self._resolve_option(
                         spec, underlying, bucket["options"], order_books,
                         oracle_state, regime, now, direction, key,
@@ -1009,7 +1043,7 @@ class ForwardProposalResolver:
             verdict = self.gate.perpetual(
                 symbol, ticker, ticker.funding_rate_e8)
         else:
-            verdict = self.gate.spot(symbol, ticker, book)
+            verdict = self.gate.spot(symbol, ticker, book, venue_quote)
         if not verdict.approved:
             self._reject(symbol, underlying, verdict)
             return None
@@ -1258,7 +1292,9 @@ class ForwardExecutionPipeline:
             return None
         try:
             return self._portfolio_provider()
-        except Exception:
+        except Exception as exc:
+            logbook.log_exception(
+                "pipeline", "portfolio provider failed", exc)
             return None
 
     def _refresh_oracle(self, underlying: str,
@@ -1272,9 +1308,15 @@ class ForwardExecutionPipeline:
         except TypeError:
             try:
                 return self._oracle_provider(underlying)
-            except Exception:
+            except Exception as exc:
+                logbook.log_exception(
+                    "pipeline", "oracle provider failed", exc,
+                    {"underlying": underlying})
                 return None
-        except Exception:
+        except Exception as exc:
+            logbook.log_exception(
+                "pipeline", "oracle provider failed", exc,
+                {"underlying": underlying})
             return None
 
     def _proposals(self, current_time, current_regime, order_books,
@@ -1500,8 +1542,10 @@ class ForwardExecutionPipeline:
                             {"candidate_id": proposal.snapshot.candidate_id}),
                         proposal.snapshot.candidate_id,
                         self.matcher_config.cost_model_version)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logbook.log_exception(
+                        "sentinel", "SYS veto audit write failed", exc,
+                        {"candidate_id": proposal.snapshot.candidate_id})
                 continue
             for fill in fills:
                 executed_trades.append({

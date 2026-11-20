@@ -70,5 +70,7 @@ def record(conn: sqlite3.Connection, report: IntegrityReport) -> None:
                 " VALUES ('CRITICAL', 'integrity',"
                 " 'protected document hash mismatch', ?)",
                 (json.dumps(report.as_dict(), sort_keys=True),))
-    except sqlite3.Error:
-        pass
+    except sqlite3.Error as exc:
+        from app import logbook
+        logbook.log_exception(
+            "integrity", "could not persist the integrity verdict", exc)

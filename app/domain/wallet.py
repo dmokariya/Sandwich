@@ -24,7 +24,10 @@ from app.domain import venues
 UTC = dt.timezone.utc
 PAPER_ACCOUNT = "PAPER_TRADING_MAIN"
 DEFAULT_EXCHANGES = (venues.DELTA, venues.BINANCE_SPOT, venues.BINANCE_FUTURES)
+EIGHT = 100_000_000
 INITIAL_USDT_MICRO = 10_000_000_000
+# 10 lakh INR paper allocation (10,00,000 INR = 100,000,000 paise).
+INITIAL_INR_PAISE = 100_000_000
 # Initial paper allocation. It is an internal transfer, not an exchange claim.
 INITIAL_SPLIT = {
     venues.DELTA: 4_000_000_000,
@@ -76,6 +79,36 @@ def ensure_wallets(conn: sqlite3.Connection,
             conn.execute("ROLLBACK")
         raise
     return len(exchanges) * 2
+
+
+def ensure_inr_allocation(conn: sqlite3.Connection, exchange: str,
+                          paise: int = INITIAL_INR_PAISE) -> int:
+    """Seed the 10-lakh INR paper allocation once, append-only."""
+    if paise <= 0:
+        return 0
+    existing = conn.execute(
+        "SELECT COUNT(*) FROM wallet_ledger WHERE exchange=?"
+        " AND currency='INR' AND entry_type='INITIAL_INR_ALLOCATION'",
+        (exchange,)).fetchone()[0]
+    if existing:
+        return balance(conn, exchange, "INR")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _ensure_row(conn, exchange, "INR", 0)
+        current = balance(conn, exchange, "INR")
+        new = current + paise
+        conn.execute(
+            "UPDATE wallet_balances SET holding_units=?, available_units=?,"
+            " updated_at=? WHERE wallet_id=?",
+            (new, new, _now(), wallet_id(exchange, "INR")))
+        _ledger(conn, exchange, "INR", "INITIAL_INR_ALLOCATION", paise, new,
+                "paper-inr-allocation:" + exchange, {"paper_only": True})
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return new
 
 
 def _ensure_row(conn: sqlite3.Connection, exchange: str, currency: str,
@@ -349,11 +382,16 @@ __all__ = [
 ]
 
 
-def reconciliation(conn: sqlite3.Connection, rate_paise: int) -> Dict[str, Any]:
-    """Reconcile internal wallet cash with the legacy account mirror.
+def reconciliation(conn: sqlite3.Connection, rate_paise: int,
+                    tickers: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Full paper NAV reconciliation.
 
-    Returns differences rather than silently repairing them. The account mirror
-    is expected to equal stablecoin + INR cash in USDT-equivalent micro-units.
+    Checks:
+    * wallet balances against their append-only ledger;
+    * wallet cash (stablecoin + INR) against the legacy account mirror;
+    * realised score events against closed-position P&L and duplicate scores;
+    * NAV identity: cash + open contribution == initial capital + realised
+      P&L - open entry fees + open contribution contribution adjustment.
     """
     wallet_cash = cash_usdt_micro(conn, rate_paise)
     row = conn.execute(
@@ -361,26 +399,124 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int) -> Dict[str, Any]:
         " WHERE account_id = ? AND currency = 'USDT'",
         (PAPER_ACCOUNT,)).fetchone()
     account_cash = int(row[0]) if row is not None and row[0] is not None else 0
-    open_positions = int(conn.execute(
-        "SELECT COUNT(DISTINCT trade_id) FROM positions"
-        " WHERE status <> 'CLOSED'").fetchone()[0])
-    closed_positions = int(conn.execute(
-        "SELECT COUNT(*) FROM positions WHERE status='CLOSED'").fetchone()[0])
-    score_events = int(conn.execute(
-        "SELECT COUNT(*) FROM score_events").fetchone()[0])
+
+    ledger_issues = []
+    initial = 0
+    ledger_totals: Dict[str, int] = {}
+    for exchange, currency, units in conn.execute(
+            "SELECT exchange, currency, holding_units FROM wallet_balances"):
+        total = int(conn.execute(
+            "SELECT COALESCE(SUM(delta_units),0) FROM wallet_ledger"
+            " WHERE exchange=? AND currency=?", (exchange, currency)
+        ).fetchone()[0])
+        ledger_totals[wallet_id(exchange, currency)] = total
+        if total != int(units):
+            ledger_issues.append({
+                "wallet_id": wallet_id(exchange, currency),
+                "balance_units": int(units), "ledger_units": total})
+        if currency == "USDT":
+            initial += int(conn.execute(
+                "SELECT COALESCE(SUM(delta_units),0) FROM wallet_ledger"
+                " WHERE exchange=? AND currency='USDT'"
+                " AND entry_type='INITIAL_ALLOCATION'", (exchange,)
+            ).fetchone()[0])
+        elif currency == "INR" and rate_paise > 0:
+            inr_initial = int(conn.execute(
+                "SELECT COALESCE(SUM(delta_units),0) FROM wallet_ledger"
+                " WHERE exchange=? AND currency='INR'"
+                " AND entry_type='INITIAL_INR_ALLOCATION'", (exchange,)
+            ).fetchone()[0])
+            initial += int((Decimal(inr_initial) * Decimal(1_000_000)
+                            / Decimal(rate_paise)).quantize(Decimal("1")))
+
+    open_unrealized = 0
+    open_spot_mark = 0
+    open_entry_fees = 0
+    open_count = 0
+    marks_missing = []
+    for (trade_id, symbol, instrument_type, settlement, quantity,
+         multiplier, entry_micro, entry_paise, fees_micro,
+         funding_micro, metadata_json) in conn.execute(
+            "SELECT trade_id, instrument_symbol, instrument_type,"
+            " settlement_currency, quantity, contract_multiplier,"
+            " entry_price_micro_usdt, entry_price_paise, fees_micro_usdt,"
+            " funding_micro_usdt, metadata_json FROM positions"
+            " WHERE status <> 'CLOSED' ORDER BY id"):
+        open_count += 1
+        open_entry_fees += int(fees_micro or 0)
+        metadata = json.loads(metadata_json or "{}")
+        side = metadata.get("side")
+        multiplier = int(multiplier or 0)
+        quantity = int(quantity or 0)
+        unit = Decimal(quantity) * Decimal(multiplier) / Decimal(EIGHT)
+        ticker = (tickers or {}).get(symbol)
+        if ticker is None or multiplier <= 0 or quantity <= 0:
+            marks_missing.append(symbol)
+            continue
+        mark = int(ticker.mark_price_micro_usdt or 0)
+        if instrument_type == "SPOT" and settlement == "INR":
+            if rate_paise <= 0:
+                marks_missing.append(symbol)
+                continue
+            mark_paise = max(1, mark // 10_000)
+            entry = int(entry_paise or 1)
+            contribution_paise = int(
+                (Decimal(mark_paise) * unit).quantize(Decimal("1")))
+            mark_micro = int(
+                (Decimal(contribution_paise) * Decimal(1_000_000)
+                 / Decimal(rate_paise)).quantize(Decimal("1")))
+            open_spot_mark += mark_micro
+            open_unrealized += mark_micro - int(
+                (Decimal(entry) * unit * Decimal(1_000_000)
+                 / Decimal(rate_paise)).quantize(Decimal("1")))
+        elif instrument_type == "SPOT":
+            mark_value = int((Decimal(mark) * unit).quantize(Decimal("1")))
+            cost_value = int(
+                (Decimal(int(entry_micro or 0)) * unit).quantize(Decimal("1")))
+            open_spot_mark += mark_value
+            open_unrealized += mark_value - cost_value
+        else:
+            entry = int(entry_micro or 0)
+            sign = 1 if side == "BUY" else -1
+            open_unrealized += sign * int(
+                (Decimal(mark - entry) * unit).quantize(Decimal("1")))
+        open_unrealized -= int(funding_micro or 0)
+
+    closed_pnl = int(conn.execute(
+        "SELECT COALESCE(SUM(net_pnl_micro_usdt),0) FROM score_events"
+    ).fetchone()[0])
+    closed_positions_pnl = int(conn.execute(
+        "SELECT COALESCE(SUM(pnl_micro_usdt),0) FROM positions"
+        " WHERE status='CLOSED'").fetchone()[0])
     duplicate_scores = int(conn.execute(
         "SELECT COUNT(*) FROM (SELECT trade_id FROM score_events"
         " GROUP BY trade_id HAVING COUNT(*) > 1)").fetchone()[0])
+    nav = wallet_cash + open_spot_mark + open_unrealized
+    expected_nav = initial + closed_pnl - open_entry_fees + open_unrealized
     return {
         "wallet_cash_micro_usdt": wallet_cash,
         "account_cash_micro_usdt": account_cash,
-        "difference_micro_usdt": wallet_cash - account_cash,
-        "open_positions": open_positions,
-        "closed_positions": closed_positions,
-        "score_events": score_events,
+        "account_difference_micro_usdt": wallet_cash - account_cash,
+        "initial_capital_micro_usdt": initial,
+        "realised_pnl_micro_usdt": closed_pnl,
+        "closed_position_pnl_micro_usdt": closed_positions_pnl,
+        "unrealised_contribution_micro_usdt": open_unrealized,
+        "open_spot_inventory_micro_usdt": open_spot_mark,
+        "open_position_entry_fees_micro_usdt": open_entry_fees,
+        "open_positions": open_count,
+        "nav_micro_usdt": nav,
+        "expected_nav_micro_usdt": expected_nav,
+        "nav_difference_micro_usdt": nav - expected_nav,
+        "ledger_issues": ledger_issues,
+        "marks_missing": marks_missing,
         "duplicate_scores": duplicate_scores,
+        "score_vs_position_difference_micro_usdt": closed_pnl - closed_positions_pnl,
         "reconciled": (wallet_cash == account_cash
-                       and duplicate_scores == 0),
+                       and not ledger_issues
+                       and not marks_missing
+                       and duplicate_scores == 0
+                       and abs(nav - expected_nav) <= 10
+                       and abs(closed_pnl - closed_positions_pnl) <= 10),
     }
 
 

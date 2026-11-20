@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from app import logbook
 from app.domain import universe, wallet
 from app.engine import learning, matcher, scorecard
 
@@ -661,8 +662,10 @@ def _settle_inr(conn: sqlite3.Connection, parent_trade_id: str,
                 str(metadata.get("exchange") or "DELTA_INDIA"), "LONG",
                 regime_id, outcome.outcome.value, gross_micro, net_micro,
                 fees_micro, 0, stamp, "5m")
-        except Exception:
-            pass
+        except Exception as exc:
+            logbook.log_exception(
+                "learning", "direct outcome was not recorded", exc,
+                {"trade_id": parent_trade_id})
         conn.execute("COMMIT")
     except DirectError:
         if conn.in_transaction:
@@ -816,8 +819,10 @@ def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
                 outcome.outcome.value, gross, net,
                 entry_fee + entry_gst + exit_fee + exit_gst, funding,
                 stamp, "5m")
-        except Exception:
-            pass
+        except Exception as exc:
+            logbook.log_exception(
+                "learning", "direct outcome was not recorded", exc,
+                {"trade_id": parent_trade_id})
         conn.execute("COMMIT")
     except DirectError:
         if conn.in_transaction:
@@ -910,7 +915,9 @@ def accrue_funding(conn: sqlite3.Connection, tickers: Mapping[str, Any],
                 (row[1], row[2],
                  boundary.strftime("%Y-%m-%dT%H:%M:%S.000Z"), rate, amount))
             accrued += 1
-        except (ValueError, TypeError, json.JSONDecodeError):
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            logbook.log_exception(
+                "funding", "funding accrual skipped for malformed row", exc)
             continue
     return accrued
 

@@ -16,6 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Mapping, Optional, Sequence, Tuple
 
+from app import logbook
 from app.domain import universe, wallet
 from app.engine import learning, scorecard
 
@@ -643,8 +644,10 @@ def settle_parent(conn: sqlite3.Connection,
                 "DELTA_INDIA", "LONG" if side == "BUY" else "SHORT",
                 regime_id, outcome.outcome.value, gross, net_realized,
                 entry_friction + exit_friction, 0, _now_iso())
-        except Exception:
-            pass
+        except Exception as exc:
+            logbook.log_exception(
+                "learning", "option outcome was not recorded", exc,
+                {"trade_id": parent_trade_id})
         conn.execute(
             "INSERT INTO exit_events (trade_id, exit_reason,"
             " exit_price_micro_usdt, net_pnl_micro_usdt, metadata_json,"
