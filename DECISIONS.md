@@ -23,6 +23,7 @@ crypto-baseline ADR register with ten binding decisions.
 | ADR-011 | Net-P&L outcomes and observational statistics | Classification superseded by ADR-012; observation/atomic-learning retained |
 | ADR-012 | Economic R-multiple classifier and technical triggers | Accepted / locked |
 | ADR-023 | Delta-first execution focus and candle assessment pathway | Accepted |
+| ADR-024 | Out-of-scope backlog: explicitly not to be done | Accepted |
 
 ---
 
@@ -655,3 +656,31 @@ execution fallbacks when option ladders are illiquid. Trades accumulate forward
 experience (+10 on win, -5 on loss) to evaluate empirical promotion/demotion.
 All execution remains paper-only against live public order books prior to any
 live-routing amendment.
+
+
+## ADR-024 — Out-of-Scope Backlog: Explicitly Not To Be Done
+
+**Status:** Accepted (2026-11-20, owner instruction).
+
+The following items were removed from the active pending backlog. They are
+**NOT TO BE DONE** under the current owner scope. Existing code, documentation
+or tests touching them may remain as historical or defensive behaviour, but no
+further implementation, verification or operational evidence is owed for them.
+
+| Removed item | Decision |
+|---|---|
+| Binance options integration | **NOT TO BE DONE.** No public Binance options adapter, chain discovery or execution path will be added. |
+| Cross-quote spot pairs such as ETHBTC | **NOT TO BE DONE.** Multi-base inventory accounting will not be implemented; these products remain explicitly filtered. |
+| Full eligible-universe continuous evaluation of all ~2,360 persisted products | **NOT TO BE DONE.** The dynamic, ranked active universe (up to the configured cap) is the supported operating model. |
+| Assessing every discovered instrument | **NOT TO BE DONE.** Discovery is broader than the actively assessed universe by design. |
+| Proving 50 actual entries in a live market session | **NOT TO BE DONE.** The deterministic 50-entry/51-block acceptance test remains the required proof; no live-session quota evidence is required. |
+| Post-follow-up live evidence for every runtime tuning change | **NOT TO BE DONE.** Deterministic tests and doctrine verification are the required gate for the out-of-scope runtime items. |
+| Binance dated-futures execution | **NOT TO BE DONE.** Dated futures may remain discovered/persisted/classified, but no execution or exit evidence is required. |
+| Full per-exchange rate-limit budgets, controlled concurrency and complete retry coverage | **NOT TO BE DONE.** Existing retry/backoff and circuit-breaker behaviour is sufficient for the current Delta-first paper scope. |
+| Runtime proof of periodic new-listing refresh | **NOT TO BE DONE.** Periodic discovery remains implemented; no dedicated live-listing acceptance evidence is required. |
+| Full multi-exchange execution evidence in one session | **NOT TO BE DONE.** Multi-venue capability is retained; a single-session evidence campaign across every venue is not required. |
+
+**Consequence.** The active backlog is limited to native INR spot accounting and
+INR-ledger reconciliation. The 50-entry capacity remains a deterministic
+acceptance requirement, not a live-session target. No risk gate, Sentinel rule,
+paper-only isolation or strategy identity is changed by this ADR.
