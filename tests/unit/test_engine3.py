@@ -12,8 +12,9 @@ from decimal import Decimal
 
 from app import db
 from app.adapters import binance_client as bc
+from app.adapters.delta_client import Ticker
 from app.domain import sentinel
-from app.engine import bootstrap, direct, learning, matcher, position_manager
+from app.engine import bootstrap, direct, learning, matcher, pipeline, position_manager
 
 UTC = dt.timezone.utc
 MICRO = 1_000_000
@@ -545,6 +546,133 @@ class StablecoinQuoteTests(unittest.TestCase):
                     "SELECT metadata_json FROM positions WHERE trade_id=?",
                     (parent.parent_trade_id,)).fetchone()[0]
                 self.assertIn('"quote_currency": "{0}"'.format(quote), metadata)
+        finally:
+            conn.close()
+            raw.cleanup()
+
+
+class NativeInrSpotTests(unittest.TestCase):
+    def test_inr_entry_exit_restart_and_reconciliation(self):
+        raw = tempfile.TemporaryDirectory()
+        path = pathlib.Path(raw.name) / "sandwich.db"
+        conn = db.initialise(path)
+        bootstrap.ensure_account(conn)
+        from app.domain import wallet
+        wallet.ensure_wallets(conn)
+        try:
+            mark = 640_000_000  # 6,400,000 INR in paise
+            symbol = "BTC_INR"
+            parent = direct.DirectParent(
+                parent_trade_id="inr-1", strategy_id="STRAT-01",
+                regime_id="REG-01",
+                leg=direct.DirectLeg(
+                    instrument_symbol=symbol, underlying="BTC",
+                    instrument_class="SPOT", side="BUY", quantity=1,
+                    contract_multiplier_e8=10_000, lot_size=1,
+                    book=book(symbol, mark - 10_000, mark + 10_000),
+                    mark_micro_usdt=mark, quote_currency="INR"),
+                margin_required_micro_usdt=100 * MICRO,
+                r_contract_micro_usdt=100 * MICRO,
+                r_plan_micro_usdt=1_000,
+                stop_price_micro_usdt=mark - 20_000,
+                target_price_micro_usdt=mark + 20_000,
+                settlement_currency="INR")
+            result = direct.execute_direct(conn, parent)
+            self.assertEqual(result.fill.leg.quote_currency, "INR")
+            row = conn.execute(
+                "SELECT settlement_currency, entry_price_paise,"
+                " entry_price_micro_usdt FROM positions WHERE trade_id='inr-1'"
+            ).fetchone()
+            self.assertEqual(tuple(row), ("INR", result.fill.fill_price_micro_usdt,
+                                          None))
+            close = direct.settle_direct(
+                conn, "inr-1", 650_000_000, exit_reason="PROFIT_TARGET")
+            self.assertGreater(close.net_realized_pnl_micro_usdt, 0)
+            position = conn.execute(
+                "SELECT settlement_currency, entry_price_paise,"
+                " exit_price_paise, status FROM positions WHERE trade_id='inr-1'"
+            ).fetchone()
+            self.assertEqual(position[0], "INR")
+            self.assertEqual(position[3], "CLOSED")
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM score_events WHERE trade_id='inr-1'"
+            ).fetchone()[0], 1)
+            wallet_total = wallet.cash_usdt_micro(conn, 8_850)
+            account = conn.execute(
+                "SELECT balance_micro_usdt FROM account_balances"
+                " WHERE account_id='PAPER_TRADING_MAIN'").fetchone()[0]
+            self.assertEqual(wallet_total, account)
+            conn.close()
+            conn = db.initialise(path)
+            self.assertEqual(conn.execute(
+                "SELECT status FROM positions WHERE trade_id='inr-1'"
+            ).fetchone()[0], "CLOSED")
+            self.assertEqual(wallet.cash_usdt_micro(conn, 8_850), account)
+            self.assertTrue(wallet.reconciliation(conn, 8_850)["reconciled"])
+        finally:
+            conn.close()
+            raw.cleanup()
+
+
+class NativeInrResolverTests(unittest.TestCase):
+    def test_delta_inr_spot_candidate_is_native_inr(self):
+        raw = tempfile.TemporaryDirectory()
+        conn = db.initialise(pathlib.Path(raw.name) / "sandwich.db")
+        try:
+            symbol = "BTC_INR"
+            conn.execute(
+                "INSERT INTO instruments (instrument_symbol, exchange, underlying,"
+                " instrument_type, settlement_currency, quote_currency,"
+                " base_currency, tick_size_micro_usdt, lot_size,"
+                " contract_multiplier, is_active, trading_status)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1,'operational')",
+                (symbol, "DELTA_INDIA", "BTC", "SPOT", "INR", "INR",
+                 "BTC", 100_000, 1, 100_000_000))
+            mark = 6_400_000 * MICRO  # INR micro
+            ticker = Ticker(
+                symbol=symbol, mark_price_micro_usdt=mark,
+                index_price_micro_usdt=mark,
+                best_bid_micro_usdt=mark - 640_000_000,
+                best_ask_micro_usdt=mark + 640_000_000,
+                timestamp="2026-11-20T12:00:00.000Z",
+                turnover_24h_micro_usdt=1_000_000_000_000_000,
+                open_interest_micro_usdt=0, bid_size_contracts=1_000,
+                ask_size_contracts=1_000)
+            resolver = pipeline.ForwardProposalResolver(
+                conn, tickers={symbol: ticker},
+                directions={"STRAT-01": "CALL"})
+            resolver.current_time_utc = dt.datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+            from app.domain import regimes, sentinel
+            regime = regimes.RegimeEvaluation(
+                regime_id="REG-01", regime_name="BULL", gate_matched="G3",
+                bar_count=200, adx=Decimal(30), plus_di=Decimal(20),
+                minus_di=Decimal(5), ema_20=Decimal(100),
+                ema_slope=Decimal(1), atr_14=Decimal(1),
+                atr_percentile=Decimal(50), bbw_percentile=Decimal(50),
+                in_squeeze=False)
+            assessment = type("A", (), {
+                "state": "BULLISH", "confidence": 70, "direction": "CALL",
+                "observations": (), "indicators": {},
+                "candle_open_at": "2026-11-20T11:55:00.000Z"})()
+            with mock.patch.object(
+                    pipeline.triggers, "trigger_for",
+                    return_value=pipeline.triggers.TriggerSpec(
+                        ("all",), (lambda view: True,))):
+                proposals = resolver.resolve_candidate_proposals(
+                    regime,
+                    {symbol: book(symbol, mark - 640_000_000,
+                                  mark + 640_000_000, size=1_000_000)},
+                    sentinel.OracleState(mark, mark, Decimal("1")),
+                    ["STRAT-01"],
+                    market_views={"DELTA_INDIA:BTC": object()},
+                    assessments={"DELTA_INDIA:BTC": assessment},
+                    regime_by_underlying={"DELTA_INDIA:BTC": regime})
+            direct_proposals = [p for p in proposals if p.strategy_id == "STRAT-01"]
+            self.assertEqual(len(direct_proposals), 1)
+            parent = direct_proposals[0].direct_parent
+            self.assertEqual(parent.settlement_currency, "INR")
+            self.assertEqual(parent.leg.quote_currency, "INR")
+            self.assertLess(parent.leg.mark_micro_usdt, 1_000_000_000)
         finally:
             conn.close()
             raw.cleanup()

@@ -150,3 +150,9 @@ write is keyed or append-only.
 - Exchange health is updated after persistence, not only after the HTTP fetch.
 - The active evaluation set is selected from persisted eligible instruments and
   refreshed every five minutes. New instruments are added without restart.
+
+### Native INR reconciliation
+`wallet.reconciliation` compares stablecoin+INR cash to the legacy account
+mirror, checks open/closed positions and duplicate score events. Native INR
+entry/exit synchronizes the mirror atomically. A restart reconciliation test is
+part of the acceptance suite.

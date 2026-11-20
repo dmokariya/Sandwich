@@ -164,3 +164,9 @@ is excluded from the dispatch quorum after two bar intervals.
   ranked by turnover, open interest, spread and data quality, with quotas per
   exchange/class and mandatory retention of open positions. Discovery refreshes
   every 300 seconds; new rings are hydrated without restart.
+
+### Native INR spot (2026-11-20)
+Delta INR spot now executes natively in paise. Entry debits the INR wallet, exit
+credits it, fees/GST/TDS are paise, and the final INR P&L is converted once at
+the statutory rate for the R classifier. The wallet/account mirror reconciliation
+is exposed at `/api/wallet` and covers cash, positions and duplicate scores.

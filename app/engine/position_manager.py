@@ -141,7 +141,8 @@ def _load(conn: sqlite3.Connection) -> Dict[str, List[sqlite3.Row]]:
         "SELECT id, reference, trade_id, instrument_symbol, underlying,"
         " instrument_type, quantity, entry_price_micro_usdt, metadata_json,"
         " opened_at, fees_micro_usdt, funding_micro_usdt, contract_multiplier,"
-        " strike_price_micro_usdt FROM positions WHERE status <> 'CLOSED'"
+        " strike_price_micro_usdt, settlement_currency, entry_price_paise"
+        " FROM positions WHERE status <> 'CLOSED'"
         " ORDER BY trade_id, id").fetchall()
     grouped: Dict[str, List[sqlite3.Row]] = {}
     for row in rows:
@@ -163,6 +164,37 @@ def _risk_contract(conn: sqlite3.Connection, trade_id: str,
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return int(value)
     raise ValueError("trade risk missing")
+
+
+def _inr_rate(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT config_value FROM system_config WHERE config_key ="
+        " 'USDT_INR_REFERENCE_RATE_PAISE'").fetchone()
+    try:
+        value = int(row[0]) if row is not None else 8_850
+    except (TypeError, ValueError):
+        value = 8_850
+    return value if value > 0 else 8_850
+
+
+def _inr_quote(book: Optional[matcher.OrderBook], ticker: Any,
+               side: str) -> Optional[int]:
+    """Executable price in paise from Delta's INR micro candles/tickers."""
+    if book is not None:
+        try:
+            book.validate()
+        except matcher.MatcherError:
+            book = None
+    if book is not None:
+        price = (max(level.price_micro_usdt for level in book.bids)
+                 if side == "BUY"
+                 else min(level.price_micro_usdt for level in book.asks))
+    elif ticker is not None:
+        price = (ticker.best_bid_micro_usdt if side == "BUY"
+                 else ticker.best_ask_micro_usdt) or ticker.mark_price_micro_usdt
+    else:
+        return None
+    return max(1, int(price) // 10_000)
 
 
 def _snapshot(conn: sqlite3.Connection, trade_id: str,
@@ -195,6 +227,9 @@ def _snapshot(conn: sqlite3.Connection, trade_id: str,
     if klass == "OPTION" and expiry is None:
         return None
 
+    settlement = str(first[14] or "USDT")
+    native_inr = (klass == "SPOT" and settlement == "INR")
+    inr_rate = _inr_rate(conn) if native_inr else 0
     gross = 0
     exit_prices: List[int] = []
     for row in rows:
@@ -202,8 +237,8 @@ def _snapshot(conn: sqlite3.Connection, trade_id: str,
         leg_side = leg_meta.get("side")
         quantity = int(row[6])
         multiplier = int(row[12] or 0)
-        entry = int(row[7])
-        if multiplier <= 0:
+        entry = int(row[15] or 0) if native_inr else int(row[7] or 0)
+        if multiplier <= 0 or entry <= 0:
             return None
         ticker = tickers.get(row[3])
         book = books.get(row[3])
@@ -225,7 +260,8 @@ def _snapshot(conn: sqlite3.Connection, trade_id: str,
                 price = max(1, int(ticker.mark_price_micro_usdt)
                             if ticker is not None else entry)
         else:
-            price = _quote(book, ticker, str(leg_side))
+            price = (_inr_quote(book, ticker, str(leg_side))
+                     if native_inr else _quote(book, ticker, str(leg_side)))
         if price is None or price <= 0:
             return None
         exit_prices.append(price)
@@ -234,6 +270,10 @@ def _snapshot(conn: sqlite3.Connection, trade_id: str,
             sign * (price - entry) * quantity * multiplier)
     exit_price = exit_prices[0] if exit_prices else 0
     r_contract = _risk_contract(conn, trade_id, metadata)
+    if native_inr and inr_rate > 0:
+        r_contract = max(
+            1, int((Decimal(r_contract) * Decimal(inr_rate)
+                    / Decimal(1_000_000)).quantize(Decimal("1"))))
     policy = spec.exit_policy
     stop_amount = int((Decimal(r_contract) * policy.stop_fraction).to_integral_value(
         rounding=ROUND_HALF_UP))
@@ -245,8 +285,9 @@ def _snapshot(conn: sqlite3.Connection, trade_id: str,
         trade_id=trade_id, strategy_id=strategy_id, regime_id=regime_id,
         instrument_class=klass, underlying=str(first[4]), opened_at=opened,
         expiry_at=expiry,
-        entry_mark=int(metadata.get("entry_price_micro_usdt")
-                       or first[7] or 1),
+        entry_mark=(int(first[15] or 1) if native_inr
+                    else int(metadata.get("entry_price_micro_usdt")
+                             or first[7] or 1)),
         exit_price=exit_price, gross_micro_usdt=gross,
         gain_micro_usdt=gross, r_contract_micro_usdt=r_contract,
         stop_amount_micro_usdt=max(1, stop_amount),

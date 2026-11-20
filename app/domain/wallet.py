@@ -344,5 +344,52 @@ __all__ = [
     "UTC", "PAPER_ACCOUNT", "DEFAULT_EXCHANGES", "INITIAL_USDT_MICRO",
     "INITIAL_SPLIT", "WalletError", "wallet_id", "ensure_wallets", "balance",
     "post", "transfer", "convert_usdt_to_inr", "convert_inr_to_usdt",
-    "cash_usdt_micro", "consolidated_valuation",
+    "cash_usdt_micro", "consolidated_valuation", "reconciliation",
+    "sync_account_mirror",
 ]
+
+
+def reconciliation(conn: sqlite3.Connection, rate_paise: int) -> Dict[str, Any]:
+    """Reconcile internal wallet cash with the legacy account mirror.
+
+    Returns differences rather than silently repairing them. The account mirror
+    is expected to equal stablecoin + INR cash in USDT-equivalent micro-units.
+    """
+    wallet_cash = cash_usdt_micro(conn, rate_paise)
+    row = conn.execute(
+        "SELECT balance_micro_usdt FROM account_balances"
+        " WHERE account_id = ? AND currency = 'USDT'",
+        (PAPER_ACCOUNT,)).fetchone()
+    account_cash = int(row[0]) if row is not None and row[0] is not None else 0
+    open_positions = int(conn.execute(
+        "SELECT COUNT(DISTINCT trade_id) FROM positions"
+        " WHERE status <> 'CLOSED'").fetchone()[0])
+    closed_positions = int(conn.execute(
+        "SELECT COUNT(*) FROM positions WHERE status='CLOSED'").fetchone()[0])
+    score_events = int(conn.execute(
+        "SELECT COUNT(*) FROM score_events").fetchone()[0])
+    duplicate_scores = int(conn.execute(
+        "SELECT COUNT(*) FROM (SELECT trade_id FROM score_events"
+        " GROUP BY trade_id HAVING COUNT(*) > 1)").fetchone()[0])
+    return {
+        "wallet_cash_micro_usdt": wallet_cash,
+        "account_cash_micro_usdt": account_cash,
+        "difference_micro_usdt": wallet_cash - account_cash,
+        "open_positions": open_positions,
+        "closed_positions": closed_positions,
+        "score_events": score_events,
+        "duplicate_scores": duplicate_scores,
+        "reconciled": (wallet_cash == account_cash
+                       and duplicate_scores == 0),
+    }
+
+
+def sync_account_mirror(conn: sqlite3.Connection, rate_paise: int) -> int:
+    """Set the legacy USDT mirror to the wallet's cash valuation."""
+    total = cash_usdt_micro(conn, rate_paise)
+    conn.execute(
+        "UPDATE account_balances SET balance_micro_usdt = ?, updated_at = ?"
+        " WHERE account_id = ? AND currency = 'USDT'",
+        (total, dt.datetime.now(UTC).strftime(
+            "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", PAPER_ACCOUNT))
+    return total

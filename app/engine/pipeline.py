@@ -978,15 +978,23 @@ class ForwardProposalResolver:
             return None
         venue_quote = _quote_currency(row)
         inr_rate = self.inr_rate_paise
-        if instrument_class == "SPOT" and venue_quote == "INR":
-            ticker = _inr_ticker_to_usdt(ticker, inr_rate)
+        inr_native = (instrument_class == "SPOT" and venue_quote == "INR")
+        if inr_native:
+            # Native INR paper spot: all internal prices are paise.
+            ticker = dataclasses.replace(
+                ticker,
+                turnover_24h_micro_usdt=(
+                    int(ticker.turnover_24h_micro_usdt or 0) * 100
+                    // max(1, inr_rate)))
+            book = order_books.get(symbol)
+            if book is not None:
+                book = _inr_book_to_paise(book)
         elif venue_quote not in ("USDT", "USD"):
             self._reject_contract(
                 symbol, underlying, "UNSUPPORTED_QUOTE_CURRENCY")
             return None
-        book = order_books.get(symbol)
-        if book is not None and instrument_class == "SPOT" and venue_quote == "INR":
-            book = _inr_book_to_usdt(book, inr_rate)
+        else:
+            book = order_books.get(symbol)
         if book is None:
             book = self._quote_book(ticker)
         if book is None:
@@ -1012,6 +1020,8 @@ class ForwardProposalResolver:
                                       "SPOT_SHORT_UNSUPPORTED")
                 return None
         mark = int(ticker.mark_price_micro_usdt)
+        if inr_native:
+            mark = max(1, mark // 10_000)  # INR micro -> paise
         if mark <= 0:
             self._reject_contract(symbol, underlying, "NO_MARK_PRICE")
             return None
@@ -1029,6 +1039,8 @@ class ForwardProposalResolver:
             self._reject_contract(symbol, underlying, "INVALID_METADATA")
             return None
         notional = direct.notional_micro_usdt(mark, quantity, multiplier_e8)
+        notional_micro = (_paise_to_micro(notional, inr_rate)
+                          if inr_native else notional)
         fraction = (intelligence.atr_stop_fraction(
             assessment, DIRECT_STOP_FLOOR, DIRECT_STOP_CEILING)
             if assessment is not None else DIRECT_STOP_FLOOR)
@@ -1053,6 +1065,11 @@ class ForwardProposalResolver:
                 Decimal(target_amount) * Decimal(MICRO) / Decimal(units)))
         r_contract = max(notional, stop_amount)
         margin = (notional * margin_rate + 99_999_999) // 100_000_000
+        r_contract_micro = (_paise_to_micro(r_contract, inr_rate)
+                            if inr_native else r_contract)
+        margin_micro = (_paise_to_micro(margin, inr_rate)
+                        if inr_native else margin)
+        r_plan_for_parent = stop_amount
         trade_id = trade_id_for(signal_key)
         # Liquidation-distance metadata. This is a conservative paper estimate
         # from the initial/maintenance margin, not an exchange liquidation
@@ -1076,16 +1093,18 @@ class ForwardProposalResolver:
                     quantity=quantity,
                     contract_multiplier_e8=multiplier_e8,
                     lot_size=lot_size, book=book, mark_micro_usdt=mark,
-                    quote_currency=("USDT" if venue_quote in ("INR", "USD")
-                                    else venue_quote),
+                    quote_currency=(
+                        "INR" if inr_native
+                        else ("USDT" if venue_quote == "USD" else venue_quote)),
                     funding_rate_e8=ticker.funding_rate_e8,
                     exchange=exchange),
-                margin_required_micro_usdt=margin,
-                r_contract_micro_usdt=r_contract,
-                r_plan_micro_usdt=stop_amount,
+                margin_required_micro_usdt=margin_micro,
+                r_contract_micro_usdt=r_contract_micro,
+                r_plan_micro_usdt=r_plan_for_parent,
                 stop_price_micro_usdt=stop_price,
                 target_price_micro_usdt=target_price,
                 signal_key=signal_key,
+                settlement_currency=("INR" if inr_native else "USDT"),
                 exit_metadata={
                     "underlying": underlying, "candle_open_at": bar_stamp,
                     "expiry_at": (str(row[6]) if instrument_class == "FUTURE"
@@ -1098,6 +1117,9 @@ class ForwardProposalResolver:
                     "native_mark_micro": (
                         int(self.tickers[symbol].mark_price_micro_usdt)
                         if venue_quote == "INR" else 0),
+                    "r_plan_paise": (stop_amount if inr_native else 0),
+                    "entry_price_paise": (mark if inr_native else 0),
+                    "native_settlement": ("INR" if inr_native else "USDT"),
                     "initial_margin_micro_usdt": margin,
                     "maintenance_margin_micro_usdt": maintenance,
                     "liquidation_price_micro_usdt": liquidation,
@@ -1113,11 +1135,11 @@ class ForwardProposalResolver:
         snapshot = sentinel.CandidateSnapshot(
             candidate_id=trade_id, strategy_id=spec.strategy_id,
             underlying=underlying,
-            margin_required_atomic=margin,
+            margin_required_atomic=margin_micro,
             delta_candidate=delta, vega_candidate_micro_usdt=0,
-            r_contract_atomic=r_contract,
+            r_contract_atomic=r_contract_micro,
             instrument_class=instrument_class,
-            underlying_notional_atomic=notional,
+            underlying_notional_atomic=notional_micro,
             signal_key=signal_key, exchange=exchange)
         confidence = assessment.confidence if assessment is not None else 0
         return CandidateProposal(
@@ -1148,6 +1170,24 @@ def _inr_ticker_to_usdt(ticker: Any, rate_paise: int) -> Any:
         turnover_24h_micro_usdt=convert(ticker.turnover_24h_micro_usdt),
         open_interest_micro_usdt=convert(ticker.open_interest_micro_usdt),
         quote_currency="USDT")
+
+
+def _inr_book_to_paise(book: matcher.OrderBook) -> matcher.OrderBook:
+    def convert(value):
+        return max(1, int(value) // 10_000)
+    return matcher.OrderBook(
+        book.instrument_symbol,
+        bids=tuple(matcher.BookLevel(convert(level.price_micro_usdt),
+                                     level.size_contracts) for level in book.bids),
+        asks=tuple(matcher.BookLevel(convert(level.price_micro_usdt),
+                                     level.size_contracts) for level in book.asks))
+
+
+def _paise_to_micro(paise: int, rate_paise: int) -> int:
+    if rate_paise <= 0:
+        return int(paise)
+    return int((Decimal(paise) * Decimal(1_000_000)
+                / Decimal(rate_paise)).quantize(Decimal("1")))
 
 
 def _inr_book_to_usdt(book: matcher.OrderBook, rate_paise: int) -> matcher.OrderBook:

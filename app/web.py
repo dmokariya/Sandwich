@@ -675,8 +675,13 @@ class Context:
             except Exception:
                 valuation = {"total_paise": 0, "items": [],
                              "missing_marks": []}
+            try:
+                recon = wallet_module.reconciliation(self.conn, rate)
+            except Exception:
+                recon = {"reconciled": False}
             return {"rate_paise": rate, "balances": balances,
-                    "ledger": ledger, "valuation": valuation}
+                    "ledger": ledger, "valuation": valuation,
+                    "reconciliation": recon}
 
     def learning(self) -> Dict[str, object]:
         with self.lock:

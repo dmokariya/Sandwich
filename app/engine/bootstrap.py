@@ -136,7 +136,8 @@ def _open_rows(conn: sqlite3.Connection):
     return conn.execute(
         "SELECT id, trade_id, instrument_symbol, underlying, instrument_type,"
         " quantity, entry_price_micro_usdt, fees_micro_usdt,"
-        " funding_micro_usdt, metadata_json FROM positions"
+        " funding_micro_usdt, metadata_json, settlement_currency,"
+        " entry_price_paise FROM positions"
         " WHERE status = 'OPEN' ORDER BY id").fetchall()
 
 
@@ -201,7 +202,11 @@ def build_portfolio(conn: sqlite3.Connection,
             quantity = int(row[5])
             if quantity <= 0:
                 return None
-            entry = int(row[6])
+            entry = int(row[6] or 0)
+            settlement = str(row[10] or "USDT")
+            native_inr = (instrument_type == "SPOT" and settlement == "INR")
+            if native_inr:
+                entry = int(row[11] or 0)
             sign = Decimal(1) if side == "BUY" else Decimal(-1)
             underlying = str(row[3])
             unit = Decimal(quantity) * Decimal(multiplier) / Decimal(MULTIPLIER_SCALE)
@@ -222,12 +227,28 @@ def build_portfolio(conn: sqlite3.Connection,
                 delta = sign * unit
                 notional = int(Decimal(mark) * unit)
             elif instrument_type == "SPOT":
-                if side != "BUY":
+                if side != "BUY" or entry <= 0:
                     return None
-                unrealized += _pnl(side, entry, mark, quantity, multiplier)
-                spot_cost_basis += int(Decimal(entry) * unit)
+                if native_inr:
+                    rate = usdt_inr_reference_rate_paise(conn)
+                    mark_paise = max(1, int(mark) // 10_000)
+                    pnl_paise = _pnl("BUY", entry, mark_paise, quantity,
+                                     multiplier)
+                    unrealized += _round_signed(
+                        pnl_paise * 1_000_000, rate)
+                    basis_paise = _round_signed(
+                        entry * quantity * multiplier, MULTIPLIER_SCALE)
+                    spot_cost_basis += _round_signed(
+                        basis_paise * 1_000_000, rate)
+                    notional_paise = _round_signed(
+                        mark_paise * quantity * multiplier, MULTIPLIER_SCALE)
+                    notional = _round_signed(
+                        notional_paise * 1_000_000, rate)
+                else:
+                    unrealized += _pnl(side, entry, mark, quantity, multiplier)
+                    spot_cost_basis += int(Decimal(entry) * unit)
+                    notional = int(Decimal(mark) * unit)
                 delta = unit
-                notional = int(Decimal(mark) * unit)
             else:
                 return None
             open_fees += int(row[7] or 0)

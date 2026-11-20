@@ -156,8 +156,8 @@ class DirectParent:
     def validate(self) -> None:
         if not self.parent_trade_id or not self.strategy_id or not self.regime_id:
             raise DirectError("parent id, strategy and regime are required")
-        if self.settlement_currency != SETTLEMENT:
-            raise DirectError("linear paper settlement is USDT only")
+        if self.settlement_currency not in (SETTLEMENT, "INR"):
+            raise DirectError("linear paper settlement must be USDT or INR")
         self.leg.validate()
         _int(self.margin_required_micro_usdt, "margin", minimum=0)
         _int(self.r_contract_micro_usdt, "r_contract", minimum=1)
@@ -298,6 +298,47 @@ def _metadata(parent: DirectParent, fill: DirectFill) -> str:
     return json.dumps(payload, sort_keys=True)
 
 
+def _inr_rate(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT config_value FROM system_config WHERE config_key ="
+        " 'USDT_INR_REFERENCE_RATE_PAISE'").fetchone()
+    try:
+        value = int(row[0]) if row is not None else 8_850
+    except (TypeError, ValueError):
+        value = 8_850
+    return value if value > 0 else 8_850
+
+
+def _paise_to_micro(paise: int, rate: int) -> int:
+    if rate <= 0:
+        raise DirectError("INR reference rate must be positive")
+    return int((Decimal(paise) * Decimal(1_000_000) / Decimal(rate))
+               .quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _ensure_inr(conn: sqlite3.Connection, exchange: str,
+                required_paise: int, rate: int) -> int:
+    current = wallet.balance(conn, exchange, "INR")
+    if current >= required_paise:
+        return current
+    shortfall = required_paise - current
+    usdt_needed = int((Decimal(shortfall) * Decimal(1_000_000)
+                       / Decimal(rate)).to_integral_value(
+                           rounding="ROUND_CEILING"))
+    wallet.convert_usdt_to_inr(
+        conn, exchange, max(1, usdt_needed), rate, "native-inr-entry")
+    return wallet.balance(conn, exchange, "INR")
+
+
+def _sync_account_mirror(conn: sqlite3.Connection) -> None:
+    rate = _inr_rate(conn)
+    total = wallet.cash_usdt_micro(conn, rate)
+    conn.execute(
+        "UPDATE account_balances SET balance_micro_usdt = ?, updated_at = ?"
+        " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
+        (total, _now_iso()))
+
+
 def _wallet_seeded(conn: sqlite3.Connection) -> bool:
     try:
         return conn.execute(
@@ -345,6 +386,96 @@ def _signal_insert(conn: sqlite3.Connection, parent: DirectParent) -> None:
          parent.parent_trade_id, parent.leg.instrument_class, _now_iso()))
 
 
+def _execute_inr(conn: sqlite3.Connection, parent: DirectParent,
+                 config: DirectConfig, fill: DirectFill) -> DirectResult:
+    """Native INR spot entry: paise notional, INR wallet debit."""
+    leg = parent.leg
+    notional = fill.notional_micro_usdt  # paise in the INR branch
+    friction = fill.fee_micro_usdt + fill.gst_micro_usdt
+    rate = _inr_rate(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute(
+                "SELECT 1 FROM orders WHERE trade_id = ? LIMIT 1",
+                (parent.parent_trade_id,)).fetchone() is not None:
+            raise DirectError("parent_trade_id already exists")
+        if parent.signal_key and conn.execute(
+                "SELECT 1 FROM signal_events WHERE signal_key = ? LIMIT 1",
+                (parent.signal_key,)).fetchone() is not None:
+            raise DirectError("signal event already executed")
+        required = notional + friction
+        available = _ensure_inr(conn, leg.exchange, required, rate)
+        if available < required:
+            raise DirectError("INR wallet is insufficient for this entry")
+        order_id = "{0}-O0".format(parent.parent_trade_id)
+        position_ref = "{0}-P0".format(parent.parent_trade_id)
+        metadata = json.loads(_metadata(parent, fill))
+        metadata.update({
+            "settlement_currency": "INR",
+            "entry_price_paise": fill.fill_price_micro_usdt,
+            "entry_notional_paise": notional,
+            "entry_fee_paise": fill.fee_micro_usdt,
+            "entry_gst_paise": fill.gst_micro_usdt,
+            "r_plan_paise": parent.r_plan_micro_usdt,
+            "inr_rate_paise": rate,
+        })
+        conn.execute(
+            "INSERT INTO orders (order_id, trade_id, exchange,"
+            " instrument_symbol, underlying, side, quantity,"
+            " limit_price_micro_usdt, fill_price_micro_usdt,"
+            " premium_micro_usdt, status, cost_model_version)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (order_id, parent.parent_trade_id, leg.exchange,
+             leg.instrument_symbol, leg.underlying, leg.side, leg.quantity,
+             fill.fill_price_micro_usdt, fill.fill_price_micro_usdt, 0,
+             "PARTIALLY_FILLED" if fill.partial else "FILLED",
+             config.cost_model_version))
+        btc_satoshi = (
+            _round_signed(leg.quantity * leg.contract_multiplier_e8,
+                          MULTIPLIER_SCALE) if leg.underlying == "BTC" else None)
+        conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, strike_price_micro_usdt,"
+            " contract_multiplier, lot_size, btc_quantity_satoshi,"
+            " base_quantity_units, base_scale, status, quantity,"
+            " entry_price_paise, entry_price_micro_usdt, premium_micro_usdt,"
+            " fees_micro_usdt, funding_micro_usdt, metadata_json)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (position_ref, parent.parent_trade_id, leg.exchange,
+             leg.instrument_symbol, leg.underlying, leg.instrument_class,
+             "INR", None, leg.contract_multiplier_e8, leg.lot_size,
+             btc_satoshi, btc_satoshi, 100_000_000, "OPEN", leg.quantity,
+             fill.fill_price_micro_usdt, None, None,
+             _paise_to_micro(friction, rate), 0,
+             json.dumps(metadata, sort_keys=True)))
+        conn.execute(
+            "INSERT INTO trade_risk (trade_id, margin_requirement_micro_usdt,"
+            " r_contract_micro_usdt, created_at) VALUES (?,?,?,?)",
+            (parent.parent_trade_id, parent.margin_required_micro_usdt,
+             parent.r_contract_micro_usdt, _now_iso()))
+        _signal_insert(conn, parent)
+        wallet.post(conn, leg.exchange, "INR", "SPOT_COST", -notional,
+                    parent.parent_trade_id)
+        wallet.post(conn, leg.exchange, "INR", "ENTRY_FEE", -friction,
+                    parent.parent_trade_id)
+        _sync_account_mirror(conn)
+        conn.execute("COMMIT")
+    except DirectError:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return DirectResult(
+        parent_trade_id=parent.parent_trade_id, fill=fill,
+        cash_delta_micro_usdt=-(notional + friction),
+        total_friction_micro_usdt=friction,
+        cost_model_version=config.cost_model_version)
+
+
 def execute_direct(conn: sqlite3.Connection, parent: DirectParent,
                    config: Optional[DirectConfig] = None) -> DirectResult:
     """Fill one linear parent atomically and write its paper position."""
@@ -352,6 +483,8 @@ def execute_direct(conn: sqlite3.Connection, parent: DirectParent,
     cfg.validate()
     parent.validate()
     fill = _build_fill(parent.leg, cfg)
+    if parent.settlement_currency == "INR":
+        return _execute_inr(conn, parent, cfg, fill)
     leg = parent.leg
     friction = fill.fee_micro_usdt + fill.gst_micro_usdt
 
@@ -440,6 +573,115 @@ def execute_direct(conn: sqlite3.Connection, parent: DirectParent,
         cost_model_version=cfg.cost_model_version)
 
 
+def _settle_inr(conn: sqlite3.Connection, parent_trade_id: str,
+                exit_price_paise: int, config: DirectConfig,
+                exit_reason: str, stamp: str) -> DirectClose:
+    rate = _inr_rate(conn)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = conn.execute(
+            "SELECT id, reference, quantity, contract_multiplier,"
+            " entry_price_paise, metadata_json, fees_micro_usdt,"
+            " funding_micro_usdt, underlying, instrument_type,"
+            " instrument_symbol FROM positions WHERE trade_id = ?"
+            " AND status <> 'CLOSED' ORDER BY id",
+            (parent_trade_id,)).fetchall()
+        if len(rows) != 1:
+            raise DirectError("INR spot parent must hold exactly one leg")
+        row = rows[0]
+        quantity = _int(row[2], "quantity", minimum=1)
+        multiplier = _int(row[3], "multiplier", minimum=1)
+        entry = _int(row[4], "entry paise", minimum=1)
+        metadata = json.loads(row[5] or "{}")
+        side = metadata.get("side")
+        if side != "BUY":
+            raise DirectError("INR spot is long inventory only")
+        strategy_id = metadata.get("strategy_id")
+        regime_id = metadata.get("regime_id")
+        if not strategy_id or not regime_id:
+            raise DirectError("INR position metadata incomplete")
+        entry_fee = _int(metadata.get("entry_fee_paise", 0), "entry fee", 0)
+        entry_gst = _int(metadata.get("entry_gst_paise", 0), "entry GST", 0)
+        r_plan_paise = _int(metadata.get("r_plan_paise", 0), "R_plan", 1)
+        exit_notional = _ceil_ratio(exit_price_paise * quantity * multiplier,
+                                    MULTIPLIER_SCALE)
+        gross_paise = _round_signed(
+            (exit_price_paise - entry) * quantity * multiplier,
+            MULTIPLIER_SCALE)
+        exit_fee = _ceil_ratio(
+            exit_notional * config.spot_taker_rate_e8, MULTIPLIER_SCALE)
+        exit_gst = _ceil_ratio(
+            exit_fee * config.gst_rate_e8, MULTIPLIER_SCALE)
+        tds = (_ceil_ratio(gross_paise * config.tds_rate_e8, MULTIPLIER_SCALE)
+               if gross_paise > 0 else 0)
+        net_paise = (gross_paise - entry_fee - entry_gst - exit_fee
+                     - exit_gst - tds)
+        net_micro = _paise_to_micro(net_paise, rate)
+        gross_micro = _paise_to_micro(gross_paise, rate)
+        fees_micro = _paise_to_micro(entry_fee + entry_gst + exit_fee
+                                     + exit_gst, rate)
+        r_plan_micro = max(1, _paise_to_micro(r_plan_paise, rate))
+        conn.execute(
+            "UPDATE positions SET status='CLOSED', exit_price_paise=?,"
+            " closed_at=?, pnl_micro_usdt=? WHERE id=?",
+            (exit_price_paise, stamp, net_micro, row[0]))
+        if tds > 0:
+            conn.execute(
+                "INSERT INTO tax_reserve_entries (trade_id, currency,"
+                " amount_paise, rate_e8, basis) VALUES (?,?,?,?,?)",
+                (parent_trade_id, "INR", tds, config.tds_rate_e8, "TDS_194S"))
+        wallet.post(conn, str(metadata.get("exchange") or "DELTA_INDIA"),
+                    "INR", "SPOT_PROCEEDS", exit_notional, parent_trade_id)
+        wallet.post(conn, str(metadata.get("exchange") or "DELTA_INDIA"),
+                    "INR", "EXIT_FEE", -(exit_fee + exit_gst),
+                    parent_trade_id)
+        wallet.post(conn, str(metadata.get("exchange") or "DELTA_INDIA"),
+                    "INR", "TDS_RESERVE", -tds, parent_trade_id)
+        _sync_account_mirror(conn)
+        conn.execute(
+            "INSERT INTO exit_events (trade_id, exit_reason,"
+            " exit_price_micro_usdt, net_pnl_micro_usdt, metadata_json,"
+            " created_at) VALUES (?,?,?,?,?,?)",
+            (parent_trade_id, exit_reason,
+             _paise_to_micro(exit_price_paise, rate), net_micro,
+             json.dumps({"settlement_currency": "INR",
+                         "exit_price_paise": exit_price_paise,
+                         "gross_paise": gross_paise,
+                         "entry_fee_paise": entry_fee,
+                         "exit_fee_paise": exit_fee,
+                         "tds_paise": tds,
+                         "net_paise": net_paise,
+                         "inr_rate_paise": rate}, sort_keys=True), stamp))
+        outcome = scorecard.apply_trade_locked(
+            conn, parent_trade_id, strategy_id, regime_id, net_micro,
+            r_plan_micro)
+        try:
+            learning.record_outcome(
+                conn, parent_trade_id, strategy_id, str(row[10]),
+                str(metadata.get("exchange") or "DELTA_INDIA"), "LONG",
+                regime_id, outcome.outcome.value, gross_micro, net_micro,
+                fees_micro, 0, stamp, "5m")
+        except Exception:
+            pass
+        conn.execute("COMMIT")
+    except DirectError:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return DirectClose(
+        parent_trade_id=parent_trade_id, gross_micro_usdt=gross_micro,
+        entry_friction_micro_usdt=_paise_to_micro(entry_fee + entry_gst, rate),
+        exit_friction_micro_usdt=_paise_to_micro(exit_fee + exit_gst, rate),
+        funding_micro_usdt=0, tds_reserve_micro_usdt=_paise_to_micro(tds, rate),
+        net_realized_pnl_micro_usdt=net_micro, closed_positions=1,
+        outcome=outcome.outcome.value, r_multiple=outcome.r_multiple,
+        score_delta=outcome.score_delta, exit_reason=exit_reason)
+
+
 def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
                   exit_price_micro_usdt: int,
                   config: Optional[DirectConfig] = None,
@@ -453,6 +695,13 @@ def settle_direct(conn: sqlite3.Connection, parent_trade_id: str,
     exit_price = _int(exit_price_micro_usdt, "exit price", minimum=1)
     stamp = (now or dt.datetime.now(UTC)).astimezone(UTC).strftime(
         "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    first = conn.execute(
+        "SELECT settlement_currency FROM positions WHERE trade_id = ?"
+        " AND status <> 'CLOSED' ORDER BY id LIMIT 1",
+        (parent_trade_id,)).fetchone()
+    if first is not None and str(first[0]) == "INR":
+        return _settle_inr(conn, parent_trade_id, exit_price, cfg,
+                           exit_reason, stamp)
 
     conn.execute("BEGIN IMMEDIATE")
     try:

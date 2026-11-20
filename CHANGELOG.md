@@ -1210,3 +1210,11 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 - USDC/FDUSD spot paper entries and exits now have deterministic coverage in `tests/unit/test_engine3.py`.
 - `learning.snapshot` now exposes gross win/loss, average win/loss and per-combination promotion eligibility; profit factor is calculated from separate gross win/loss amounts.
 - Promotion evidence: all live combinations remain `INSUFFICIENT_SAMPLE`; no unproven combination is promoted.
+
+## 2026-11-20 — NATIVE INR SPOT ACCOUNTING
+- Added native paise-denominated INR spot entry/exit in `app/engine/direct.py`: INR notional, fees, GST, TDS, wallet debit/credit, Indian-rate P&L conversion for scorecard/learning, and INR-settled positions.
+- Added `instrument_class=SPOT`, `settlement_currency=INR` resolution in `app/engine/pipeline.py`; INR prices remain paise instead of being converted to USDT before execution.
+- Added INR position handling to `app/engine/position_manager.py` (paise quotes, stop/target, time exits) and INR inventory valuation to `app/engine/bootstrap.py`.
+- Added `wallet.reconciliation` and automatic account-mirror synchronization; the legacy `account_balances` mirror now equals wallet cash in USDT-equivalent micro-units.
+- Acceptance test covers INR-funded entry, exit, score, wallet/account reconciliation and restart.
+- Known limitation: `orders` still stores INR fill prices in its legacy micro columns; positions and wallet are exact paise records.
