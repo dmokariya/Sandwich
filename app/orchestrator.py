@@ -319,10 +319,11 @@ class Orchestrator:
         """Scope each public channel to what it actually needs.
 
         Ticker and closed-bar candles stay broad so the scanner keeps its
-        universe. L2 stays on execution-critical symbols only: the primary
-        underlyings, every open position, ATM options and native INR pairs.
-        Other candidates execute from the ticker quote fallback, which already
-        existed for missing depth.
+        universe. L2 stays on held/core risk only: the primary underlyings,
+        every open position and native INR pairs. Candidate entries use the
+        existing ticker quote fallback (best bid/ask plus size), so option and
+        dynamic-perp depth subscriptions are not paid for before a position
+        exists.
         """
         delta = set(self._delta_symbols())
         options = set(self._option_symbols)
@@ -333,7 +334,7 @@ class Orchestrator:
         primary = {symbol for symbol in universe.PERPETUAL_SYMBOLS.values()
                    if symbol in delta}
         ticker = sorted(delta | options | inr | open_symbols)
-        l2 = sorted(primary | options | inr | open_symbols)
+        l2 = sorted(primary | inr | open_symbols)
         candles = sorted(delta)
         scopes = {
             "v2/ticker": ticker,

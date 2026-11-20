@@ -1288,4 +1288,4 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 - Dashboard now shows the full wallet reconciliation (NAV, expected NAV, difference, TDS reserve, open costs, funding, missing marks, duplicate scores and ledger issues), every paper wallet including the INR allocation, and the append-only wallet ledger.
 - Native INR positions display their exact paise entry price and an `INR` class badge instead of a missing micro-USDT price.
 - System tab shows public feed subscriptions per channel: broad ticker/candle scope and the narrower L2 execution scope.
-- Delta WebSocket subscriptions can now carry a per-channel symbol set. L2 is limited to primary underlyings, open positions, ATM options and native INR pairs; ticker and closed-bar candles stay broad. Non-scoped candidates use the existing ticker quote fallback.
+- Delta WebSocket subscriptions can now carry a per-channel symbol set. L2 is limited to primary underlyings, open positions and native INR pairs; ticker and closed-bar candles stay broad. Candidate entries use the existing ticker quote fallback (best bid/ask plus size), and held positions keep live depth.
