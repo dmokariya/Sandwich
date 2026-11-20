@@ -504,3 +504,36 @@ class MultiUnderlyingTests(unittest.TestCase):
         second = self.orchestrator._catch_up_closed_bars()
         self.assertGreaterEqual(first, 1)
         self.assertEqual(second, 0)
+
+    def test_unoracled_dynamic_symbol_is_skipped_and_logged_once(self):
+        orchestrator = Orchestrator(
+            self.conn, ["ARIAUSD"], sentinel.SentinelConfig(),
+            matcher.MatcherConfig(illiquidity_step_bps_e8=0),
+            feed_factory=lambda on_event: FakeFeed(),
+            proposal_pipeline=self.pipe,
+            portfolio_provider=portfolio, clock=now,
+            primary_symbol="ARIAUSD")
+        ring = orchestrator.rings.setdefault(
+            "ARIAUSD", CandleRing(self.conn, "ARIAUSD"))
+        for index in range(1, 161):
+            ring.add(candle(index, "ARIAUSD"))
+        orchestrator._running = True
+        orchestrator._dispatch_enabled = True
+        orchestrator._power = state.Power.AUTOTRADER_RUNNING
+        self.pipe.calls.clear()
+        before = self.conn.execute(
+            "SELECT COUNT(*) FROM system_logs"
+            " WHERE message = 'dispatch unavailable'").fetchone()[0]
+        orchestrator.handle_event(candle(161, "ARIAUSD"))
+        orchestrator.handle_event(candle(162, "ARIAUSD"))
+        after = self.conn.execute(
+            "SELECT COUNT(*) FROM system_logs"
+            " WHERE message = 'dispatch unavailable'").fetchone()[0]
+        # A dynamic Delta perp has no frozen oracle: one warning, no dispatch.
+        self.assertEqual(after - before, 1)
+        self.assertEqual(self.pipe.calls, [])
+        row = self.conn.execute(
+            "SELECT metadata_json FROM system_logs"
+            " WHERE message = 'dispatch unavailable'"
+            " ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIn('"retry_seconds": 1800', row[0])

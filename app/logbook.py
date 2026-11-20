@@ -41,6 +41,10 @@ DEFAULT_LOG_PATH = _root / "logs" / "sandwich.log"
 _logger = logging.getLogger(_LOGGER_NAME)
 _logger.setLevel(logging.DEBUG)
 _logger.propagate = False
+if not _logger.handlers:
+    # Until configure() runs (notably in tests), discard records instead of
+    # letting logging's last-resort handler write them to stderr.
+    _logger.addHandler(logging.NullHandler())
 _configured_path: Optional[pathlib.Path] = None
 
 

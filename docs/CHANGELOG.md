@@ -4,6 +4,20 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — DISPATCH NOISE: UNORACLED SYMBOLS PARKED
+
+- `app/orchestrator.py`: a symbol whose oracle cannot resolve is skipped after
+  one warning instead of retrying (and logging) every bars sweep. The retry
+  window is 60 s for the frozen execution underlyings, 300 s for other venues
+  and 30 min for a dynamic Delta perp outside the oracle register, which can
+  never resolve without an owner amendment. A restored oracle emits one INFO
+  row. `pipeline_funnel` counts one rejection per blocked window rather than
+  one per bar.
+- `tests/unit/test_orchestrator.py`: covers the one-warning, no-dispatch path
+  for a dynamic Delta perp.
+
+---
+
 ## 2026-11-20 — DURABLE OPERATIONAL LOGGING (OWNER-AUTHORISED)
 
 - `app/logbook.py`: new auditability module. Every runtime event is written to

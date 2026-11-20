@@ -38,6 +38,12 @@ SWEEP_SECONDS = 30
 CHANNELS = ("v2/ticker", "l2_updates", "candlestick_5m")
 EVENT_LIMIT = 40
 IST_LABEL = "Asia/Kolkata"
+# How long an unoracled symbol is skipped before another dispatch attempt.
+# The primary execution underlyings retry quickly; a Delta perp outside the
+# frozen register can never resolve an oracle, so it is parked for 30 minutes.
+DISPATCH_RETRY_PRIMARY = 60.0
+DISPATCH_RETRY_VENUE = 300.0
+DISPATCH_RETRY_DYNAMIC = 1800.0
 
 
 def _utc(value: dt.datetime, field: str) -> dt.datetime:
@@ -247,6 +253,7 @@ class Orchestrator:
         self._discovery_refresh_seconds = max(60, int(discovery_refresh_seconds))
         self._last_discovery_at: Optional[dt.datetime] = None
         self._exchange_down_until: Dict[str, float] = {}
+        self._dispatch_blocked: Dict[str, float] = {}
         self._universe_symbols: List[str] = []
         if self._pipeline is None:
             self._pipeline = pipeline.ForwardExecutionPipeline(
@@ -363,6 +370,18 @@ class Orchestrator:
             mark_price_micro_usdt=int(ticker.mark_price_micro_usdt),
             index_price_micro_usdt=int(ticker.index_price_micro_usdt),
             age_seconds=age)
+
+    def _dispatch_retry_window(self, underlying: str, exchange: str) -> float:
+        """Seconds before an unoracled symbol is attempted again."""
+        if underlying in universe.PERPETUAL_UNDERLYINGS:
+            return DISPATCH_RETRY_PRIMARY
+        if exchange == venues.DELTA and universe.perpetual_symbol(
+                underlying) is None:
+            # Delta lists many dynamic perps, but the frozen oracle register
+            # only admits BTC/ETH/SOL/XRP. These symbols cannot resolve an
+            # oracle without an owner amendment, so park them quietly.
+            return DISPATCH_RETRY_DYNAMIC
+        return DISPATCH_RETRY_VENUE
 
     def _default_portfolio(self) -> Optional[sentinel.PortfolioState]:
         return bootstrap.build_portfolio(self.conn, self.tickers, self._clock())
@@ -1043,6 +1062,9 @@ class Orchestrator:
         for symbol in list(self.rings):
             if symbol not in selected and symbol not in open_symbols:
                 self.rings.pop(symbol, None)
+        for symbol in list(self._dispatch_blocked):
+            if symbol not in selected and symbol not in open_symbols:
+                self._dispatch_blocked.pop(symbol, None)
         self._ensure_hydration()
         feed_symbols = self._delta_symbols() + self._option_symbols
         if set(feed_symbols) != set(self._feed_symbols):
@@ -1479,17 +1501,29 @@ class Orchestrator:
                     portfolio = self._portfolio_provider()
                     oracle = self._oracle_for_underlying(underlying, exchange)
                     if oracle is None or portfolio is None:
-                        detail = "{0}:{1} oracle={2} portfolio={3} tickers={4}".format(
-                            exchange, underlying, oracle is not None,
-                            portfolio is not None, len(self.tickers))
-                        self.log.warning(
-                            "dispatch", "dispatch unavailable",
-                            {"symbol": symbol, "detail": detail})
-                        funnel.record(
-                            self.conn, funnel.REJECT_STALE,
-                            "ORACLE_OR_PORTFOLIO_UNAVAILABLE")
+                        moment = time.monotonic()
+                        if moment >= self._dispatch_blocked.get(symbol, 0.0):
+                            window = (
+                                self._dispatch_retry_window(underlying, exchange)
+                                if oracle is None else DISPATCH_RETRY_PRIMARY)
+                            self._dispatch_blocked[symbol] = moment + window
+                            detail = ("{0}:{1} oracle={2} portfolio={3}"
+                                      " tickers={4}").format(
+                                exchange, underlying, oracle is not None,
+                                portfolio is not None, len(self.tickers))
+                            self.log.warning(
+                                "dispatch", "dispatch unavailable",
+                                {"symbol": symbol, "detail": detail,
+                                 "retry_seconds": int(window)})
+                            funnel.record(
+                                self.conn, funnel.REJECT_STALE,
+                                "ORACLE_OR_PORTFOLIO_UNAVAILABLE")
                         self.last_pipeline_result = None
                         return
+                    if self._dispatch_blocked.pop(symbol, None) is not None:
+                        self.log.info(
+                            "dispatch", "dispatch restored",
+                            {"symbol": symbol})
                     # Only this instrument's fresh assessment enters the
                     # cycle. Stale assessments from other instruments are not
                     # re-evaluated on every bar; each gets its own cycle when
