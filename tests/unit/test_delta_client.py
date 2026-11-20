@@ -111,6 +111,28 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(payload["type"], "subscribe")
 
 
+    def test_channel_scoped_subscription_keeps_l2_narrow(self):
+        payload = json.loads(dc.build_subscription(
+            ["v2/ticker", "l2_updates", "candlestick_5m"],
+            ["BTCUSD", "AVAXUSD", "C-BTC-100000"],
+            {"l2_updates": ["BTCUSD", "C-BTC-100000"],
+             "candlestick_5m": ["BTCUSD", "AVAXUSD"]}))
+        channels = {item["name"]: item["symbols"]
+                    for item in payload["payload"]["channels"]}
+        self.assertEqual(channels["v2/ticker"],
+                         ["BTCUSD", "AVAXUSD", "C-BTC-100000"])
+        self.assertEqual(channels["l2_updates"],
+                         ["BTCUSD", "C-BTC-100000"])
+        self.assertEqual(channels["candlestick_5m"],
+                         ["BTCUSD", "AVAXUSD"])
+
+    def test_empty_channel_scope_is_rejected(self):
+        with self.assertRaises(dc.ReadOnlyViolation):
+            dc.build_subscription(
+                ["v2/ticker", "l2_updates"], ["BTCUSD"],
+                {"l2_updates": []})
+
+
 class NormalizationTests(unittest.TestCase):
     def test_instrument_uses_micro_usdt_integers(self):
         spec = dc.normalize_instrument(product_payload()["result"][0])

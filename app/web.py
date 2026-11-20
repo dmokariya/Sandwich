@@ -322,6 +322,10 @@ class Context:
             },
             "feed": {
                 "status": "OFFLINE", "pulse": 0, "latency_ms": None, "io": 0,
+                "subscriptions": {
+                    "channels": {}, "ticker_symbols": 0,
+                    "l2_symbols": 0, "candle_symbols": 0,
+                },
             },
             "ring": {
                 "btc_bars": 0, "eth_bars": 0, "sol_bars": 0, "xrp_bars": 0,
@@ -395,7 +399,8 @@ class Context:
             " p.instrument_type, p.status, p.quantity, p.entry_price_micro_usdt,"
             " p.metadata_json, p.opened_at, p.fees_micro_usdt,"
             " p.funding_micro_usdt, p.premium_micro_usdt, p.pnl_micro_usdt,"
-            " i.expiry_at, t.r_contract_micro_usdt"
+            " i.expiry_at, t.r_contract_micro_usdt, p.entry_price_paise,"
+            " p.settlement_currency"
             " FROM positions p"
             " LEFT JOIN instruments i"
             "   ON i.instrument_symbol = p.instrument_symbol"
@@ -417,6 +422,9 @@ class Context:
                 "instrument_class": ("OPTION" if row[4] in ("CALL", "PUT")
                                      else row[4]),
                 "quantity": row[6], "entry_price_micro_usdt": row[7],
+                "entry_price_paise": row[16],
+                "settlement_currency": row[17],
+                "native_inr": (str(row[17] or "").upper() == "INR"),
                 "strategy_id": metadata.get("strategy_id", ""),
                 "regime_id": metadata.get("regime_id", ""),
                 "opened_at": row[9],

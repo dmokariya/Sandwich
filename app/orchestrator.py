@@ -238,6 +238,9 @@ class Orchestrator:
             self._clients[venues.DELTA] = client
         self._feed_symbols: List[str] = self._delta_symbols()
         self._option_symbols: List[str] = []
+        self._inr_symbols: List[str] = []
+        self._feed_channel_symbols_cache: Dict[str, List[str]] = {}
+        self._feed_scope_key: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
         self._pipeline = proposal_pipeline
         self._oracle_provider = oracle_provider
         self._portfolio_provider = portfolio_provider or self._default_portfolio
@@ -297,8 +300,50 @@ class Orchestrator:
                 if venues.exchange_for(symbol) == venues.DELTA]
 
     def _default_feed(self, on_event: Callable[[Any], None]):
+        scopes = self._feed_channel_symbols()
+        self._feed_symbols = scopes["v2/ticker"]
         return delta_client.DeltaWebSocketFeed(
-            list(CHANNELS), self._feed_symbols, on_event=on_event)
+            list(CHANNELS), self._feed_symbols, on_event=on_event,
+            channel_symbols=scopes)
+
+    def _open_position_symbols(self) -> set:
+        try:
+            with self._db_lock:
+                return {row[0] for row in self.conn.execute(
+                    "SELECT DISTINCT instrument_symbol FROM positions"
+                    " WHERE status <> 'CLOSED'")}
+        except sqlite3.Error:
+            return set()
+
+    def _feed_channel_symbols(self) -> Dict[str, List[str]]:
+        """Scope each public channel to what it actually needs.
+
+        Ticker and closed-bar candles stay broad so the scanner keeps its
+        universe. L2 stays on execution-critical symbols only: the primary
+        underlyings, every open position, ATM options and native INR pairs.
+        Other candidates execute from the ticker quote fallback, which already
+        existed for missing depth.
+        """
+        delta = set(self._delta_symbols())
+        options = set(self._option_symbols)
+        inr = set(self._inr_symbols)
+        open_symbols = {
+            symbol for symbol in self._open_position_symbols()
+            if venues.exchange_for(symbol) == venues.DELTA}
+        primary = {symbol for symbol in universe.PERPETUAL_SYMBOLS.values()
+                   if symbol in delta}
+        ticker = sorted(delta | options | inr | open_symbols)
+        l2 = sorted(primary | options | inr | open_symbols)
+        candles = sorted(delta)
+        scopes = {
+            "v2/ticker": ticker,
+            "l2_updates": l2,
+            "candlestick_5m": candles,
+        }
+        self._feed_channel_symbols_cache = scopes
+        self._feed_scope_key = tuple(
+            (channel, tuple(scopes[channel])) for channel in sorted(scopes))
+        return scopes
 
     def _default_oracle(self) -> Optional[sentinel.OracleState]:
         return bootstrap.build_oracle(
@@ -540,6 +585,21 @@ class Orchestrator:
                 "pulse": pulse,
                 "latency_ms": latency_ms,
                 "io": io_seq,
+                "subscriptions": {
+                    "channels": {
+                        channel: len(symbols)
+                        for channel, symbols in
+                        (self._feed_channel_symbols_cache or {}).items()},
+                    "ticker_symbols": len(
+                        (self._feed_channel_symbols_cache or {}).get(
+                            "v2/ticker", [])),
+                    "l2_symbols": len(
+                        (self._feed_channel_symbols_cache or {}).get(
+                            "l2_updates", [])),
+                    "candle_symbols": len(
+                        (self._feed_channel_symbols_cache or {}).get(
+                            "candlestick_5m", [])),
+                },
             },
             "ring": {
                 "btc_bars": ring_counts.get("BTCUSD", 0),
@@ -1023,7 +1083,7 @@ class Orchestrator:
                 exchange_name, count > 0,
                 "" if count > 0 else "NO_PERSISTED_INSTRUMENTS", count)
         self._select_dynamic_universe()
-        self._feed_symbols = self._delta_symbols() + self._option_symbols
+        # Feed scoping is computed when the feed starts or restarts.
 
     def _select_dynamic_universe(self) -> List[str]:
         """Rank eligible instruments and choose the active evaluation set.
@@ -1081,6 +1141,15 @@ class Orchestrator:
         selected = list(dict.fromkeys(selected))[:self._universe_limit]
         self._universe_symbols = selected
         self.symbols = list(selected)
+        try:
+            self._inr_symbols = sorted(
+                row[0] for row in self.conn.execute(
+                    "SELECT instrument_symbol FROM instruments"
+                    " WHERE exchange=? AND instrument_type='SPOT'"
+                    " AND quote_currency='INR' AND is_active=1"
+                    " AND paper_eligible=1", (venues.DELTA,)))
+        except sqlite3.Error:
+            self._inr_symbols = []
         return selected
 
     def _apply_dynamic_universe(self) -> None:
@@ -1104,14 +1173,15 @@ class Orchestrator:
             if symbol not in selected and symbol not in open_symbols:
                 self._dispatch_blocked.pop(symbol, None)
         self._ensure_hydration()
-        feed_symbols = self._delta_symbols() + self._option_symbols
-        if set(feed_symbols) != set(self._feed_symbols):
+        previous_key = self._feed_scope_key
+        scopes = self._feed_channel_symbols()
+        if previous_key != self._feed_scope_key:
             if self._feed is not None:
                 self._stop_feed()
                 if self._feed_thread is not None:
                     self._feed_thread.join(3)
                 self._feed_thread = None
-            self._feed_symbols = feed_symbols
+            self._feed_symbols = scopes["v2/ticker"]
             self._ensure_feed()
 
     def _exchange_available(self, exchange: str) -> bool:

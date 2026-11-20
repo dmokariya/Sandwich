@@ -219,6 +219,36 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("BTCUSD", selected)
         self.assertNotIn("C-BTC-100000", selected)
 
+    def test_feed_channels_are_scoped_without_losing_scanner_symbols(self):
+        self.orchestrator.symbols = ("BTCUSD", "SOLUSD", "AVAXUSD")
+        self.orchestrator._option_symbols = ["C-BTC-100000"]
+        self.orchestrator._inr_symbols = ["BTC_INR"]
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, status, quantity, contract_multiplier,"
+            " entry_price_micro_usdt, metadata_json)"
+            " VALUES ('o','o','DELTA_INDIA','P-ETH-1750','ETH','PUT',"
+            " 'USDT','OPEN',1,100000000,10000000,'{}')")
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, status, quantity, contract_multiplier,"
+            " entry_price_micro_usdt, metadata_json)"
+            " VALUES ('b','b','BINANCE_SPOT','BINANCE_SPOT:USDCUSDT',"
+            " 'USDC','SPOT','USDT','OPEN',1,1,1000000,'{}')")
+        scopes = self.orchestrator._feed_channel_symbols()
+        self.assertIn("AVAXUSD", scopes["v2/ticker"])
+        self.assertIn("AVAXUSD", scopes["candlestick_5m"])
+        self.assertNotIn("AVAXUSD", scopes["l2_updates"])
+        self.assertIn("BTCUSD", scopes["l2_updates"])
+        self.assertIn("BTC_INR", scopes["l2_updates"])
+        self.assertIn("C-BTC-100000", scopes["l2_updates"])
+        self.assertIn("P-ETH-1750", scopes["l2_updates"])
+        self.assertNotIn("C-BTC-100000", scopes["candlestick_5m"])
+        self.assertNotIn("BINANCE_SPOT:USDCUSDT", scopes["v2/ticker"])
+        self.assertNotIn("BINANCE_SPOT:USDCUSDT", scopes["l2_updates"])
+
     def test_bar_close_persists_regime_history(self):
         ring = self.orchestrator.rings.setdefault(
             "BTCUSD", CandleRing(self.conn, "BTCUSD"))

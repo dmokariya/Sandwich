@@ -1283,3 +1283,9 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 ## 2026-11-20 — CHEAP FAIL-CLOSED SECOND LAUNCH
 - Port 6262 is probed before database boot, worker start or candle hydration. A second launch now exits immediately with code 3 instead of initialising the engine, hydrating symbols and competing with the live server.
 - Recorded the live quieting result: the option-hydration storm dropped steady CPU from roughly 90% to roughly 5% on the same portfolio.
+
+## 2026-11-20 — WALLET RECONCILIATION VISIBILITY AND SCOPED L2 FEED
+- Dashboard now shows the full wallet reconciliation (NAV, expected NAV, difference, TDS reserve, open costs, funding, missing marks, duplicate scores and ledger issues), every paper wallet including the INR allocation, and the append-only wallet ledger.
+- Native INR positions display their exact paise entry price and an `INR` class badge instead of a missing micro-USDT price.
+- System tab shows public feed subscriptions per channel: broad ticker/candle scope and the narrower L2 execution scope.
+- Delta WebSocket subscriptions can now carry a per-channel symbol set. L2 is limited to primary underlyings, open positions, ATM options and native INR pairs; ticker and closed-bar candles stay broad. Non-scoped candidates use the existing ticker quote fallback.

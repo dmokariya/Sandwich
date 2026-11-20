@@ -180,3 +180,9 @@ within rounding.
 Delta INR spot pairs are held in a separate `SPOT_INR` bucket so symbol
 ordering cannot shadow them with USD pairs. Native INR entry/exit remains
 paise-native and paper-only.
+
+### Displayed wallet reconciliation
+The dashboard shows the same reconciliation data as `/api/wallet`: wallet
+versus ledger, wallet versus the legacy account mirror, realised P&L versus
+closed positions (including TDS), open marks, NAV and expected NAV. Native INR
+positions are displayed from `entry_price_paise`, never a converted guess.

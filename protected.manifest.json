@@ -15,11 +15,11 @@
     "docs/STRATEGY_SPECIFICATION.md": "d5da25fa1bd83f3e11bf0fe5e90bc58252ce5cf3c7205fd0e604cc44354552e3",
     "docs/EXECUTION_SPECIFICATION.md": "395517200f14caed73841cf5600eaabc9eccc66bca937ee699569adfee8b4e24",
     "docs/INSTRUMENT_UNIVERSE.md": "9a0699f504cbf8a73d61740272608f38fda5e6afe838061388a3ff9e149dfe20",
-    "docs/DATA_INTEGRITY.md": "4b65e3bc1b6dcbd6c43d9ebb70a4c6d7a8cb42f215e1393b9a2acedf1fb6441a",
+    "docs/DATA_INTEGRITY.md": "7bc839bad00e856f8f26368a0367b3e82c6269ec415a1a284166011129da95ec",
     "app/static/favicon.svg": "dd39477830f739e817751585e89432e7acb499514a5ef4b27cd21c9717d39755",
     "app/static/logo.svg": "503b76ab1f487f2c6b954516a86c74ffc169521121541c4f265d2ace2e75e8fd",
-    "app/static/style.css": "e9402d87717b92febe76cfb9c6f4440b062f6ea05d33787d680eefcb31e2df6c",
-    "app/static/app.js": "c051496e12ed9b5c0db3948774a964764c6de54320b6c12d1c9ff8de4cea5a26",
-    "app/templates/index.html": "2e80550c1eef81d0294b9542923a0340ca1f375410d4bad4b18b298042d2e55f"
+    "app/static/style.css": "477c9f22d625d2381051d75a61e173496412c805a9d9cd8b23c3512a3340acda",
+    "app/static/app.js": "e8e969772df68fc231e7889cdca62ab1b2159bbf0ed0b384aca04cdde598a9b2",
+    "app/templates/index.html": "433776e7c2091d9625302aa7409b9c5c330ccc9bd3c088c69b7a6d0ba7569e68"
   }
 }

@@ -1006,3 +1006,13 @@ tbody tr:hover {
 .card[data-state="RANGE"] { border-left: 3px solid #58a6ff; }
 .card[data-state="HIGH_VOLATILITY"] { border-left: 3px solid #d29922; }
 .card[data-state="NEUTRAL"] { border-left: 3px solid #6e7681; }
+
+.pill.live {
+  color: var(--emerald);
+  border-color: rgba(0, 245, 160, 0.35);
+}
+
+.pill.crimson {
+  color: var(--crimson);
+  border-color: rgba(255, 77, 109, 0.4);
+}

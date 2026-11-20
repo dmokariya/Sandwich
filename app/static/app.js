@@ -547,6 +547,120 @@
     return formatMicro(row.amount_micro_usdt) + " USDT";
   }
 
+  function formatPaise(value) {
+    if (value == null || value === "") { return "—"; }
+    var raw = String(value);
+    var negative = raw.charAt(0) === "-";
+    if (negative) { raw = raw.slice(1); }
+    if (!/^[0-9]+$/.test(raw)) { return "—"; }
+    while (raw.length < 3) { raw = "0" + raw; }
+    var whole = raw.slice(0, raw.length - 2);
+    var fraction = raw.slice(raw.length - 2);
+    return (negative ? "-" : "") + whole + "." + fraction;
+  }
+
+  function formatAtomic(units, currency) {
+    if (units == null || units === "") { return "—"; }
+    var code = String(currency || "").toUpperCase();
+    if (code === "INR") { return "₹" + formatPaise(units); }
+    if (code === "USDT" || code === "USD" || code === "USDC" ||
+        code === "FDUSD") {
+      return exactMicro(units) + " " + code;
+    }
+    var raw = String(units);
+    var negative = raw.charAt(0) === "-";
+    if (negative) { raw = raw.slice(1); }
+    if (!/^[0-9]+$/.test(raw)) { return "—"; }
+    while (raw.length < 9) { raw = "0" + raw; }
+    var whole = raw.slice(0, raw.length - 8);
+    var fraction = raw.slice(raw.length - 8).replace(/0+$/, "");
+    return (negative ? "-" : "") + whole +
+      (fraction ? "." + fraction : "") + " " + code;
+  }
+
+  function walletAmount(row) {
+    var code = String(row.currency || "").toUpperCase();
+    var value = row.delta_units;
+    if (code === "INR") {
+      return formatPaise(value) + " INR";
+    }
+    if (code === "USDT" || code === "USD" || code === "USDC" ||
+        code === "FDUSD") {
+      return exactMicro(value) + " " + code;
+    }
+    return formatAtomic(value, code);
+  }
+
+  function renderWallet(payload) {
+    var wallet = payload || {};
+    var recon = wallet.reconciliation || {};
+    var ok = recon.reconciled === true;
+    var pill = byId("recon-pill");
+    if (pill) {
+      pill.textContent = ok ? "RECONCILED" : "MISMATCH";
+      pill.className = "pill " + (ok ? "live" : "crimson");
+    }
+    var micro = function (value) {
+      return value == null ? "—" : formatMicro(value) + " USDT";
+    };
+    var issues = (recon.ledger_issues || []).length;
+    var missing = (recon.marks_missing || []);
+    fillTable("wallet-recon-body", [
+      ["Wallet cash", micro(recon.wallet_cash_micro_usdt)],
+      ["Legacy account mirror", micro(recon.account_cash_micro_usdt)],
+      ["Account difference", micro(recon.account_difference_micro_usdt)],
+      ["Initial capital", micro(recon.initial_capital_micro_usdt)],
+      ["Realised P&L", micro(recon.realised_pnl_micro_usdt)],
+      ["Closed-position P&L", micro(recon.closed_position_pnl_micro_usdt)],
+      ["TDS reserve", micro(recon.tds_reserved_micro_usdt)],
+      ["Open unrealised", micro(recon.unrealised_contribution_micro_usdt)],
+      ["Open spot inventory", micro(recon.open_spot_inventory_micro_usdt)],
+      ["Open entry costs", micro(recon.open_position_entry_fees_micro_usdt)],
+      ["Open funding", micro(recon.open_funding_micro_usdt)],
+      ["NAV", micro(recon.nav_micro_usdt)],
+      ["Expected NAV", micro(recon.expected_nav_micro_usdt)],
+      ["NAV difference", micro(recon.nav_difference_micro_usdt)],
+      ["Missing marks", missing.length ? missing.join(", ") : "none"],
+      ["Duplicate scores", recon.duplicate_scores == null
+        ? "—" : recon.duplicate_scores],
+      ["Ledger issues", issues]
+    ]);
+
+    var balances = wallet.balances || [];
+    text("wallet-count", balances.length);
+    fillTable("wallet-balances-body", balances.map(function (row) {
+      return [row.exchange, row.currency, formatAtomic(row.holding_units,
+        row.currency), formatAtomic(row.available_units, row.currency)];
+    }));
+
+    var ledger = wallet.ledger || [];
+    text("wallet-ledger-count", ledger.length);
+    fillTable("wallet-ledger-body", ledger.map(function (row) {
+      return [row.entry_type, row.exchange + ":" + row.currency,
+        walletAmount(row), formatAtomic(row.units_after, row.currency),
+        row.reference || "—", formatWhen(row.created_at)];
+    }));
+  }
+
+  function renderFeedScopes(telemetryPayload) {
+    var feed = (telemetryPayload && telemetryPayload.feed) || {};
+    var scope = feed.subscriptions || {};
+    var channels = scope.channels || {};
+    var purposes = {
+      "v2/ticker": "Ticker quotes, scan and fallback books",
+      "l2_updates": "Depth for execution-critical symbols",
+      "candlestick_5m": "Closed five-minute bars"
+    };
+    fillTable("feed-scope-body", Object.keys(channels).sort().map(function (name) {
+      return [name, channels[name], purposes[name] || "—"];
+    }));
+    var pill = byId("feed-scope-pill");
+    if (pill) {
+      pill.textContent = "L2 " + (scope.l2_symbols == null ? "—" : scope.l2_symbols) +
+        " / TICKER " + (scope.ticker_symbols == null ? "—" : scope.ticker_symbols);
+    }
+  }
+
   function renderPositions(positions) {
     text("position-count", positions.length);
     var body = byId("positions-body");
@@ -555,9 +669,15 @@
     positions.forEach(function (row) {
       var tr = document.createElement("tr");
       var windowInfo = row.window || {};
+      var entry = row.native_inr
+        ? formatPaise(row.entry_price_paise) + " INR"
+        : formatMicro(row.entry_price_micro_usdt) + " USDT";
+      var leg = row.native_inr
+        ? (row.instrument_class || "SPOT") + " · INR"
+        : row.option_type;
       var cells = [
-        row.reference, row.strategy_id, row.option_type, row.underlying,
-        row.status, row.quantity, formatMicro(row.entry_price_micro_usdt)
+        row.reference, row.strategy_id, leg, row.underlying,
+        row.status, row.quantity, entry
       ];
       cells.forEach(function (value) {
         var td = document.createElement("td");
@@ -804,7 +924,9 @@
     renderRisk(payload.risk || {});
     renderLedger(payload.ledger || {});
     renderFinance(payload.finance || {});
+    renderWallet(payload.wallet || {});
     renderTelemetry(payload.telemetry);
+    renderFeedScopes(payload.telemetry);
     if (payload.intelligence) {
       renderCapabilities(payload.intelligence.capabilities || []);
       if (!payload.telemetry) {

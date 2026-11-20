@@ -263,6 +263,39 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn("json", response.headers["Content-Type"])
 
+    def test_wallet_and_native_inr_position_are_visible(self):
+        from app.domain import venues, wallet
+        from app.engine import bootstrap
+        bootstrap.ensure_account(self.conn)
+        wallet.ensure_wallets(self.conn)
+        wallet.ensure_inr_allocation(self.conn, venues.DELTA)
+        wallet.sync_account_mirror(self.conn, 8_850)
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, status, quantity, contract_multiplier,"
+            " entry_price_paise, metadata_json)"
+            " VALUES ('inr-p','inr-t','DELTA_INDIA','BTC_INR','BTC','SPOT',"
+            " 'INR','OPEN',1,10000,640000000,?)",
+            (json.dumps({"strategy_id": "STRAT-01", "regime_id": "REG-01"}),))
+        position = self.ctx.positions()["positions"][0]
+        self.assertTrue(position["native_inr"])
+        self.assertEqual(position["entry_price_paise"], 640000000)
+        self.assertIsNone(position["entry_price_micro_usdt"])
+
+        payload = self.ctx.dashboard()
+        self.assertIn("wallet", payload)
+        wallet_payload = payload["wallet"]
+        self.assertTrue(any(
+            row["exchange"] == venues.DELTA and row["currency"] == "INR"
+            and row["holding_units"] == 100_000_000
+            for row in wallet_payload["balances"]))
+        recon = wallet_payload["reconciliation"]
+        for key in ("reconciled", "nav_micro_usdt", "expected_nav_micro_usdt",
+                    "nav_difference_micro_usdt", "tds_reserved_micro_usdt",
+                    "marks_missing", "duplicate_scores"):
+            self.assertIn(key, recon)
+
     def test_reference_rate_falls_back_when_config_missing(self):
         self.conn.execute(
             "DELETE FROM system_config WHERE config_key = ?",
@@ -284,6 +317,10 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("telemetry", payload)
         self.assertEqual(payload["telemetry"]["feed"]["status"], "OFFLINE")
         self.assertEqual(payload["telemetry"]["events"], [])
+        self.assertIn("subscriptions",
+                      payload["telemetry"]["feed"])
+        self.assertEqual(
+            payload["telemetry"]["feed"]["subscriptions"]["l2_symbols"], 0)
 
     def test_telemetry_status_is_read_only_and_exact(self):
         from app.engine import bootstrap

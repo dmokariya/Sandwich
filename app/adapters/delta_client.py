@@ -650,23 +650,39 @@ class DeltaPublicClient:
         return tuple(candle for candle in candles if _is_closed(candle))
 
 
-def build_subscription(channels: Iterable[str],
-                       symbols: Iterable[str]) -> str:
+def build_subscription(
+        channels: Iterable[str], symbols: Iterable[str],
+        channel_symbols: Optional[Mapping[str, Iterable[str]]] = None) -> str:
+    """Build one public subscribe frame.
+
+    ``channel_symbols`` lets a channel carry a narrower symbol set than the
+    union of all subscriptions. Ticker and candle channels can stay broad while
+    the high-volume L2 channel is limited to execution-critical symbols.
+    """
     channel_list = []
     for channel in channels:
         assert_public_channel(channel)
-        channel_list.append({"name": channel})
+        channel_list.append(str(channel))
     symbol_list = [assert_symbol(symbol) for symbol in symbols]
     if not channel_list or not symbol_list:
         raise ReadOnlyViolation("subscription needs public channels and symbols")
+    payload = []
+    for channel in channel_list:
+        scoped = symbol_list
+        if channel_symbols is not None and channel in channel_symbols:
+            scoped = [assert_symbol(symbol)
+                      for symbol in channel_symbols[channel]]
+            if not scoped:
+                raise ReadOnlyViolation(
+                    "channel {0} has no scoped symbols".format(channel))
+        if not scoped:
+            continue
+        payload.append({"name": channel, "symbols": scoped})
+    if not payload:
+        raise ReadOnlyViolation("subscription has no scoped symbols")
     return json.dumps({
         "type": "subscribe",
-        "payload": {
-            "channels": [
-                {"name": item["name"], "symbols": symbol_list}
-                for item in channel_list
-            ]
-        },
+        "payload": {"channels": payload},
     }, separators=(",", ":"))
 
 
@@ -856,10 +872,15 @@ class DeltaWebSocketFeed:
     def __init__(self, channels: Iterable[str], symbols: Iterable[str],
                  connection: Any = None,
                  connector: Optional[Callable[..., Any]] = None,
-                 on_event: Optional[Callable[[Any], None]] = None) -> None:
+                 on_event: Optional[Callable[[Any], None]] = None,
+                 channel_symbols: Optional[
+                     Mapping[str, Iterable[str]]] = None) -> None:
         self.channels = tuple(assert_public_channel(channel)
                               for channel in channels)
         self.symbols = tuple(assert_symbol(symbol) for symbol in symbols)
+        self.channel_symbols = {
+            str(channel): tuple(assert_symbol(symbol) for symbol in scoped)
+            for channel, scoped in (channel_symbols or {}).items()}
         if not self.channels or not self.symbols:
             raise ReadOnlyViolation("feed needs public channels and symbols")
         self._connection = connection
@@ -872,7 +893,8 @@ class DeltaWebSocketFeed:
         self._pending_candles: Dict[str, Candle] = {}
 
     def subscription(self) -> str:
-        return build_subscription(self.channels, self.symbols)
+        return build_subscription(
+            self.channels, self.symbols, self.channel_symbols or None)
 
     def connect(self) -> Any:
         if self._connection is None:
