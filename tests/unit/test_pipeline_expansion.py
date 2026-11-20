@@ -342,6 +342,45 @@ class UnderlyingIndependenceTests(unittest.TestCase):
         self.assertIn("liquidation_price_micro_usdt",
                       direct[0].direct_parent.exit_metadata)
 
+    def test_directional_assessment_entry_path_takes_trade(self):
+        self.seed("SOLUSD", "SOL", 0, "PERP")
+        sol_ticker = Ticker(
+            symbol="SOLUSD", mark_price_micro_usdt=100_000_000,
+            index_price_micro_usdt=100_000_000,
+            best_bid_micro_usdt=99_990_000, best_ask_micro_usdt=100_010_000,
+            timestamp=now().strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            funding_rate_e8=10_000,
+            turnover_24h_micro_usdt=20_000_000_000_000,
+            open_interest_micro_usdt=3_000_000_000_000,
+            bid_size_contracts=1_000, ask_size_contracts=1_000)
+        books = {"SOLUSD": matcher.OrderBook(
+            "SOLUSD", bids=(matcher.BookLevel(99_990_000, 1_000),),
+            asks=(matcher.BookLevel(100_010_000, 1_000),))}
+        resolver = pipeline.ForwardProposalResolver(
+            self.conn, tickers={"SOLUSD": sol_ticker})
+        resolver.current_time_utc = now()
+        # Non-triggering mock: trigger.triggered() returns False
+        untriggered = triggers.TriggerSpec(("fail",), (lambda view: False,))
+        assessment = SimpleNamespace(
+            state=intelligence.BULLISH, confidence=70,
+            direction="CALL", observations=(), indicators={},
+            candle_open_at="2026-11-20T12:05:00.000Z",
+            compatible_strategies=("STRAT-01", "STRAT-03"))
+        with mock.patch.object(pipeline.triggers, "trigger_for",
+                               return_value=untriggered):
+            proposals = resolver.resolve_candidate_proposals(
+                regime(), books,
+                sentinel.OracleState(100_100_000, 100_000_000, Decimal("1")),
+                ["STRAT-01"],
+                market_views={"SOL": SimpleNamespace()},
+                assessments={"SOL": assessment},
+                regime_by_underlying={"SOL": regime()},
+                underlying_filter="SOL")
+        direct = [p for p in proposals if p.strategy_id == "STRAT-01"]
+        self.assertEqual(len(direct), 1)
+        self.assertEqual(direct[0].entry_path, "ASSESSMENT")
+        self.assertEqual(direct[0].snapshot.instrument_class, "PERP")
+
 
 class SignalIdentityTests(unittest.TestCase):
     def test_signal_key_is_stable_and_trade_ids_are_unique_per_bar(self):

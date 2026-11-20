@@ -22,6 +22,7 @@ crypto-baseline ADR register with ten binding decisions.
 | ADR-010 | Depth-aware synthetic slippage | Accepted / locked |
 | ADR-011 | Net-P&L outcomes and observational statistics | Classification superseded by ADR-012; observation/atomic-learning retained |
 | ADR-012 | Economic R-multiple classifier and technical triggers | Accepted / locked |
+| ADR-023 | Delta-first execution focus and candle assessment pathway | Accepted |
 
 ---
 
@@ -640,3 +641,17 @@ Strategy-instrument combinations need 30+ observations, 5+ days, positive
 after-cost expectancy, OOS evidence and a Bonferroni-style z threshold. Passing
 sets a diagnostic lifecycle flag only; sizing, eligibility and Sentinel remain
 untouched.
+
+## ADR-023 — Delta-First Execution Focus and Candle Assessment Pathway
+
+**Status:** Accepted (2026-11-20, owner instruction).
+
+Execution priority is focused on Delta Exchange India. The initial active
+trading universe comprises Delta's verified options (BTC, ETH), perpetuals
+(BTCUSD, ETHUSD, SOLUSD, XRPUSD), and spot pairs (BTC_INR, ETH_INR, SOL_INR,
+XRP_INR). Directional candle assessment directly suggests and dispatches paper
+candidates when 5m closed-bar trend is recognized, with perpetual and spot
+execution fallbacks when option ladders are illiquid. Trades accumulate forward
+experience (+10 on win, -5 on loss) to evaluate empirical promotion/demotion.
+All execution remains paper-only against live public order books prior to any
+live-routing amendment.

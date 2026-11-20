@@ -4,6 +4,10 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — CANDLE ASSESSMENT EXECUTION & SPOT CONVERSION
+- `app/engine/pipeline.py`: Enabled directional assessment entry pathway (`_assessment_entry`) to convert candle trend assessments into paper candidates for compatible strategies; added spot turnover floor and INR ticker turnover conversion.
+- `tests/unit/test_pipeline_expansion.py`: Added acceptance test for directional assessment entry path.
+
 ## 2026-11-20 — ACTIVE ENGINE: DIRECTIONAL INTELLIGENCE, CLASSES, EXITS, CAPACITY
 
 Owner amendment **2.0.0**. The engine now evaluates every authorised underlying

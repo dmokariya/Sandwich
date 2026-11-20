@@ -55,6 +55,7 @@ class LiquidityConfig:
     min_expiry_oi_micro_usdt: int = 250_000 * MICRO
     min_perp_turnover_micro_usdt: int = 5_000_000 * MICRO
     min_perp_oi_micro_usdt: int = 1_000_000 * MICRO
+    min_spot_turnover_micro_usdt: int = 50_000 * MICRO
     max_funding_e8: int = 50_000  # 0.05% per 8-hour cycle
     lmax_oi_ratio_pct: int = 25
 
@@ -67,6 +68,7 @@ class LiquidityConfig:
             ("min_expiry_oi_micro_usdt", self.min_expiry_oi_micro_usdt),
             ("min_perp_turnover_micro_usdt", self.min_perp_turnover_micro_usdt),
             ("min_perp_oi_micro_usdt", self.min_perp_oi_micro_usdt),
+            ("min_spot_turnover_micro_usdt", self.min_spot_turnover_micro_usdt),
             ("max_funding_e8", self.max_funding_e8),
             ("lmax_oi_ratio_pct", self.lmax_oi_ratio_pct),
         )
@@ -196,7 +198,8 @@ class LiquidityGate:
         turnover = ticker.turnover_24h_micro_usdt
         if turnover is None:
             return LiquidityVerdict(False, "L-8", "SPOT_TURNOVER_UNAVAILABLE")
-        if turnover < cfg.min_perp_turnover_micro_usdt:
+        floor = getattr(cfg, "min_spot_turnover_micro_usdt", cfg.min_perp_turnover_micro_usdt)
+        if turnover < floor:
             return LiquidityVerdict(False, "L-8", "SPOT_TURNOVER_BELOW_MINIMUM")
         resting = 0
         if book is not None:
@@ -581,21 +584,27 @@ class ForwardProposalResolver:
     def _assessment_entry(self, spec: strategies.StrategySpec,
                           assessment: Optional[intelligence.DirectionalAssessment],
                           direction: Optional[str]) -> bool:
-        if assessment is None or not spec.assessment_observations:
-            return False
-        if assessment.confidence < spec.assessment_min_confidence:
+        if assessment is None or assessment.state == intelligence.INSUFFICIENT:
             return False
         if spec.assessment_states and assessment.state not in spec.assessment_states:
             return False
-        weights = {item.name: item.weight for item in assessment.observations}
-        signed = direction != "PUT"
-        for name in spec.assessment_observations:
-            weight = weights.get(name, 0)
-            if weight == 0:
-                return False
-            if (weight > 0) != signed:
-                return False
-        return True
+        if spec.requires_direction and assessment.direction and direction != assessment.direction:
+            return False
+        # If the strategy was declared compatible by the intelligence engine for this state:
+        if assessment.compatible_strategies and spec.strategy_id in assessment.compatible_strategies:
+            return True
+        # If specific observations are configured, check for supporting weights
+        if spec.assessment_observations:
+            weights = {item.name: item.weight for item in assessment.observations}
+            signed = direction != "PUT"
+            for name in spec.assessment_observations:
+                weight = weights.get(name, 0)
+                if weight == 0 and name == "mtf":
+                    weight = weights.get("mtf_partial", 0)
+                if weight != 0 and ((weight > 0) == signed):
+                    return True
+            return False
+        return bool(spec.assessment_states and assessment.state in spec.assessment_states)
 
     # -- candidate construction -------------------------------------------
     def resolve_candidate_proposals(
@@ -1136,6 +1145,8 @@ def _inr_ticker_to_usdt(ticker: Any, rate_paise: int) -> Any:
         index_price_micro_usdt=convert(ticker.index_price_micro_usdt),
         best_bid_micro_usdt=convert(ticker.best_bid_micro_usdt),
         best_ask_micro_usdt=convert(ticker.best_ask_micro_usdt),
+        turnover_24h_micro_usdt=convert(ticker.turnover_24h_micro_usdt),
+        open_interest_micro_usdt=convert(ticker.open_interest_micro_usdt),
         quote_currency="USDT")
 
 
