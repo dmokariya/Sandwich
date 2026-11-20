@@ -4,6 +4,25 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — OWNER AMENDMENT: HIGH_VOLATILITY FOR REG-01 DIRECTIONAL STRATEGIES
+
+- `app/domain/strategies.py`: `STRAT-01`, `STRAT-03`, `STRAT-12`, `STRAT-15`,
+  `STRAT-18` and `STRAT-20` now also accept the `HIGH_VOLATILITY` assessment
+  state. Their REG-01 eligibility, triggers and risk limits are unchanged; the
+  state veto was the only change. `STRAT-05` remains `RANGE`/`NEUTRAL` only
+  because high volatility contradicts its credit-spread thesis.
+- `STRATEGY_SPECIFICATION.md`: the assessment-entry table now records the
+  widened states.
+- Reason: the G7 continuity ladder maps ADX 20–25 bars to REG-01 while the
+  directional intelligence labels ATR-percentile ≥85 bars `HIGH_VOLATILITY`.
+  No strategy was both REG-01-eligible and `HIGH_VOLATILITY`-compatible, so the
+  engine produced zero strategy signals and zero candidates for the whole
+  high-volatility session.
+- `tests/unit/test_strategies.py`: pins the widened set and the STRAT-05
+  exclusion.
+
+---
+
 ## 2026-11-20 — EXECUTION MATH, COST GATE AND SEPARATE WALLET MIRRORS
 
 - `app/engine/pipeline.py`: direct (perp/spot/INR) stop, target and liquidation

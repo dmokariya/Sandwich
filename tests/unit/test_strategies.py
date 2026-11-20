@@ -52,6 +52,20 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(st.StrategyError):
             spec.validate()
 
+    def test_reg01_directional_strategies_accept_high_volatility(self) -> None:
+        widened = ("STRAT-01", "STRAT-03", "STRAT-12", "STRAT-15",
+                   "STRAT-18", "STRAT-20")
+        for strategy_id in widened:
+            spec = st.get_strategy(strategy_id)
+            self.assertIn("REG-01", spec.eligible_regimes)
+            self.assertIn("HIGH_VOLATILITY", spec.assessment_states,
+                          strategy_id)
+        # The range credit spread is deliberately not widened: high
+        # volatility contradicts its thesis.
+        self.assertNotIn(
+            "HIGH_VOLATILITY",
+            st.get_strategy("STRAT-05").assessment_states)
+
     def test_directional_variants_resolve(self) -> None:
         for strategy_id, expected in (("STRAT-15", "PUT"), ("STRAT-16", "PUT"),
                                       ("STRAT-19", "PUT"), ("STRAT-20", "PUT")):

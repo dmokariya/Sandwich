@@ -174,9 +174,9 @@ Each strategy now declares three things the engine consumes:
 
 | ID | Classes | Stop | Target | Trail | Assessment entry |
 |---|---|---|---|---|---|
-| STRAT-01 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BULLISH 60, ema_stack + mtf |
+| STRAT-01 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BULLISH/HIGH_VOLATILITY 60, ema_stack + mtf |
 | STRAT-02 | OPTION, PERP, SPOT | 0.20 | 0.40 | arm 0.25 / 0.12 | BEARISH 60, ema_stack + mtf |
-| STRAT-03 | OPTION | 0.40 | 0.50 | — | BULLISH 55, ema_short + macd |
+| STRAT-03 | OPTION | 0.40 | 0.50 | — | BULLISH/HIGH_VOLATILITY 55, ema_short + macd |
 | STRAT-04 | OPTION | 0.40 | 0.50 | — | BEARISH 55, ema_short + macd |
 | STRAT-05 | OPTION | 0.833 | 0.233 | — | range/neutral filter |
 | STRAT-06 | OPTION | 0.833 | 0.233 | — | range/neutral filter |
@@ -185,15 +185,15 @@ Each strategy now declares three things the engine consumes:
 | STRAT-09 | OPTION | 0.18 | 0.30 | — | HIGH_VOLATILITY filter |
 | STRAT-10 | OPTION | 0.25 | 0.40 | — | HIGH_VOLATILITY filter |
 | STRAT-11 | OPTION | 1.00 | 0.50 | — | RANGE filter |
-| STRAT-12 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BULLISH 50, vwap + ema_short |
+| STRAT-12 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BULLISH/HIGH_VOLATILITY 50, vwap + ema_short |
 | STRAT-13 | OPTION, PERP, SPOT | 0.20 | 0.35 | arm 0.20 / 0.10 | BEARISH 50, vwap + ema_short |
 | STRAT-14 | OPTION | 0.20 | 0.25 | — | RANGE filter |
-| STRAT-15 | OPTION, PERP | 0.25 | 0.50 | — | directional 55, breakout |
+| STRAT-15 | OPTION, PERP | 0.25 | 0.50 | — | directional/high-vol 55, breakout |
 | STRAT-16 | OPTION | 0.35 | 0.45 | — | HIGH_VOLATILITY filter |
 | STRAT-17 | OPTION | 0.50 | 0.60 | — | BEARISH 55, breakdown + volume |
-| STRAT-18 | OPTION | 0.50 | 0.60 | — | BULLISH 55, breakout + volume |
+| STRAT-18 | OPTION | 0.50 | 0.60 | — | BULLISH/HIGH_VOLATILITY 55, breakout + volume |
 | STRAT-19 | OPTION | 0.30 | 0.35 | — | range/high-vol filter |
-| STRAT-20 | OPTION, PERP | 0.12 | 0.15 | — | directional 50, volume |
+| STRAT-20 | OPTION, PERP | 0.12 | 0.15 | — | directional/high-vol 50, volume |
 
 ### Entry correctness
 
