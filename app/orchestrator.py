@@ -470,9 +470,17 @@ class Orchestrator:
                 symbol: (len(self.rings[symbol].bars())
                          if symbol in self.rings else 0)
                 for symbol in self.symbols}
-            warmup = bool(self.symbols) and all(
+            # Warm-up is a health statement about the primary execution
+            # underlyings, not about every dynamically discovered symbol that
+            # may still be hydrating in the background.
+            primary_symbols = [
+                symbol for symbol in universe.PERPETUAL_SYMBOLS.values()
+                if symbol in self.symbols]
+            if not primary_symbols:
+                primary_symbols = [self.primary_symbol]
+            warmup = all(
                 ring_counts.get(symbol, 0) >= regimes.WARMUP_BARS
-                for symbol in self.symbols)
+                for symbol in primary_symbols)
             open_positions = int(self.conn.execute(
                 "SELECT COUNT(DISTINCT trade_id) FROM positions"
                 " WHERE status <> 'CLOSED'").fetchone()[0])

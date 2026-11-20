@@ -162,3 +162,9 @@ A one-time 10,00,000 INR paper allocation is recorded as
 `INITIAL_INR_ALLOCATION`. It is internal simulated capital, never a real
 deposit. Wallet reconciliation includes its USDT-equivalent value in the
 initial capital and verifies the full NAV identity.
+
+### Fill-anchored exit plans
+A direct position's stop and target are checked against the actual fill. If
+slippage moves a long fill above its planned target, both levels are shifted by
+the same planned distances so the position cannot be classified as a winner at
+entry. This is covered by `FillAnchoredPlanTests`.

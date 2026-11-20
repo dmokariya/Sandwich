@@ -733,3 +733,40 @@ class NativeInrExitTests(unittest.TestCase):
         finally:
             conn.close()
             raw.cleanup()
+
+
+class FillAnchoredPlanTests(unittest.TestCase):
+    def test_slippage_cannot_put_target_below_a_long_fill(self):
+        raw = tempfile.TemporaryDirectory()
+        conn = db.initialise(pathlib.Path(raw.name) / "sandwich.db")
+        bootstrap.ensure_account(conn)
+        try:
+            mark = 100_000_000
+            parent = direct.DirectParent(
+                parent_trade_id="slippage-plan", strategy_id="STRAT-01",
+                regime_id="REG-01",
+                leg=direct.DirectLeg(
+                    instrument_symbol="BTCUSD", underlying="BTC",
+                    instrument_class="PERP", side="BUY", quantity=1,
+                    contract_multiplier_e8=100_000, lot_size=1,
+                    book=matcher.OrderBook(
+                        "BTCUSD",
+                        bids=(matcher.BookLevel(99_000_000, 1_000),),
+                        asks=(matcher.BookLevel(103_000_000, 1_000),)),
+                    mark_micro_usdt=mark),
+                margin_required_micro_usdt=10 * MICRO,
+                r_contract_micro_usdt=100 * MICRO,
+                r_plan_micro_usdt=1 * MICRO,
+                stop_price_micro_usdt=99_000_000,
+                target_price_micro_usdt=101_000_000)
+            result = direct.execute_direct(conn, parent)
+            metadata = json.loads(conn.execute(
+                "SELECT metadata_json FROM positions WHERE trade_id='slippage-plan'"
+            ).fetchone()[0])
+            self.assertGreater(metadata["target_price_micro_usdt"],
+                               result.fill.fill_price_micro_usdt)
+            self.assertLess(metadata["stop_price_micro_usdt"],
+                            result.fill.fill_price_micro_usdt)
+        finally:
+            conn.close()
+            raw.cleanup()

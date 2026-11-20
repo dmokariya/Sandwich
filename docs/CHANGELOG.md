@@ -1267,3 +1267,8 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 - INR allocation is idempotent and included in capital reconciliation; the legacy account mirror is synchronized to the full wallet cash valuation at boot.
 - Bullish Delta strategies STRAT-01/STRAT-12 now prefer native INR spot when an INR pair is available, so the INR path can actually be exercised instead of always being shadowed by a liquid option/perpetual.
 - Reconciliation now checks wallet-vs-ledger, wallet-vs-account, realised score vs closed-position P&L, open-position marks, NAV identity and duplicate scores.
+
+## 2026-11-20 — EXIT-PLAN CORRECTION AND WARM-UP HEALTH
+- Stop and target prices for direct instruments are now anchored to the actual depth-aware fill, not only the pre-trade mark. Depth slippage can no longer place a long target below its fill (which caused false `PROFIT_TARGET` exits at a loss).
+- Telemetry warm-up now reports the primary execution underlyings rather than every dynamically discovered symbol still hydrating in the background.
+- Added a regression test for slippage-anchored exit plans.

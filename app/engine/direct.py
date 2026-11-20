@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, replace, replace
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -387,6 +387,34 @@ def _signal_insert(conn: sqlite3.Connection, parent: DirectParent) -> None:
          parent.parent_trade_id, parent.leg.instrument_class, _now_iso()))
 
 
+def _plan_for_fill(parent: DirectParent, fill: DirectFill) -> DirectParent:
+    """Keep stop/target on the correct side of the actual fill.
+
+    Prices are planned from the mark before matching. Depth slippage can move a
+    long fill above its target or a short fill below its target, which would
+    make the position manager close it immediately as a false target. Preserve
+    the planned distances but anchor them to the fill.
+    """
+    mark = parent.leg.mark_micro_usdt
+    fill_price = fill.fill_price_micro_usdt
+    stop_distance = abs(mark - parent.stop_price_micro_usdt)
+    target_distance = abs(parent.target_price_micro_usdt - mark)
+    if parent.leg.side == "BUY":
+        stop = min(parent.stop_price_micro_usdt, fill_price - stop_distance)
+        target = max(parent.target_price_micro_usdt,
+                     fill_price + target_distance)
+        stop = max(1, stop)
+    else:
+        stop = max(parent.stop_price_micro_usdt, fill_price + stop_distance)
+        target = min(parent.target_price_micro_usdt,
+                     max(1, fill_price - target_distance))
+    if (stop == parent.stop_price_micro_usdt
+            and target == parent.target_price_micro_usdt):
+        return parent
+    return replace(parent, stop_price_micro_usdt=stop,
+                   target_price_micro_usdt=target)
+
+
 def _execute_inr(conn: sqlite3.Connection, parent: DirectParent,
                  config: DirectConfig, fill: DirectFill) -> DirectResult:
     """Native INR spot entry: paise notional, INR wallet debit."""
@@ -484,6 +512,7 @@ def execute_direct(conn: sqlite3.Connection, parent: DirectParent,
     cfg.validate()
     parent.validate()
     fill = _build_fill(parent.leg, cfg)
+    parent = _plan_for_fill(parent, fill)
     if parent.settlement_currency == "INR":
         return _execute_inr(conn, parent, cfg, fill)
     leg = parent.leg
