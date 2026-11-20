@@ -430,6 +430,7 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
                             / Decimal(rate_paise)).quantize(Decimal("1")))
 
     open_unrealized = 0
+    open_option_unrealized = 0
     open_spot_mark = 0
     open_entry_fees = 0
     open_count = 0
@@ -478,8 +479,10 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
         else:
             entry = int(entry_micro or 0)
             sign = 1 if side == "BUY" else -1
-            open_unrealized += sign * int(
+            contribution = sign * int(
                 (Decimal(mark - entry) * unit).quantize(Decimal("1")))
+            open_unrealized += contribution
+            open_option_unrealized += contribution
         open_unrealized -= int(funding_micro or 0)
 
     closed_pnl = int(conn.execute(
@@ -491,7 +494,7 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
     duplicate_scores = int(conn.execute(
         "SELECT COUNT(*) FROM (SELECT trade_id FROM score_events"
         " GROUP BY trade_id HAVING COUNT(*) > 1)").fetchone()[0])
-    nav = wallet_cash + open_spot_mark + open_unrealized
+    nav = wallet_cash + open_spot_mark + open_option_unrealized
     expected_nav = initial + closed_pnl - open_entry_fees + open_unrealized
     return {
         "wallet_cash_micro_usdt": wallet_cash,

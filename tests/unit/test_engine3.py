@@ -585,6 +585,15 @@ class NativeInrSpotTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(tuple(row), ("INR", result.fill.fill_price_micro_usdt,
                                           None))
+            open_ticker = Ticker(
+                symbol=symbol, mark_price_micro_usdt=mark * 10_000,
+                index_price_micro_usdt=mark * 10_000,
+                best_bid_micro_usdt=mark * 10_000 - 1_000_000,
+                best_ask_micro_usdt=mark * 10_000 + 1_000_000,
+                timestamp="2026-11-20T12:00:00.000Z")
+            open_recon = wallet.reconciliation(
+                conn, 8_850, {symbol: open_ticker})
+            self.assertTrue(open_recon["reconciled"], open_recon)
             close = direct.settle_direct(
                 conn, "inr-1", 650_000_000, exit_reason="PROFIT_TARGET")
             self.assertGreater(close.net_realized_pnl_micro_usdt, 0)
