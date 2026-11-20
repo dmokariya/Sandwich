@@ -607,16 +607,21 @@ class NativeInrSpotTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM score_events WHERE trade_id='inr-1'"
             ).fetchone()[0], 1)
             wallet_total = wallet.cash_usdt_micro(conn, 8_850)
-            account = conn.execute(
-                "SELECT balance_micro_usdt FROM account_balances"
-                " WHERE account_id='PAPER_TRADING_MAIN'").fetchone()[0]
-            self.assertEqual(wallet_total, account)
+            self.assertGreater(wallet_total, 0)
+            report = wallet.reconciliation(conn, 8_850)
+            self.assertTrue(report["reconciled"], report)
+            self.assertEqual(report["wallet_cash_micro_usdt"], wallet_total)
+            self.assertEqual(report["account_cash_micro_usdt"],
+                             report["usdt_cash_micro_usdt"])
+            self.assertEqual(report["account_inr_paise"],
+                             report["inr_cash_paise"])
             conn.close()
             conn = db.initialise(path)
             self.assertEqual(conn.execute(
                 "SELECT status FROM positions WHERE trade_id='inr-1'"
             ).fetchone()[0], "CLOSED")
-            self.assertEqual(wallet.cash_usdt_micro(conn, 8_850), account)
+            self.assertEqual(wallet.cash_usdt_micro(conn, 8_850),
+                             report["wallet_cash_micro_usdt"])
             self.assertTrue(wallet.reconciliation(conn, 8_850)["reconciled"])
         finally:
             conn.close()

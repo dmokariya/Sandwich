@@ -36,15 +36,15 @@ def regime(regime_id="REG-01"):
 
 def book(symbol=SYMBOL):
     return matcher.OrderBook(
-        symbol, bids=(matcher.BookLevel(9_900, 1_000),),
-        asks=(matcher.BookLevel(10_000, 1_000),))
+        symbol, bids=(matcher.BookLevel(990_000, 1_000),),
+        asks=(matcher.BookLevel(1_000_000, 1_000),))
 
 
 def ticker(symbol=SYMBOL, mark=1_000_000, index=100_000_000):
     return Ticker(
         symbol=symbol, mark_price_micro_usdt=mark,
-        index_price_micro_usdt=index, best_bid_micro_usdt=9_900,
-        best_ask_micro_usdt=10_000, timestamp=now().strftime(
+        index_price_micro_usdt=index, best_bid_micro_usdt=990_000,
+        best_ask_micro_usdt=1_000_000, timestamp=now().strftime(
             "%Y-%m-%dT%H:%M:%S.000Z"),
         delta=Decimal("0.5"), vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
         turnover_24h_micro_usdt=2_000_000_000_000,

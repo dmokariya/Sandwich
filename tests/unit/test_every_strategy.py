@@ -82,8 +82,15 @@ class EveryStrategyTests(unittest.TestCase):
     def test_every_strategy_builds_a_candidate(self):
         permissive = triggers.TriggerSpec(("test",), (lambda view: True,))
         missing = []
+        # This test covers structural resolvability for all twenty strategies;
+        # the cost gate is exercised separately in test_cost_gate.py and
+        # test_pipeline.py. The synthetic fixture premiums are deliberately
+        # tiny, so neutralise the cost gate here.
         with mock.patch.object(pipeline.triggers, "trigger_for",
-                               return_value=permissive):
+                               return_value=permissive), \
+                mock.patch.object(
+                    pipeline.matcher, "estimate_round_trip_friction",
+                    return_value=0):
             for spec in strategies.STRATEGIES:
                 proposals = self.resolver.resolve_candidate_proposals(
                     regime(spec.strategy_id), self.books,

@@ -302,6 +302,36 @@ def _fee_components(price: int, quantity: int, multiplier_e8: int,
     return premium, min(raw, cap)
 
 
+def estimate_round_trip_friction(legs: Sequence[OrderLeg],
+                                 config: Optional[MatcherConfig] = None) -> int:
+    """Estimate entry+exit fees, GST and one exit slippage for a parent.
+
+    The entry fill already carries its own slippage and the exit plan is
+    anchored to that fill, so only the exit slippage is charged here. The
+    result is the minimum gross premium a parent must capture to break even.
+    """
+    cfg = config or MatcherConfig()
+    cfg.validate()
+    total = 0
+    for leg in legs:
+        side = OrderSide(leg.side)
+        if side is OrderSide.BUY:
+            top = min(level.price_micro_usdt for level in leg.book.asks)
+        else:
+            top = max(level.price_micro_usdt for level in leg.book.bids)
+        _premium, fee = _fee_components(
+            top, leg.quantity, leg.contract_multiplier_e8,
+            leg.underlying_mark_micro_usdt, cfg)
+        gst = _ceil_ratio(fee * cfg.gst_rate_e8, MULTIPLIER_SCALE)
+        slippage = calculate_slippage(
+            leg.book, side, leg.quantity, leg.ltp_micro_usdt, cfg)
+        exit_slippage = _ceil_ratio(
+            slippage * leg.quantity * leg.contract_multiplier_e8,
+            MULTIPLIER_SCALE)
+        total += 2 * (fee + gst) + exit_slippage
+    return total
+
+
 def _fills(request: ParentOrder, config: MatcherConfig) -> Tuple[Fill, ...]:
     fills = []
     quantities = [leg.quantity for leg in request.legs]

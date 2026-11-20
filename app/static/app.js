@@ -603,12 +603,19 @@
     var micro = function (value) {
       return value == null ? "—" : formatMicro(value) + " USDT";
     };
+    var paise = function (value) {
+      return value == null ? "—" : formatPaise(value) + " INR";
+    };
     var issues = (recon.ledger_issues || []).length;
     var missing = (recon.marks_missing || []);
     fillTable("wallet-recon-body", [
-      ["Wallet cash", micro(recon.wallet_cash_micro_usdt)],
-      ["Legacy account mirror", micro(recon.account_cash_micro_usdt)],
-      ["Account difference", micro(recon.account_difference_micro_usdt)],
+      ["USDT wallets", micro(recon.usdt_cash_micro_usdt)],
+      ["INR wallet", paise(recon.inr_cash_paise)],
+      ["Wallet cash (NAV)", micro(recon.wallet_cash_micro_usdt)],
+      ["Legacy USDT mirror", micro(recon.account_cash_micro_usdt)],
+      ["USDT difference", micro(recon.account_difference_micro_usdt)],
+      ["Legacy INR mirror", paise(recon.account_inr_paise)],
+      ["INR difference", paise(recon.account_inr_difference_paise)],
       ["Initial capital", micro(recon.initial_capital_micro_usdt)],
       ["Realised P&L", micro(recon.realised_pnl_micro_usdt)],
       ["Closed-position P&L", micro(recon.closed_position_pnl_micro_usdt)],

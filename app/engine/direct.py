@@ -235,6 +235,39 @@ def _fee(leg: DirectLeg, notional: int, config: DirectConfig) -> int:
     return _ceil_ratio(notional * rate, MULTIPLIER_SCALE)
 
 
+def estimate_round_trip_friction(notional_atomic: int, instrument_class: str,
+                                 side: str,
+                                 config: Optional[DirectConfig] = None) -> int:
+    """Estimate entry+exit fees, GST and one exit slippage for a linear leg.
+
+    ``notional_atomic`` is in the instrument's atomic price unit (micro-USDT
+    for USDT instruments, paise for native INR). The entry fill already carries
+    its own slippage and the exit plan is anchored to that fill, so only the
+    exit slippage is charged here. The result is the minimum gross P&L a trade
+    must capture to break even.
+    """
+    cfg = config or DirectConfig()
+    cfg.validate()
+    if (not isinstance(notional_atomic, int)
+            or isinstance(notional_atomic, bool) or notional_atomic <= 0):
+        raise DirectError("notional must be a positive integer")
+    if instrument_class == SPOT:
+        entry_rate = (cfg.spot_buy_fee_rate_e8 if side == "BUY"
+                      else cfg.spot_taker_rate_e8)
+        exit_rate = (cfg.spot_buy_fee_rate_e8 if side == "SELL"
+                     else cfg.spot_taker_rate_e8)
+    else:
+        entry_rate = cfg.perp_taker_rate_e8
+        exit_rate = cfg.perp_taker_rate_e8
+    entry_fee = _ceil_ratio(notional_atomic * entry_rate, MULTIPLIER_SCALE)
+    exit_fee = _ceil_ratio(notional_atomic * exit_rate, MULTIPLIER_SCALE)
+    gst = _ceil_ratio(
+        (entry_fee + exit_fee) * cfg.gst_rate_e8, MULTIPLIER_SCALE)
+    exit_slippage = _ceil_ratio(
+        notional_atomic * cfg.floor_bps_e8, MULTIPLIER_SCALE)
+    return entry_fee + exit_fee + gst + exit_slippage
+
+
 def _build_fill(leg: DirectLeg, config: DirectConfig) -> DirectFill:
     side = matcher.OrderSide(leg.side)
     levels = leg.book.levels(side)
@@ -332,12 +365,7 @@ def _ensure_inr(conn: sqlite3.Connection, exchange: str,
 
 
 def _sync_account_mirror(conn: sqlite3.Connection) -> None:
-    rate = _inr_rate(conn)
-    total = wallet.cash_usdt_micro(conn, rate)
-    conn.execute(
-        "UPDATE account_balances SET balance_micro_usdt = ?, updated_at = ?"
-        " WHERE account_id = 'PAPER_TRADING_MAIN' AND currency = 'USDT'",
-        (total, _now_iso()))
+    wallet.sync_account_mirror(conn, _inr_rate(conn))
 
 
 def _wallet_seeded(conn: sqlite3.Connection) -> bool:

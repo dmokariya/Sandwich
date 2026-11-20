@@ -4,6 +4,40 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — EXECUTION MATH, COST GATE AND SEPARATE WALLET MIRRORS
+
+- `app/engine/pipeline.py`: direct (perp/spot/INR) stop, target and liquidation
+  price distances now divide atomic amounts by `MULTIPLIER_SCALE` (1e8), not
+  `MICRO` (1e6). A 0.30% planned loss is now a 0.30% price move instead of
+  0.003%; the same conversion applies to native INR paise. This is the root
+  cause of the 00:23–02:04 UTC run's instant stop-outs and false
+  `PROFIT_TARGET` exits.
+- `app/engine/pipeline.py`: `EDGE_BELOW_COSTS` fails closed before dispatch when
+  the planned target cannot cover round-trip fees, GST and exit slippage.
+  Options use every leg's top-of-book premium; direct instruments use the
+  `DirectConfig` rates and 20-bps exit floor.
+- `app/engine/matcher.py` and `app/engine/direct.py`:
+  `estimate_round_trip_friction` helpers. The option helper charges entry+exit
+  fees and GST per leg plus one exit slippage; the direct helper does the same
+  for the entry/exit side rates.
+- `app/engine/pipeline.py`: stablecoin and fiat base assets (`USDC`, `USDT`,
+  `FDUSD`, `DAI`, `TUSD`, `USDP`, `PYUSD`, `USD1`, `RLUSD`, `USD`, `EUR`,
+  `GBP`, `INR`) never enter the directional dispatch universe.
+- `app/domain/wallet.py`, `app/engine/direct.py`: the legacy account mirror now
+  keeps USDT-only cash in the `USDT` row and INR in a separate `INR` row.
+  `reconciliation` reports `usdt_cash_micro_usdt`, `inr_cash_paise`,
+  `account_inr_paise` and both differences; total cash remains the NAV. Ten
+  lakh INR is no longer relabelled as ~11,299 USDT.
+- `app/static/app.js`: the wallet reconciliation table shows USDT wallets, the
+  INR wallet, wallet cash (NAV), both legacy mirrors and both differences.
+  `protected.manifest.json` re-pinned by `make pin`.
+- `tests/unit/test_cost_gate.py` (new), plus updated fixtures in
+  `test_pipeline.py`, `test_pipeline_expansion.py`, `test_constitutional_alignment.py`,
+  `test_engine3.py`, `test_wallet.py` and `test_every_strategy.py`.
+- `make verify` passes; 443 unit/integration/doctrine tests pass.
+
+---
+
 ## 2026-11-20 — DISPATCH NOISE: UNORACLED SYMBOLS PARKED
 
 - `app/orchestrator.py`: a symbol whose oracle cannot resolve is skipped after

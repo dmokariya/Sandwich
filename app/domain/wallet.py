@@ -396,11 +396,27 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
       P&L - open entry fees + open contribution contribution adjustment.
     """
     wallet_cash = cash_usdt_micro(conn, rate_paise)
+    usdt_cash = 0
+    inr_cash_paise = 0
+    for currency, units in conn.execute(
+            "SELECT currency, holding_units FROM wallet_balances"):
+        code = str(currency).upper()
+        if code in ("USDT", "USD", "USDC", "FDUSD"):
+            usdt_cash += int(units)
+        elif code == "INR":
+            inr_cash_paise += int(units)
     row = conn.execute(
         "SELECT balance_micro_usdt FROM account_balances"
         " WHERE account_id = ? AND currency = 'USDT'",
         (PAPER_ACCOUNT,)).fetchone()
     account_cash = int(row[0]) if row is not None and row[0] is not None else 0
+    inr_row = conn.execute(
+        "SELECT balance_paise FROM account_balances"
+        " WHERE account_id = ? AND currency = 'INR'",
+        (PAPER_ACCOUNT,)).fetchone()
+    account_inr_paise = (
+        int(inr_row[0]) if inr_row is not None and inr_row[0] is not None
+        else 0)
 
     ledger_issues = []
     initial = 0
@@ -523,8 +539,12 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
                     + open_unrealized - open_funding)
     return {
         "wallet_cash_micro_usdt": wallet_cash,
+        "usdt_cash_micro_usdt": usdt_cash,
+        "inr_cash_paise": inr_cash_paise,
         "account_cash_micro_usdt": account_cash,
-        "account_difference_micro_usdt": wallet_cash - account_cash,
+        "account_difference_micro_usdt": usdt_cash - account_cash,
+        "account_inr_paise": account_inr_paise,
+        "account_inr_difference_paise": inr_cash_paise - account_inr_paise,
         "initial_capital_micro_usdt": initial,
         "realised_pnl_micro_usdt": closed_pnl,
         "closed_position_pnl_micro_usdt": closed_positions_pnl,
@@ -542,7 +562,8 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
         "duplicate_scores": duplicate_scores,
         "score_vs_position_difference_micro_usdt": (
             closed_pnl + tds_reserved - closed_positions_pnl),
-        "reconciled": (wallet_cash == account_cash
+        "reconciled": (usdt_cash == account_cash
+                       and inr_cash_paise == account_inr_paise
                        and not ledger_issues
                        and not marks_missing
                        and duplicate_scores == 0
@@ -553,11 +574,36 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
 
 
 def sync_account_mirror(conn: sqlite3.Connection, rate_paise: int) -> int:
-    """Set the legacy USDT mirror to the wallet's cash valuation."""
-    total = cash_usdt_micro(conn, rate_paise)
+    """Mirror USDT and INR cash into the legacy account rows separately.
+
+    The USDT row holds stablecoin cash only; the INR row holds paise. The
+    combined NAV is reported by :func:`reconciliation`, never by relabelling
+    10 lakh INR as USDT. Returns the USDT cash balance in micro-USDT.
+    """
+    usdt_cash = 0
+    inr_paise = 0
+    for currency, units in conn.execute(
+            "SELECT currency, holding_units FROM wallet_balances"):
+        code = str(currency).upper()
+        if code in ("USDT", "USD", "USDC", "FDUSD"):
+            usdt_cash += int(units)
+        elif code == "INR":
+            inr_paise += int(units)
+    stamp = dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     conn.execute(
-        "UPDATE account_balances SET balance_micro_usdt = ?, updated_at = ?"
-        " WHERE account_id = ? AND currency = 'USDT'",
-        (total, dt.datetime.now(UTC).strftime(
-            "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", PAPER_ACCOUNT))
-    return total
+        "INSERT INTO account_balances (account_id, currency,"
+        " balance_micro_usdt, peak_equity_micro_usdt, updated_at)"
+        " VALUES (?, 'USDT', ?, 0, ?)"
+        " ON CONFLICT(account_id, currency) DO UPDATE SET"
+        " balance_micro_usdt = excluded.balance_micro_usdt,"
+        " updated_at = excluded.updated_at",
+        (PAPER_ACCOUNT, usdt_cash, stamp))
+    conn.execute(
+        "INSERT INTO account_balances (account_id, currency,"
+        " balance_paise, peak_equity_micro_usdt, updated_at)"
+        " VALUES (?, 'INR', ?, 0, ?)"
+        " ON CONFLICT(account_id, currency) DO UPDATE SET"
+        " balance_paise = excluded.balance_paise,"
+        " updated_at = excluded.updated_at",
+        (PAPER_ACCOUNT, inr_paise, stamp))
+    return usdt_cash

@@ -32,6 +32,14 @@ MAX_REJECTIONS = 200
 ATM_WIDTH_WINDOW = 5
 SETTLEMENT_BUFFER = dt.timedelta(minutes=15)
 MICRO = 1_000_000
+MULTIPLIER_SCALE = 100_000_000
+# Stablecoins and fiat tokens are quote/collateral assets, not directional
+# underlyings. A momentum signal on USDCUSDT is a guaranteed loss once the
+# 20-bps two-sided slippage floor is applied, so they never enter dispatch.
+STABLE_BASE_ASSETS = frozenset({
+    "USDT", "USDC", "FDUSD", "DAI", "TUSD", "USDP", "PYUSD", "USD1",
+    "RLUSD", "USD", "EUR", "GBP", "INR",
+})
 DIRECT_STOP_FLOOR = Decimal("0.003")
 DIRECT_STOP_CEILING = Decimal("0.020")
 TARGET_R_MULTIPLE = Decimal("2.0")
@@ -355,6 +363,21 @@ def _iso(value: dt.datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def _price_distance(amount: int, units: int) -> int:
+    """Convert an atomic loss/premium amount into a price distance.
+
+    ``amount`` and the returned distance share the same atomic price unit
+    (micro-USDT for USDT instruments, paise for native INR). ``units`` is
+    ``quantity * contract_multiplier_e8``. A 0.30% notional loss therefore
+    produces a 0.30% price move, not 0.003%: the divisor is the 1e8
+    multiplier scale, never the 1e6 micro-USDT scale.
+    """
+    if units <= 0:
+        raise PipelineError("units must be positive")
+    return int((Decimal(amount) * Decimal(MULTIPLIER_SCALE)
+                / Decimal(units)).to_integral_value(rounding="ROUND_HALF_UP"))
+
+
 def daily_trade_count(conn: sqlite3.Connection,
                       current_time_utc: dt.datetime) -> int:
     """Distinct paper parents entered during the current IST calendar day.
@@ -461,6 +484,8 @@ class ForwardProposalResolver:
         for row in rows:
             underlying = universe.normalize_underlying(row[1])
             if underlying is None:
+                continue
+            if underlying in STABLE_BASE_ASSETS:
                 continue
             exchange = str(row[9] or "DELTA_INDIA")
             bucket = grouped.setdefault((exchange, underlying), {
@@ -943,6 +968,13 @@ class ForwardProposalResolver:
                                   "RISK_BOUND_INVALID")
             return None
 
+        # A target smaller than the round-trip cost is a guaranteed loss even
+        # when it is hit. Fail closed instead of dispatching a doomed parent.
+        if target_amount <= matcher.estimate_round_trip_friction(legs):
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "EDGE_BELOW_COSTS")
+            return None
+
         delta = Decimal(0)
         vega = 0
         notional = 0
@@ -1093,17 +1125,22 @@ class ForwardProposalResolver:
                                  .to_integral_value(rounding="ROUND_HALF_UP")))
         target_amount = max(1, int((Decimal(stop_amount) * ratio)
                                    .to_integral_value(rounding="ROUND_HALF_UP")))
+        # The same cost gate as options: if the planned target cannot cover
+        # fees, GST and the exit slippage, the trade is a guaranteed loser.
+        if target_amount <= direct.estimate_round_trip_friction(
+                notional, instrument_class, side):
+            self._reject_contract(spec.strategy_id, underlying,
+                                  "EDGE_BELOW_COSTS")
+            return None
         units = quantity * multiplier_e8
+        stop_distance = _price_distance(stop_amount, units)
+        target_distance = _price_distance(target_amount, units)
         if side == "BUY":
-            stop_price = max(1, mark - int(
-                Decimal(stop_amount) * Decimal(MICRO) / Decimal(units)))
-            target_price = mark + int(
-                Decimal(target_amount) * Decimal(MICRO) / Decimal(units))
+            stop_price = max(1, mark - stop_distance)
+            target_price = mark + target_distance
         else:
-            stop_price = mark + int(
-                Decimal(stop_amount) * Decimal(MICRO) / Decimal(units))
-            target_price = max(1, mark - int(
-                Decimal(target_amount) * Decimal(MICRO) / Decimal(units)))
+            stop_price = mark + stop_distance
+            target_price = max(1, mark - target_distance)
         r_contract = max(notional, stop_amount)
         margin = (notional * margin_rate + 99_999_999) // 100_000_000
         r_contract_micro = (_paise_to_micro(r_contract, inr_rate)
@@ -1118,8 +1155,7 @@ class ForwardProposalResolver:
         maintenance = (notional * 25 + 99) // 100
         margin_room = max(0, margin - maintenance)
         if instrument_class == "PERP" and units > 0:
-            distance = int(Decimal(margin_room) * Decimal(MICRO)
-                           / Decimal(units))
+            distance = _price_distance(margin_room, units)
             liquidation = (max(1, mark - distance) if side == "BUY"
                            else mark + distance)
         else:

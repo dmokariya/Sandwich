@@ -98,15 +98,15 @@ class ConstitutionalAlignmentTests(unittest.TestCase):
                 (name, "BTC", "CALL", "USDT", 100_000, strike, 1, 100_000,
                  "2026-12-31T08:00:00.000Z"))
         ticker = Ticker(
-            symbol, 1_000_000, 100_000_000, 9_900, 10_000,
+            symbol, 1_000_000, 100_000_000, 990_000, 1_000_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
             vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
             turnover_24h_micro_usdt=2_000_000_000_000,
             open_interest_micro_usdt=300_000_000_000,
             bid_size_contracts=1_000, ask_size_contracts=1_000)
         books = {symbol: matcher.OrderBook(
-            symbol, bids=(matcher.BookLevel(9_900, 1_000),),
-            asks=(matcher.BookLevel(10_000, 1_000),))}
+            symbol, bids=(matcher.BookLevel(990_000, 1_000),),
+            asks=(matcher.BookLevel(1_000_000, 1_000),))}
         regime = regimes.RegimeEvaluation(
             regime_id="REG-01", regime_name="STRONG_BULL_TREND",
             gate_matched="G3", bar_count=200, adx=Decimal(30),

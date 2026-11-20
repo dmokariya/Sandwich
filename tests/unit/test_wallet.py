@@ -117,6 +117,38 @@ class FullReconciliationTests(unittest.TestCase):
         self.conn.close()
         self._raw.cleanup()
 
+    def test_mirror_keeps_usdt_and_inr_separate(self):
+        raw = tempfile.TemporaryDirectory()
+        path = pathlib.Path(raw.name) / "sandwich.db"
+        conn = db.initialise(path)
+        from app.engine import bootstrap
+        bootstrap.ensure_account(conn)
+        try:
+            wallet.ensure_wallets(conn)
+            wallet.ensure_inr_allocation(conn, venues.DELTA)
+            wallet.sync_account_mirror(conn, 8_850)
+            usdt = conn.execute(
+                "SELECT balance_micro_usdt FROM account_balances"
+                " WHERE account_id = ? AND currency = 'USDT'",
+                (wallet.PAPER_ACCOUNT,)).fetchone()[0]
+            inr = conn.execute(
+                "SELECT balance_paise FROM account_balances"
+                " WHERE account_id = ? AND currency = 'INR'",
+                (wallet.PAPER_ACCOUNT,)).fetchone()[0]
+            self.assertEqual(usdt, 10_000_000_000)
+            self.assertEqual(inr, 100_000_000)
+            report = wallet.reconciliation(conn, 8_850)
+            self.assertEqual(report["usdt_cash_micro_usdt"], usdt)
+            self.assertEqual(report["inr_cash_paise"], inr)
+            self.assertEqual(report["account_difference_micro_usdt"], 0)
+            self.assertEqual(report["account_inr_difference_paise"], 0)
+            self.assertEqual(report["wallet_cash_micro_usdt"],
+                             usdt + 11_299_435_028)
+            self.assertTrue(report["reconciled"], report)
+        finally:
+            conn.close()
+            raw.cleanup()
+
     def test_closed_option_tds_and_open_option_intrinsic(self):
         closed_pnl = -5_000_760
         tds = 760

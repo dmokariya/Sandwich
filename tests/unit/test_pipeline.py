@@ -55,8 +55,8 @@ def oracle():
 def book(symbol):
     return matcher.OrderBook(
         symbol,
-        bids=(matcher.BookLevel(9_900, 1_000),),
-        asks=(matcher.BookLevel(10_000, 1_000),))
+        bids=(matcher.BookLevel(990_000, 1_000),),
+        asks=(matcher.BookLevel(1_000_000, 1_000),))
 
 
 def proposal(strategy_id, candidate_id, margin=10_000_000):
@@ -233,7 +233,7 @@ class StructuralAndResolverTests(unittest.TestCase):
         for index, name in enumerate(names):
             self.seed_instrument(name, (100 + index * 1) * 1_000_000)
         tickers = {name: Ticker(
-            name, 1_000_000, 100_000_000, 9_900, 10_000,
+            name, 1_000_000, 100_000_000, 990_000, 1_000_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
             vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
             turnover_24h_micro_usdt=2_000_000_000_000,
@@ -271,7 +271,7 @@ class StructuralAndResolverTests(unittest.TestCase):
         for symbol, strike in strikes.items():
             self.seed_instrument(symbol, strike)
         tickers = {name: Ticker(
-            name, 1_000_000, 100_000_000, 9_900, 10_000,
+            name, 1_000_000, 100_000_000, 990_000, 1_000_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
             vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
             turnover_24h_micro_usdt=2_000_000_000_000,
@@ -301,7 +301,7 @@ class StructuralAndResolverTests(unittest.TestCase):
         self.seed_instrument(symbol, 100_000_000)
         self.seed_instrument("C-BTC-101000-261231", 101_000_000)
         ticker = Ticker(
-            symbol, 1_000_000, 100_000_000, 9_900, 10_000,
+            symbol, 1_000_000, 100_000_000, 990_000, 1_000_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
             vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
             turnover_24h_micro_usdt=2_000_000_000_000,
@@ -313,8 +313,8 @@ class StructuralAndResolverTests(unittest.TestCase):
         proposals = resolve(resolver, regime(), {}, ["STRAT-01"])
         self.assertEqual(len(proposals), 1)
         book = proposals[0].parent_order.legs[0].book
-        self.assertEqual(book.bids[0].price_micro_usdt, 9_900)
-        self.assertEqual(book.asks[0].price_micro_usdt, 10_000)
+        self.assertEqual(book.bids[0].price_micro_usdt, 990_000)
+        self.assertEqual(book.asks[0].price_micro_usdt, 1_000_000)
 
     def test_each_underlying_uses_its_own_market_view(self):
         from types import SimpleNamespace
@@ -325,7 +325,7 @@ class StructuralAndResolverTests(unittest.TestCase):
         self.seed_instrument(eth, 100_000_000, "ETH")
         self.seed_instrument("C-ETH-101000-261231", 101_000_000, "ETH")
         tickers = {name: Ticker(
-            name, 1_000_000, 100_000_000, 9_900, 10_000,
+            name, 1_000_000, 100_000_000, 990_000, 1_000_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
             vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
             turnover_24h_micro_usdt=2_000_000_000_000,
@@ -354,7 +354,7 @@ class StructuralAndResolverTests(unittest.TestCase):
         self.seed_instrument("C-BTC-101000-261231", 101_000_000)
         books = {symbol: book(symbol)}
         ticker = Ticker(
-            symbol, 1_000_000, 100_000_000, 9_900, 10_000,
+            symbol, 1_000_000, 100_000_000, 990_000, 1_000_000,
             "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
             vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
             turnover_24h_micro_usdt=2_000_000_000_000,
@@ -369,6 +369,46 @@ class StructuralAndResolverTests(unittest.TestCase):
         self.assertEqual(proposals[0].strategy_id, "STRAT-01")
         self.assertEqual(proposals[0].parent_order.legs[0].book.instrument_symbol,
                          symbol)
+
+    def test_cost_gate_rejects_a_target_below_round_trip_cost(self):
+        symbol = "C-BTC-100000-261231"
+        self.seed_instrument(symbol, 100_000_000)
+        self.seed_instrument("C-BTC-101000-261231", 101_000_000)
+        ticker = Ticker(
+            symbol, 1_000_000, 100_000_000, 990_000, 1_000_000,
+            "2026-11-19T12:00:00.000Z", delta=Decimal("0.5"),
+            vega_micro_usdt=1_000_000, iv=Decimal("0.5"),
+            turnover_24h_micro_usdt=2_000_000_000_000,
+            open_interest_micro_usdt=300_000_000_000,
+            bid_size_contracts=1_000, ask_size_contracts=1_000)
+        resolver = pipeline.ForwardProposalResolver(
+            self.conn, tickers={symbol: ticker})
+        resolver.current_time_utc = now()
+        with mock.patch.object(
+                pipeline.matcher, "estimate_round_trip_friction",
+                return_value=10**12):
+            proposals = resolve(
+                resolver, regime(), {symbol: book(symbol)}, ["STRAT-01"])
+        self.assertEqual(proposals, [])
+        self.assertIn(
+            "EDGE_BELOW_COSTS",
+            [item["reason"] for item in resolver.drain_rejections()])
+
+    def test_stablecoin_underlyings_are_not_dispatched(self):
+        for symbol, underlying in (("BINANCE_SPOT:USDCUSDT", "USDC"),
+                                   ("BINANCE_SPOT:BTCUSDT", "BTC")):
+            self.conn.execute(
+                "INSERT INTO instruments (instrument_symbol, exchange,"
+                " underlying, instrument_type, settlement_currency,"
+                " quote_currency, base_currency, tick_size_micro_usdt,"
+                " lot_size, contract_multiplier, is_active)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+                (symbol, "BINANCE_SPOT", underlying, "SPOT", "USDT",
+                 "USDT", underlying, 1, 1, 1))
+        resolver = pipeline.ForwardProposalResolver(self.conn)
+        grouped = resolver._instruments(now())
+        self.assertNotIn(("BINANCE_SPOT", "USDC"), grouped)
+        self.assertIn(("BINANCE_SPOT", "BTC"), grouped)
 
     def test_structural_resolver_skips_missing_ticker(self):
         symbol = "C-BTC-100000-261231"
