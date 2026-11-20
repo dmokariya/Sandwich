@@ -133,7 +133,10 @@ def expectancy(observations: int, wins: int, losses: int,
                gross_loss_micro_usdt: int = 0) -> Dict[str, Any]:
     if observations <= 0:
         return {"n": 0, "win_rate": None, "expectancy_micro_usdt": None,
-                "profit_factor": None, "break_even_win_rate": None}
+                "profit_factor": None, "break_even_win_rate": None,
+                "gross_win_micro_usdt": 0, "gross_loss_micro_usdt": 0,
+                "avg_win_micro_usdt": None, "avg_loss_micro_usdt": None,
+                "net_pnl_micro_usdt": 0}
     win_rate = Decimal(wins) / Decimal(observations)
     gross_win = Decimal(gross_win_micro_usdt)
     gross_loss = Decimal(gross_loss_micro_usdt)
@@ -153,6 +156,13 @@ def expectancy(observations: int, wins: int, losses: int,
             Decimal(net_pnl_micro_usdt) / Decimal(observations)),
         "profit_factor": None if profit_factor is None else str(profit_factor),
         "break_even_win_rate": None if break_even is None else str(break_even),
+        "gross_win_micro_usdt": int(gross_win),
+        "gross_loss_micro_usdt": int(gross_loss),
+        "avg_win_micro_usdt": (
+            None if not wins else str(avg_win)),
+        "avg_loss_micro_usdt": (
+            None if not losses else str(avg_loss)),
+        "net_pnl_micro_usdt": int(net_pnl_micro_usdt),
     }
 
 
@@ -266,6 +276,9 @@ def snapshot(conn: sqlite3.Connection, limit: int = 200) -> Dict[str, Any]:
         " ORDER BY net_pnl_micro_usdt DESC LIMIT ?", (int(limit),)).fetchall()
     items = []
     for row in rows:
+        key = (row[0], row[1], row[3], row[4], row[5], row[2])
+        metrics = metrics_for(conn, key)
+        promotion = promotion_eligible(conn, *key)
         items.append({
             "strategy_id": row[0], "instrument_symbol": row[1],
             "exchange": row[2], "direction": row[3], "regime_id": row[4],
@@ -274,12 +287,12 @@ def snapshot(conn: sqlite3.Connection, limit: int = 200) -> Dict[str, Any]:
             "net_pnl_micro_usdt": row[10], "gross_pnl_micro_usdt": row[11],
             "fees_micro_usdt": row[12], "funding_micro_usdt": row[13],
             "distinct_days": row[14], "lifecycle_state": row[15],
+            "gross_win_micro_usdt": metrics["gross_win"],
+            "gross_loss_micro_usdt": metrics["gross_loss"],
             "expectancy": expectancy(
                 int(row[6]), int(row[7]), int(row[8]), int(row[10]),
-                metrics_for(conn, (row[0], row[1], row[3], row[4], row[5],
-                                   row[2]))["gross_win"],
-                metrics_for(conn, (row[0], row[1], row[3], row[4], row[5],
-                                   row[2]))["gross_loss"]),
+                metrics["gross_win"], metrics["gross_loss"]),
+            "promotion": promotion,
         })
     return {"combinations": items}
 

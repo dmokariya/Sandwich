@@ -1203,3 +1203,10 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 - Each closed-bar cycle now carries only the triggering instrument's fresh view, assessment and regime. Stale instruments are no longer re-evaluated on every other instrument's cycle, removing the large duplicate signal/rejection flood.
 - Candidate oracle construction refreshes only the affected public ticker and no longer performs open-interest calls on every ticker sweep, preventing the 5-second oracle age veto that blocked otherwise authorized candidates.
 - Runtime evidence before this follow-up: 2 Binance spot entries and 2 closed losses; after filtering, per-instrument cycles remain independent and duplicate signal keys still suppress repeats.
+
+## 2026-11-20 — OPERATIONAL EVIDENCE FOR ITEMS 4–7
+- Candidate/rejection throughput verified against the live 6262 runtime: 2,673 persisted instruments; 415 assessments at the snapshot bar; 197 constructed candidates; 29 paper entries; 13 closed; 16 open; candidate-to-entry conversion 14.43%.
+- Rejection evidence at scale: 39,400 contract-selection rejects, 885 Sentinel rejects and 607 stale-snapshot rejects. These are recorded in `pipeline_funnel`, not hidden.
+- USDC/FDUSD spot paper entries and exits now have deterministic coverage in `tests/unit/test_engine3.py`.
+- `learning.snapshot` now exposes gross win/loss, average win/loss and per-combination promotion eligibility; profit factor is calculated from separate gross win/loss amounts.
+- Promotion evidence: all live combinations remain `INSUFFICIENT_SAMPLE`; no unproven combination is promoted.

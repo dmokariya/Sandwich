@@ -495,6 +495,56 @@ class ProfitFactorTests(unittest.TestCase):
             self.assertEqual(item["expectancy"]["profit_factor"], "4")
             self.assertEqual(item["expectancy"]["win_rate"],
                              "0.6666666666666666666666666667")
+            self.assertEqual(item["gross_win_micro_usdt"], 200_000_000)
+            self.assertEqual(item["gross_loss_micro_usdt"], 50_000_000)
+            self.assertEqual(item["expectancy"]["avg_win_micro_usdt"],
+                             "100000000")
+            self.assertEqual(item["expectancy"]["avg_loss_micro_usdt"],
+                             "50000000")
+            self.assertIn("promotion", item)
+            self.assertFalse(item["promotion"]["eligible"])
+        finally:
+            conn.close()
+            raw.cleanup()
+
+
+class StablecoinQuoteTests(unittest.TestCase):
+    def test_usdc_and_fdusd_spot_entries_settle_in_paper_usdt(self):
+        raw = tempfile.TemporaryDirectory()
+        conn = db.initialise(pathlib.Path(raw.name) / "sandwich.db")
+        bootstrap.ensure_account(conn)
+        from app.domain import wallet
+        wallet.ensure_wallets(conn)
+        try:
+            for index, quote in enumerate(("USDC", "FDUSD")):
+                symbol = "BINANCE_SPOT:TST{0}".format(quote)
+                mark = 100 * MICRO
+                parent = direct.DirectParent(
+                    parent_trade_id="stable-{0}".format(quote),
+                    strategy_id="STRAT-01", regime_id="REG-01",
+                    leg=direct.DirectLeg(
+                        instrument_symbol=symbol, underlying="BTC",
+                        instrument_class="SPOT", side="BUY", quantity=1_000,
+                        contract_multiplier_e8=100_000,
+                        lot_size=1,
+                        book=book(symbol, mark - 1000, mark + 1000),
+                        mark_micro_usdt=mark, quote_currency=quote,
+                        exchange="BINANCE_SPOT"),
+                    margin_required_micro_usdt=100 * MICRO,
+                    r_contract_micro_usdt=100 * MICRO,
+                    r_plan_micro_usdt=1 * MICRO,
+                    stop_price_micro_usdt=99 * MICRO,
+                    target_price_micro_usdt=102 * MICRO)
+                result = direct.execute_direct(conn, parent)
+                self.assertEqual(result.fill.leg.quote_currency, quote)
+                close = direct.settle_direct(
+                    conn, parent.parent_trade_id, 101 * MICRO,
+                    exit_reason="TARGET")
+                self.assertIsNotNone(close.r_multiple)
+                metadata = conn.execute(
+                    "SELECT metadata_json FROM positions WHERE trade_id=?",
+                    (parent.parent_trade_id,)).fetchone()[0]
+                self.assertIn('"quote_currency": "{0}"'.format(quote), metadata)
         finally:
             conn.close()
             raw.cleanup()
