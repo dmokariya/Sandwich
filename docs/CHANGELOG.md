@@ -4,6 +4,14 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — SCOPE DECISION: OUT-OF-SCOPE ITEMS MARKED NOT TO BE DONE
+
+ADR-024 removes Binance options, cross-quote spot, full-universe assessment,
+live 50-entry evidence, post-follow-up live evidence, dated-futures execution,
+full rate-limit/concurrency coverage, live listing-refresh evidence and
+single-session multi-venue evidence from the active backlog. Native INR spot
+accounting and INR reconciliation remain the only implementation obligations.
+
 ## 2026-11-20 — CANDLE ASSESSMENT EXECUTION & SPOT CONVERSION
 - `app/engine/pipeline.py`: Enabled directional assessment entry pathway (`_assessment_entry`) to convert candle trend assessments into paper candidates for compatible strategies; added spot turnover floor and INR ticker turnover conversion.
 - `tests/unit/test_pipeline_expansion.py`: Added acceptance test for directional assessment entry path.
