@@ -292,6 +292,28 @@ class Orchestrator:
         return bootstrap.build_oracle(
             self.tickers, self._primary_underlying, self._clock())
 
+    def _refresh_symbol_ticker(self, symbol: str) -> None:
+        client = self._client_for(symbol)
+        if client is None:
+            return
+        ticker = self.tickers.get(symbol)
+        stale = ticker is None
+        if ticker is not None:
+            try:
+                stamped = _utc(dt.datetime.fromisoformat(
+                    ticker.timestamp.replace("Z", "+00:00")), "timestamp")
+                stale = (_utc(self._clock(), "clock") - stamped).total_seconds() > 3
+            except (TypeError, ValueError):
+                stale = True
+        if not stale:
+            return
+        try:
+            self._inc_io()
+            self.tickers[symbol] = client.fetch_ticker(
+                venues.venue_symbol(symbol))
+        except Exception:
+            self._mark_api_failure(venues.exchange_for(symbol))
+
     def _oracle_for_underlying(self, underlying: str,
                                exchange: str = venues.DELTA
                                ) -> Optional[sentinel.OracleState]:
@@ -311,6 +333,9 @@ class Orchestrator:
             except Exception:
                 return None
         if exchange == venues.DELTA:
+            delta_symbol = universe.perpetual_symbol(underlying)
+            if delta_symbol:
+                self._refresh_symbol_ticker(delta_symbol)
             return bootstrap.build_oracle(self.tickers, underlying, self._clock())
         symbol = None
         for candidate in self.symbols:
@@ -320,6 +345,7 @@ class Orchestrator:
                 break
         if symbol is None:
             return None
+        self._refresh_symbol_ticker(symbol)
         ticker = self.tickers.get(symbol)
         if ticker is None or ticker.mark_price_micro_usdt <= 0 \
                 or ticker.index_price_micro_usdt <= 0:
@@ -1292,19 +1318,6 @@ class Orchestrator:
                 if fresh.symbol in self.tickers or fresh.symbol in symbols:
                     self.tickers[fresh.symbol] = fresh
                     refreshed += 1
-            if exchange == venues.BINANCE_FUTURES:
-                for symbol in symbols:
-                    ticker = self.tickers.get(symbol)
-                    if ticker is None:
-                        continue
-                    try:
-                        units = client.fetch_open_interest(symbol)
-                        import dataclasses
-                        oi = (units * int(ticker.mark_price_micro_usdt)) // 100_000_000
-                        self.tickers[symbol] = dataclasses.replace(
-                            ticker, open_interest_micro_usdt=oi)
-                    except Exception:
-                        continue
         return refreshed
 
     def _refresh_open_quotes(self) -> int:
@@ -1442,7 +1455,6 @@ class Orchestrator:
                 return
             self._dispatched_bars[key] = bar_stamp
             self._last_cycle_bar = bar_stamp
-            self._ensure_fresh_tickers()
             try:
                 with self._db_lock:
                     portfolio = self._portfolio_provider()
@@ -1465,10 +1477,17 @@ class Orchestrator:
                             "ORACLE_OR_PORTFOLIO_UNAVAILABLE")
                         self.last_pipeline_result = None
                         return
+                    # Only this instrument's fresh assessment enters the
+                    # cycle. Stale assessments from other instruments are not
+                    # re-evaluated on every bar; each gets its own cycle when
+                    # its bar arrives.
+                    fresh_views = {key: view} if view is not None else {}
+                    fresh_assessments = {key: assessment}
+                    fresh_regimes = {key: evaluation}
                     result = self._pipeline.run_cycle(
                         self._clock(), evaluation, self.order_books,
-                        oracle, portfolio, self.market_views,
-                        self.assessments, self.regimes_by_underlying, None)
+                        oracle, portfolio, fresh_views,
+                        fresh_assessments, fresh_regimes, None)
                     self.last_pipeline_result = result
                     self._emit_pipeline_events(result)
             except Exception:

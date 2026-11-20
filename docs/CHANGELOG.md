@@ -1190,3 +1190,8 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
   retained as a mirror.
 - Corrected profit factor using separate gross win/loss outcomes; added
   reporting endpoint.
+
+## 2026-11-20 — 3.0.2 RUNTIME FOLLOW-UP: PER-INSTRUMENT FRESHNESS AND ORACLE REPAIR
+- Each closed-bar cycle now carries only the triggering instrument's fresh view, assessment and regime. Stale instruments are no longer re-evaluated on every other instrument's cycle, removing the large duplicate signal/rejection flood.
+- Candidate oracle construction refreshes only the affected public ticker and no longer performs open-interest calls on every ticker sweep, preventing the 5-second oracle age veto that blocked otherwise authorized candidates.
+- Runtime evidence before this follow-up: 2 Binance spot entries and 2 closed losses; after filtering, per-instrument cycles remain independent and duplicate signal keys still suppress repeats.

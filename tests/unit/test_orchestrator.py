@@ -486,8 +486,11 @@ class MultiUnderlyingTests(unittest.TestCase):
         self.orchestrator.handle_event(candle(161, "BTCUSD"))
         self.assertEqual(len(self.pipe.calls), 4)
         self.assertTrue(all(call[8] is None for call in self.pipe.calls))
-        assessments = self.pipe.calls[-1][6]
-        self.assertEqual(set(assessments), {
+        seen = set()
+        for call in self.pipe.calls:
+            self.assertEqual(len(call[6]), 1)
+            seen.update(call[6])
+        self.assertEqual(seen, {
             "DELTA_INDIA:BTC", "DELTA_INDIA:ETH",
             "DELTA_INDIA:SOL", "DELTA_INDIA:XRP"})
 
