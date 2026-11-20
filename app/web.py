@@ -250,12 +250,23 @@ class Context:
         }
 
     def latest_regime(self) -> Dict[str, object]:
-        row = self.conn.execute(
-            "SELECT status, regime_id, indicators_json, evaluated_at"
-            " FROM market_regime_history ORDER BY evaluated_at DESC, id DESC"
-            " LIMIT 1").fetchone()
+        primary = getattr(self.market, "primary_symbol", None)
+        row = None
+        if primary:
+            row = self.conn.execute(
+                "SELECT instrument_symbol, status, regime_id,"
+                " indicators_json, evaluated_at FROM market_regime_history"
+                " WHERE instrument_symbol = ?"
+                " ORDER BY evaluated_at DESC, id DESC LIMIT 1",
+                (primary,)).fetchone()
+        if row is None:
+            row = self.conn.execute(
+                "SELECT instrument_symbol, status, regime_id,"
+                " indicators_json, evaluated_at FROM market_regime_history"
+                " ORDER BY evaluated_at DESC, id DESC LIMIT 1").fetchone()
         if row is None:
             return {
+                "instrument_symbol": primary,
                 "status": "INSUFFICIENT_DATA", "regime_id": None,
                 "adx": None, "bbw_percentile": None,
                 "diagnostic": {
@@ -267,15 +278,16 @@ class Context:
                 },
             }
         try:
-            indicators = json.loads(row[2] or "{}")
+            indicators = json.loads(row[3] or "{}")
         except ValueError:
             indicators = {}
         return {
-            "status": row[0], "regime_id": row[1],
+            "instrument_symbol": row[0],
+            "status": row[1], "regime_id": row[2],
             "adx": indicators.get("adx"),
             "bbw_percentile": indicators.get("bbw_percentile"),
             "diagnostic": indicators.get("diagnostic"),
-            "evaluated_at": row[3],
+            "evaluated_at": row[4],
         }
 
     def telemetry(self) -> Dict[str, object]:

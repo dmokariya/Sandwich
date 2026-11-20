@@ -4,6 +4,18 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-20 — DASHBOARD: PRIMARY REGIME CARD
+
+- `app/web.py`: `latest_regime` now prefers the attached orchestrator's
+  primary symbol (`BTCUSD`) instead of the newest row across the entire dynamic
+  universe. A dynamic symbol with 25 bars could otherwise make the regime card
+  show `WARMUP 25/160` while BTCUSD had 2,016 bars and a classified regime.
+  The query falls back to the global latest row when no market is attached or
+  the primary has no history.
+- `tests/integration/test_dashboard.py`: pins the primary-symbol preference.
+
+---
+
 ## 2026-11-20 — FEED RECOVERY: BOUNDED CLOSED-BAR CATCH-UP
 
 - `app/orchestrator.py`: after a WebSocket gap, `_catch_up_closed_bars` no

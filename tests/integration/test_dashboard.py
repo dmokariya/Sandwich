@@ -152,6 +152,30 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(live["diagnostic"]["code"], "NO_MATCH")
         self.assertIn("35–65", live["diagnostic"]["detail"])
 
+    def test_latest_regime_prefers_the_primary_symbol(self):
+        from types import SimpleNamespace
+        self.ctx.attach_market(
+            SimpleNamespace(primary_symbol="BTCUSD", worker_count=2))
+        self.conn.execute(
+            "INSERT INTO market_regime_history (instrument_symbol,"
+            " candle_open_at, status, regime_id, matched_rule, bars_5m,"
+            " indicators_json, evaluated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("BTCUSD", "2026-11-20T08:10:00.000Z", "CLASSIFIED", "REG-03",
+             "G7", 2016, json.dumps({"adx": "19.1"}),
+             "2026-11-20T08:10:01.000Z"))
+        self.conn.execute(
+            "INSERT INTO market_regime_history (instrument_symbol,"
+            " candle_open_at, status, regime_id, matched_rule, bars_5m,"
+            " indicators_json, evaluated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("ZZZUSD", "2026-11-20T08:15:00.000Z", "INSUFFICIENT_DATA",
+             None, "G7", 25,
+             json.dumps({"diagnostic": {"code": "WARMUP"}}),
+             "2026-11-20T08:15:01.000Z"))
+        live = self.ctx.latest_regime()
+        self.assertEqual(live["instrument_symbol"], "BTCUSD")
+        self.assertEqual(live["status"], "CLASSIFIED")
+        self.assertEqual(live["regime_id"], "REG-03")
+
     def test_closed_trade_risk_and_ledger_endpoints(self):
         import datetime as dt
         opened = dt.datetime.now(dt.timezone.utc)
