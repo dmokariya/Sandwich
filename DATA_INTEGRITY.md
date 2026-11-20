@@ -168,3 +168,15 @@ A direct position's stop and target are checked against the actual fill. If
 slippage moves a long fill above its planned target, both levels are shifted by
 the same planned distances so the position cannot be classified as a winner at
 entry. This is covered by `FillAnchoredPlanTests`.
+
+### Full NAV identity
+Reconciliation values open options from the live underlying index (intrinsic),
+includes entry GST and accrued funding, and reconciles TDS reserves separately.
+The live paper portfolio must satisfy `cash + spot inventory + option
+unrealised = initial + realised - open costs + open unrealised - funding`
+within rounding.
+
+### Native INR routing
+Delta INR spot pairs are held in a separate `SPOT_INR` bucket so symbol
+ordering cannot shadow them with USD pairs. Native INR entry/exit remains
+paise-native and paper-only.

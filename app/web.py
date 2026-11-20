@@ -701,7 +701,11 @@ class Context:
                 valuation = {"total_paise": 0, "items": [],
                              "missing_marks": []}
             try:
-                recon = wallet_module.reconciliation(self.conn, rate)
+                recon = wallet_module.reconciliation(
+                    self.conn, rate,
+                    tickers=getattr(market, "tickers", None)
+                    if market is not None else None,
+                    underlying_marks=prices)
             except Exception as exc:
                 self.log.exception("wallet", "wallet reconciliation failed", exc)
                 recon = {"reconciled": False}

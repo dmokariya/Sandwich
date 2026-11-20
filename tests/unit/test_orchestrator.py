@@ -185,6 +185,40 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.orchestrator.tickers, {})
         self.assertEqual(self.orchestrator.order_books, {})
 
+    def test_open_option_positions_are_not_hydrated_as_candles(self):
+        expiry = (now() + dt.timedelta(hours=12)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        for symbol, instrument_type, strike in (
+                ("BTCUSD", "SPOT", None),
+                ("C-BTC-100000", "CALL", 100_000_000)):
+            self.conn.execute(
+                "INSERT INTO instruments (instrument_symbol, exchange,"
+                " underlying, instrument_type, settlement_currency,"
+                " quote_currency, tick_size_micro_usdt,"
+                " strike_price_micro_usdt, lot_size, contract_multiplier,"
+                " expiry_at, is_active, trading_status)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,1,'operational')",
+                (symbol, "DELTA_INDIA", "BTC", instrument_type, "USDT",
+                 "USDT", 1000, strike, 1, 100_000_000,
+                 expiry if strike else None))
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, status, quantity, contract_multiplier,"
+            " entry_price_micro_usdt, metadata_json)"
+            " VALUES ('o','o','DELTA_INDIA','C-BTC-100000','BTC','CALL',"
+            " 'USDT','OPEN',1,100000000,10000000,'{}')")
+        self.orchestrator.tickers["BTCUSD"] = delta_client.Ticker(
+            symbol="BTCUSD", mark_price_micro_usdt=100_000_000,
+            index_price_micro_usdt=100_000_000,
+            best_bid_micro_usdt=99_900_000, best_ask_micro_usdt=100_100_000,
+            timestamp=expiry, turnover_24h_micro_usdt=1_000_000_000,
+            open_interest_micro_usdt=1_000_000_000,
+            bid_size_contracts=10, ask_size_contracts=10)
+        selected = self.orchestrator._select_dynamic_universe()
+        self.assertIn("BTCUSD", selected)
+        self.assertNotIn("C-BTC-100000", selected)
+
     def test_bar_close_persists_regime_history(self):
         ring = self.orchestrator.rings.setdefault(
             "BTCUSD", CandleRing(self.conn, "BTCUSD"))
@@ -304,8 +338,24 @@ class LifecycleTests(unittest.TestCase):
         events = self.orchestrator.telemetry_snapshot()["events"]
         self.assertTrue(any(
             event["accent"] == "amber"
-            and "Hydration Warning: Public REST retry in 30s" in event["message"]
+            and "Hydration Warning: Public REST retry scheduled"
+            in event["message"]
             for event in events))
+
+    def test_repeated_hydration_failure_is_parked_after_one_warning(self):
+        client = FakeClient(fail_times=100)
+        self.orchestrator._client = client
+        self.orchestrator.rings["BTCUSD"] = CandleRing(self.conn, "BTCUSD")
+        self.orchestrator._backfill_candles()
+        self.orchestrator._backfill_candles()
+        warnings = self.conn.execute(
+            "SELECT COUNT(*) FROM system_logs"
+            " WHERE level='WARNING' AND subsystem='hydration'").fetchone()[0]
+        self.assertEqual(warnings, 1)
+        calls = len(client.calls)
+        self.orchestrator._backfill_candles()
+        self.assertEqual(len(client.calls), calls,
+                         "parked symbol must not be retried every sweep")
 
     def test_hydration_completion_emits_cyan_event(self):
         client = FakeClient(five_minute_candles(200))

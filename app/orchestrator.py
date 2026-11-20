@@ -42,6 +42,7 @@ IST_LABEL = "Asia/Kolkata"
 # The primary execution underlyings retry quickly; a Delta perp outside the
 # frozen register can never resolve an oracle, so it is parked for 30 minutes.
 DISPATCH_RETRY_PRIMARY = 60.0
+HYDRATION_BATCH = 4
 DISPATCH_RETRY_VENUE = 300.0
 DISPATCH_RETRY_DYNAMIC = 1800.0
 
@@ -254,6 +255,8 @@ class Orchestrator:
         self._last_discovery_at: Optional[dt.datetime] = None
         self._exchange_down_until: Dict[str, float] = {}
         self._dispatch_blocked: Dict[str, float] = {}
+        self._hydration_failures: Dict[str, int] = {}
+        self._hydration_blocked: Dict[str, float] = {}
         self._universe_symbols: List[str] = []
         if self._pipeline is None:
             self._pipeline = pipeline.ForwardExecutionPipeline(
@@ -672,32 +675,36 @@ class Orchestrator:
             symbol: len(self.rings[symbol].bars())
             if symbol in self.rings else 0
             for symbol in self.symbols}
+        # A bounded batch keeps one sweep from hammering public REST when a
+        # newly listed symbol has no history. Symbols that fail twice are
+        # parked for their venue's retry window instead of retrying every 30s.
+        fetches = 0
         for symbol in self.symbols:
+            if fetches >= HYDRATION_BATCH:
+                break
             ring = self.rings.get(symbol)
             if ring is None or len(ring.bars()) >= regimes.MAX_BARS:
+                continue
+            if time.monotonic() < self._hydration_blocked.get(symbol, 0.0):
                 continue
             client = self._client_for(symbol)
             if client is None:
                 continue
+            fetches += 1
             try:
                 self._inc_io()
                 candles = client.fetch_candles(
                     venues.venue_symbol(symbol), start, end)
             except Exception as exc:
-                self._log_hydration_failure(symbol, type(exc).__name__)
-                self._emit_event(
-                    "hydration", "amber",
-                    "Hydration Warning: Public REST retry in 30s ({0})".format(
-                        type(exc).__name__))
+                self._note_hydration_failure(symbol, type(exc).__name__)
                 continue
             ring.backfill(candles)
             if len(ring.bars()) < regimes.WARMUP_BARS:
-                detail = "insufficient_bars:{0}".format(len(ring.bars()))
-                self._log_hydration_failure(symbol, detail)
-                self._emit_event(
-                    "hydration", "amber",
-                    "Hydration Warning: Public REST retry in 30s ({0})".format(
-                        detail))
+                self._note_hydration_failure(
+                    symbol, "insufficient_bars:{0}".format(len(ring.bars())))
+            else:
+                self._hydration_failures.pop(symbol, None)
+                self._hydration_blocked.pop(symbol, None)
         if not self.symbols:
             return
         complete = all(
@@ -717,11 +724,27 @@ class Orchestrator:
                 "Public Hydration: {0} five-minute bars ingested for {1}".format(
                     total, names))
 
-    def _log_hydration_failure(self, symbol: str, detail: str) -> None:
-        self.log.warning(
-            "hydration",
-            "public candle hydration incomplete for {0}".format(symbol),
-            {"symbol": symbol, "detail": detail})
+    def _note_hydration_failure(self, symbol: str, detail: str) -> None:
+        """Log once per failure streak, then park with venue-aware backoff."""
+        failures = self._hydration_failures.get(symbol, 0)
+        self._hydration_failures[symbol] = failures + 1
+        if failures == 0:
+            self.log.warning(
+                "hydration",
+                "public candle hydration incomplete for {0}".format(symbol),
+                {"symbol": symbol, "detail": detail})
+            self._emit_event(
+                "hydration", "amber",
+                "Hydration Warning: Public REST retry scheduled ({0})".format(
+                    detail))
+        if failures + 1 >= 2:
+            exchange = venues.exchange_for(symbol)
+            underlying = venues.underlying_for(symbol) or symbol
+            self._hydration_blocked[symbol] = (
+                time.monotonic() + self._dispatch_retry_window(
+                    underlying, exchange))
+            # Next window gets one fresh attempt and one fresh warning.
+            self._hydration_failures[symbol] = 1
 
     def _sync_instruments(self) -> None:
         """Discover every configured venue and persist the multi-venue matrix."""
@@ -1012,9 +1035,12 @@ class Orchestrator:
             "SELECT instrument_symbol, exchange, instrument_type, underlying"
             " FROM instruments WHERE is_active=1 AND paper_eligible=1"
             " AND trading_status='operational'").fetchall()
+        option_symbols = {symbol for symbol, _exchange, instrument_type,
+                          _underlying in rows
+                          if instrument_type in ("CALL", "PUT")}
         open_symbols = {row[0] for row in self.conn.execute(
             "SELECT DISTINCT instrument_symbol FROM positions"
-            " WHERE status <> 'CLOSED'")}
+            " WHERE status <> 'CLOSED'")} - option_symbols
         scored: Dict[str, List[Tuple[int, str]]] = {}
         for symbol, exchange, instrument_type, underlying in rows:
             if instrument_type in ("CALL", "PUT"):
@@ -1064,9 +1090,13 @@ class Orchestrator:
             if symbol not in self.rings:
                 self.rings[symbol] = CandleRing(
                     self.conn, symbol, lock=self._db_lock)
+        option_symbols = {
+            row[0] for row in self.conn.execute(
+                "SELECT instrument_symbol FROM instruments"
+                " WHERE instrument_type IN ('CALL','PUT')")}
         open_symbols = {row[0] for row in self.conn.execute(
             "SELECT DISTINCT instrument_symbol FROM positions"
-            " WHERE status <> 'CLOSED'")}
+            " WHERE status <> 'CLOSED'")} - option_symbols
         for symbol in list(self.rings):
             if symbol not in selected and symbol not in open_symbols:
                 self.rings.pop(symbol, None)

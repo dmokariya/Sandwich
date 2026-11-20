@@ -99,3 +99,75 @@ class InrAllocationTests(unittest.TestCase):
         finally:
             conn.close()
             raw.cleanup()
+
+
+class FullReconciliationTests(unittest.TestCase):
+    """Cash, TDS, option intrinsic marks and NAV must reconcile exactly."""
+
+    def setUp(self):
+        self._raw = tempfile.TemporaryDirectory()
+        self.conn = db.initialise(pathlib.Path(self._raw.name) / "sandwich.db")
+        from app.engine import bootstrap
+        bootstrap.ensure_account(self.conn)
+        wallet.ensure_wallets(self.conn)
+        wallet.sync_account_mirror(self.conn, 8_850)
+        self.rate = 8_850
+
+    def tearDown(self):
+        self.conn.close()
+        self._raw.cleanup()
+
+    def test_closed_option_tds_and_open_option_intrinsic(self):
+        closed_pnl = -5_000_760
+        tds = 760
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, status, quantity, contract_multiplier,"
+            " entry_price_micro_usdt, exit_price_micro_usdt,"
+            " fees_micro_usdt, pnl_micro_usdt, closed_at, metadata_json)"
+            " VALUES ('c-p','c','DELTA_INDIA','C-BTC-62000','BTC','CALL',"
+            " 'USDT','CLOSED',1,100000000,100000000,50000000,1000000,"
+            " ?, '2026-11-20T01:00:00.000Z', '{}')",
+            (closed_pnl + tds,))
+        self.conn.execute(
+            "INSERT INTO score_events (trade_id, strategy_id, regime_id,"
+            " outcome, score_delta, net_pnl_micro_usdt)"
+            " VALUES ('c','STRAT-01','REG-01','LOSS',-5,?)", (closed_pnl,))
+        self.conn.execute(
+            "INSERT INTO tax_reserve_entries (trade_id, currency,"
+            " amount_micro_usdt, rate_e8, basis)"
+            " VALUES ('c','USDT',?,1000000,'TDS_194S')", (tds,))
+        wallet.post(self.conn, venues.DELTA, "USDT", "REALISED_PNL",
+                    closed_pnl, "c")
+
+        metadata = {
+            "side": "BUY", "entry_fee_micro_usdt": 1_000_000,
+            "entry_gst_micro_usdt": 180_000, "strategy_id": "STRAT-01",
+        }
+        import json
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, strike_price_micro_usdt, status,"
+            " quantity, contract_multiplier, entry_price_micro_usdt,"
+            " fees_micro_usdt, metadata_json)"
+            " VALUES ('o-p','o','DELTA_INDIA','C-BTC-62000','BTC','CALL',"
+            " 'USDT',62000000000,'OPEN',1,100000000,100000000,1000000,?)",
+            (json.dumps(metadata),))
+        wallet.post(self.conn, venues.DELTA, "USDT", "ENTRY_FEE",
+                    -1_180_000, "o")
+        wallet.sync_account_mirror(self.conn, self.rate)
+
+        report = wallet.reconciliation(
+            self.conn, self.rate, underlying_marks={"BTC": 62_500_000_000})
+        self.assertTrue(report["reconciled"], report)
+        self.assertEqual(report["nav_difference_micro_usdt"], 0)
+        self.assertEqual(report["score_vs_position_difference_micro_usdt"], 0)
+        self.assertEqual(report["marks_missing"], [])
+
+        # Without an underlying mark the option cannot be valued, so the
+        # report must fail closed instead of inventing a premium.
+        missing = wallet.reconciliation(self.conn, self.rate)
+        self.assertFalse(missing["reconciled"])
+        self.assertEqual(missing["marks_missing"], ["C-BTC-62000"])

@@ -629,14 +629,19 @@ class NativeInrResolverTests(unittest.TestCase):
         conn = db.initialise(pathlib.Path(raw.name) / "sandwich.db")
         try:
             symbol = "BTC_INR"
-            conn.execute(
-                "INSERT INTO instruments (instrument_symbol, exchange, underlying,"
-                " instrument_type, settlement_currency, quote_currency,"
-                " base_currency, tick_size_micro_usdt, lot_size,"
-                " contract_multiplier, is_active, trading_status)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,1,'operational')",
-                (symbol, "DELTA_INDIA", "BTC", "SPOT", "INR", "INR",
-                 "BTC", 100_000, 1, 100_000_000))
+            # A USD spot pair is listed first: the resolver must still route
+            # the bullish native-INR strategy to BTC_INR, not BTCUSD.
+            for name, quote, settlement in (
+                    ("BTCUSD", "USDT", "USDT"), (symbol, "INR", "INR")):
+                conn.execute(
+                    "INSERT INTO instruments (instrument_symbol, exchange,"
+                    " underlying, instrument_type, settlement_currency,"
+                    " quote_currency, base_currency, tick_size_micro_usdt,"
+                    " lot_size, contract_multiplier, is_active,"
+                    " trading_status)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,1,'operational')",
+                    (name, "DELTA_INDIA", "BTC", "SPOT", settlement, quote,
+                     "BTC", 100_000, 1, 100_000_000))
             mark = 6_400_000 * MICRO  # INR micro
             ticker = Ticker(
                 symbol=symbol, mark_price_micro_usdt=mark,
@@ -647,8 +652,18 @@ class NativeInrResolverTests(unittest.TestCase):
                 turnover_24h_micro_usdt=1_000_000_000_000_000,
                 open_interest_micro_usdt=0, bid_size_contracts=1_000,
                 ask_size_contracts=1_000)
+            usd_mark = 64_000 * MICRO
+            usd_ticker = Ticker(
+                symbol="BTCUSD", mark_price_micro_usdt=usd_mark,
+                index_price_micro_usdt=usd_mark,
+                best_bid_micro_usdt=usd_mark - 1_000_000,
+                best_ask_micro_usdt=usd_mark + 1_000_000,
+                timestamp="2026-11-20T12:00:00.000Z",
+                turnover_24h_micro_usdt=1_000_000_000_000_000,
+                open_interest_micro_usdt=0, bid_size_contracts=1_000,
+                ask_size_contracts=1_000)
             resolver = pipeline.ForwardProposalResolver(
-                conn, tickers={symbol: ticker},
+                conn, tickers={symbol: ticker, "BTCUSD": usd_ticker},
                 directions={"STRAT-01": "CALL"})
             resolver.current_time_utc = dt.datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
             from app.domain import regimes, sentinel
@@ -670,7 +685,9 @@ class NativeInrResolverTests(unittest.TestCase):
                 proposals = resolver.resolve_candidate_proposals(
                     regime,
                     {symbol: book(symbol, mark - 640_000_000,
-                                  mark + 640_000_000, size=1_000_000)},
+                                  mark + 640_000_000, size=1_000_000),
+                     "BTCUSD": book("BTCUSD", usd_mark - 1_000_000,
+                                    usd_mark + 1_000_000, size=1_000_000)},
                     sentinel.OracleState(mark, mark, Decimal("1")),
                     ["STRAT-01"],
                     market_views={"DELTA_INDIA:BTC": object()},
@@ -681,6 +698,7 @@ class NativeInrResolverTests(unittest.TestCase):
             parent = direct_proposals[0].direct_parent
             self.assertEqual(parent.settlement_currency, "INR")
             self.assertEqual(parent.leg.quote_currency, "INR")
+            self.assertEqual(parent.leg.instrument_symbol, symbol)
             self.assertLess(parent.leg.mark_micro_usdt, 1_000_000_000)
         finally:
             conn.close()

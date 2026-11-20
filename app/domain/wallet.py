@@ -383,7 +383,9 @@ __all__ = [
 
 
 def reconciliation(conn: sqlite3.Connection, rate_paise: int,
-                    tickers: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                    tickers: Optional[Mapping[str, Any]] = None,
+                    underlying_marks: Optional[Mapping[str, int]] = None
+                    ) -> Dict[str, Any]:
     """Full paper NAV reconciliation.
 
     Checks:
@@ -433,28 +435,48 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
     open_option_unrealized = 0
     open_spot_mark = 0
     open_entry_fees = 0
+    open_funding = 0
     open_count = 0
     marks_missing = []
-    for (trade_id, symbol, instrument_type, settlement, quantity,
-         multiplier, entry_micro, entry_paise, fees_micro,
+    for (trade_id, symbol, underlying, instrument_type, strike, settlement,
+         quantity, multiplier, entry_micro, entry_paise, fees_micro,
          funding_micro, metadata_json) in conn.execute(
-            "SELECT trade_id, instrument_symbol, instrument_type,"
-            " settlement_currency, quantity, contract_multiplier,"
-            " entry_price_micro_usdt, entry_price_paise, fees_micro_usdt,"
-            " funding_micro_usdt, metadata_json FROM positions"
+            "SELECT trade_id, instrument_symbol, underlying, instrument_type,"
+            " strike_price_micro_usdt, settlement_currency, quantity,"
+            " contract_multiplier, entry_price_micro_usdt, entry_price_paise,"
+            " fees_micro_usdt, funding_micro_usdt, metadata_json FROM positions"
             " WHERE status <> 'CLOSED' ORDER BY id"):
         open_count += 1
-        open_entry_fees += int(fees_micro or 0)
         metadata = json.loads(metadata_json or "{}")
+        # Positions.fees_micro_usdt stores the exchange fee only. Cash was
+        # debited fee + GST, so include GST in the open-cost adjustment.
+        open_entry_fees += (int(fees_micro or 0)
+                            + int(metadata.get("entry_gst_micro_usdt") or 0))
+        open_funding += int(funding_micro or 0)
         side = metadata.get("side")
         multiplier = int(multiplier or 0)
         quantity = int(quantity or 0)
         unit = Decimal(quantity) * Decimal(multiplier) / Decimal(EIGHT)
         ticker = (tickers or {}).get(symbol)
+        if ticker is None and ":" in symbol:
+            ticker = (tickers or {}).get(symbol.split(":", 1)[1])
         if ticker is None or multiplier <= 0 or quantity <= 0:
-            marks_missing.append(symbol)
-            continue
-        mark = int(ticker.mark_price_micro_usdt or 0)
+            # Options are marked from the live underlying index exactly as
+            # the position manager does: intrinsic value, never a guessed
+            # premium.
+            mark_value = (underlying_marks or {}).get(str(underlying))
+            if (mark_value and mark_value > 0 and multiplier > 0
+                    and quantity > 0 and str(instrument_type).upper()
+                    in ("CALL", "PUT") and int(strike or 0) > 0):
+                if str(instrument_type).upper() == "CALL":
+                    mark = max(0, int(mark_value) - int(strike))
+                else:
+                    mark = max(0, int(strike) - int(mark_value))
+            else:
+                marks_missing.append(symbol)
+                continue
+        else:
+            mark = int(ticker.mark_price_micro_usdt or 0)
         if instrument_type == "SPOT" and settlement == "INR":
             if rate_paise <= 0:
                 marks_missing.append(symbol)
@@ -483,7 +505,6 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
                 (Decimal(mark - entry) * unit).quantize(Decimal("1")))
             open_unrealized += contribution
             open_option_unrealized += contribution
-        open_unrealized -= int(funding_micro or 0)
 
     closed_pnl = int(conn.execute(
         "SELECT COALESCE(SUM(net_pnl_micro_usdt),0) FROM score_events"
@@ -494,8 +515,12 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
     duplicate_scores = int(conn.execute(
         "SELECT COUNT(*) FROM (SELECT trade_id FROM score_events"
         " GROUP BY trade_id HAVING COUNT(*) > 1)").fetchone()[0])
+    tds_reserved = int(conn.execute(
+        "SELECT COALESCE(SUM(amount_micro_usdt),0)"
+        " FROM tax_reserve_entries").fetchone()[0])
     nav = wallet_cash + open_spot_mark + open_option_unrealized
-    expected_nav = initial + closed_pnl - open_entry_fees + open_unrealized
+    expected_nav = (initial + closed_pnl - open_entry_fees
+                    + open_unrealized - open_funding)
     return {
         "wallet_cash_micro_usdt": wallet_cash,
         "account_cash_micro_usdt": account_cash,
@@ -506,6 +531,8 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
         "unrealised_contribution_micro_usdt": open_unrealized,
         "open_spot_inventory_micro_usdt": open_spot_mark,
         "open_position_entry_fees_micro_usdt": open_entry_fees,
+        "open_funding_micro_usdt": open_funding,
+        "tds_reserved_micro_usdt": tds_reserved,
         "open_positions": open_count,
         "nav_micro_usdt": nav,
         "expected_nav_micro_usdt": expected_nav,
@@ -513,13 +540,15 @@ def reconciliation(conn: sqlite3.Connection, rate_paise: int,
         "ledger_issues": ledger_issues,
         "marks_missing": marks_missing,
         "duplicate_scores": duplicate_scores,
-        "score_vs_position_difference_micro_usdt": closed_pnl - closed_positions_pnl,
+        "score_vs_position_difference_micro_usdt": (
+            closed_pnl + tds_reserved - closed_positions_pnl),
         "reconciled": (wallet_cash == account_cash
                        and not ledger_issues
                        and not marks_missing
                        and duplicate_scores == 0
                        and abs(nav - expected_nav) <= 10
-                       and abs(closed_pnl - closed_positions_pnl) <= 10),
+                       and abs(closed_pnl + tds_reserved
+                               - closed_positions_pnl) <= 10),
     }
 
 

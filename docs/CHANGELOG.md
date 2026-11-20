@@ -1272,3 +1272,10 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 - Stop and target prices for direct instruments are now anchored to the actual depth-aware fill, not only the pre-trade mark. Depth slippage can no longer place a long target below its fill (which caused false `PROFIT_TARGET` exits at a loss).
 - Telemetry warm-up now reports the primary execution underlyings rather than every dynamically discovered symbol still hydrating in the background.
 - Added a regression test for slippage-anchored exit plans.
+
+## 2026-11-20 — FULL RECONCILIATION, INR ROUTING AND QUIET HYDRATION
+- Wallet reconciliation now values open option legs from the live underlying index (intrinsic) exactly as the position manager does, includes entry GST, accounts for TDS reserves and open funding, and attains an exact NAV identity on the live paper portfolio.
+- Native INR spot routing now keeps a separate `SPOT_INR` bucket, so a USD pair listed first can no longer shadow `BTC_INR`/`ETH_INR`/`SOL_INR`/`XRP_INR`.
+- Open option positions are no longer hydrated as if they had 5-minute candles; only candle-bearing instruments enter the ring. This removes the repeated “hydration incomplete” REST retry storm.
+- Hydration is capped at four symbols per sweep and a symbol that fails twice is parked for its venue retry window (60s primary, 300s venue, 30min dynamic). One warning is logged per failure streak.
+- Added tests for full NAV/TDS/option-mark reconciliation, INR-vs-USD spot routing, option-position universe filtering and hydration backoff.

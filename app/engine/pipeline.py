@@ -464,11 +464,19 @@ class ForwardProposalResolver:
                 continue
             exchange = str(row[9] or "DELTA_INDIA")
             bucket = grouped.setdefault((exchange, underlying), {
-                "options": [], "PERP": None, "FUTURE": None, "SPOT": None})
+                "options": [], "PERP": None, "FUTURE": None, "SPOT": None,
+                "SPOT_INR": None})
             if row[2] in universe.OPTION_TYPES:
                 bucket["options"].append(row)
-            elif row[2] in ("PERP", "FUTURE", "SPOT") and bucket[row[2]] is None:
-                bucket[row[2]] = row
+            elif row[2] in ("PERP", "FUTURE", "SPOT"):
+                if bucket[row[2]] is None:
+                    bucket[row[2]] = row
+                # Keep the native INR pair separately: alphabetical symbol
+                # ordering would otherwise always pick the USD pair and the
+                # INR path would never be exercised.
+                if (row[2] == "SPOT" and bucket["SPOT_INR"] is None
+                        and str(row[8] or "").upper() == "INR"):
+                    bucket["SPOT_INR"] = row
         return grouped
 
     def _expiry(self, rows: Sequence[sqlite3.Row], current: dt.datetime,
@@ -739,11 +747,10 @@ class ForwardProposalResolver:
                     exchange == venues.DELTA
                     and spec.strategy_id in ("STRAT-01", "STRAT-12")
                     and direction != "PUT"
-                    and bucket["SPOT"] is not None
-                    and _quote_currency(bucket["SPOT"]) == "INR")
+                    and bucket["SPOT_INR"] is not None)
                 if prefer_inr_spot and "SPOT" in spec.execution_classes:
                     proposal = self._resolve_direct(
-                        spec, underlying, bucket["SPOT"], order_books,
+                        spec, underlying, bucket["SPOT_INR"], order_books,
                         regime, now, direction, key, bar_stamp, entry_path,
                         trigger.names, assessment, exchange)
                 if proposal is None and (
