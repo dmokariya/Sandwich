@@ -676,3 +676,51 @@ class NativeInrResolverTests(unittest.TestCase):
         finally:
             conn.close()
             raw.cleanup()
+
+
+class NativeInrExitTests(unittest.TestCase):
+    def test_native_inr_position_managed_to_target(self):
+        raw = tempfile.TemporaryDirectory()
+        conn = db.initialise(pathlib.Path(raw.name) / "sandwich.db")
+        bootstrap.ensure_account(conn)
+        from app.domain import wallet
+        wallet.ensure_wallets(conn)
+        try:
+            mark = 640_000_000
+            symbol = "BTC_INR"
+            parent = direct.DirectParent(
+                parent_trade_id="inr-managed", strategy_id="STRAT-01",
+                regime_id="REG-01",
+                leg=direct.DirectLeg(
+                    instrument_symbol=symbol, underlying="BTC",
+                    instrument_class="SPOT", side="BUY", quantity=1,
+                    contract_multiplier_e8=10_000, lot_size=1,
+                    book=book(symbol, mark - 10_000, mark + 10_000),
+                    mark_micro_usdt=mark, quote_currency="INR"),
+                margin_required_micro_usdt=100 * MICRO,
+                r_contract_micro_usdt=100 * MICRO,
+                r_plan_micro_usdt=1_000,
+                stop_price_micro_usdt=mark - 20_000,
+                target_price_micro_usdt=mark + 20_000,
+                settlement_currency="INR")
+            direct.execute_direct(conn, parent)
+            ticker = Ticker(
+                symbol=symbol, mark_price_micro_usdt=650_000_000 * 10_000,
+                index_price_micro_usdt=650_000_000 * 10_000,
+                best_bid_micro_usdt=650_000_000 * 10_000 - 1_000_000,
+                best_ask_micro_usdt=650_000_000 * 10_000 + 1_000_000,
+                timestamp="2026-11-20T12:00:00.000Z")
+            closed = position_manager.manage_open_positions(
+                conn, {symbol: ticker},
+                {symbol: book(symbol, 650_000_000 * 10_000 - 1_000_000,
+                              650_000_000 * 10_000 + 1_000_000)},
+                matcher.MatcherConfig(), direct.DirectConfig(),
+                now=dt.datetime(2026, 11, 20, 12, 0, tzinfo=UTC))
+            self.assertEqual(len(closed), 1)
+            self.assertEqual(closed[0].reason, position_manager.TARGET)
+            self.assertEqual(conn.execute(
+                "SELECT status FROM positions WHERE trade_id='inr-managed'"
+            ).fetchone()[0], "CLOSED")
+        finally:
+            conn.close()
+            raw.cleanup()
