@@ -1283,6 +1283,7 @@ classes (e.g. non-USDT cross pairs) remain outside the authorised watchlist.
 ## 2026-11-20 — CHEAP FAIL-CLOSED SECOND LAUNCH
 - Port 6262 is probed before database boot, worker start or candle hydration. A second launch now exits immediately with code 3 instead of initialising the engine, hydrating symbols and competing with the live server.
 - Recorded the live quieting result: the option-hydration storm dropped steady CPU from roughly 90% to roughly 5% on the same portfolio.
+- A second launch now writes one explanatory line, not a traceback.
 
 ## 2026-11-20 — WALLET RECONCILIATION VISIBILITY AND SCOPED L2 FEED
 - Dashboard now shows the full wallet reconciliation (NAV, expected NAV, difference, TDS reserve, open costs, funding, missing marks, duplicate scores and ledger issues), every paper wallet including the INR allocation, and the append-only wallet ledger.

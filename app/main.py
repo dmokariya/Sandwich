@@ -183,10 +183,8 @@ def main() -> int:
     busy = web.port_is_busy(settings)
     if busy is not None:
         logbook.log_exception(
-            "boot", "port {0} unavailable".format(settings.port),
-            web.PortInUseError(
-                "port {0} is busy; Sandwich refuses to fall back to another"
-                " port".format(settings.port)))
+            "boot", "port {0} unavailable: already in use".format(
+                settings.port))
         print("Sandwich refused to start: port {0} is busy; Sandwich refuses"
               " to fall back to another port".format(settings.port),
               file=sys.stderr)
