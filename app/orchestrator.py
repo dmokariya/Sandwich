@@ -48,6 +48,10 @@ HYDRATION_BATCH = 4
 # WebSocket gap; the live feed and the 7-day backfill own the dynamic universe.
 CATCH_UP_BATCH = 8
 CATCH_UP_SECONDS = 5.0
+# A stale WebSocket must never freeze exits. REST tickers are refreshed by the
+# sweep; the L2 book is dropped for open positions so the position manager uses
+# those REST quotes instead of a frozen book.
+FEED_STALE_SECONDS = 30.0
 DISPATCH_RETRY_VENUE = 300.0
 DISPATCH_RETRY_DYNAMIC = 1800.0
 
@@ -267,6 +271,7 @@ class Orchestrator:
         self._hydration_blocked: Dict[str, float] = {}
         self._universe_symbols: List[str] = []
         self._catch_up_cursor = 0
+        self._last_event_at = 0.0
         if self._pipeline is None:
             self._pipeline = pipeline.ForwardExecutionPipeline(
                 conn, sentinel_config, matcher_config,
@@ -320,6 +325,19 @@ class Orchestrator:
                     " WHERE status <> 'CLOSED'")}
         except sqlite3.Error:
             return set()
+
+    def _feed_is_stale(self) -> bool:
+        if self._last_event_at <= 0:
+            return True
+        return (time.monotonic() - self._last_event_at) > FEED_STALE_SECONDS
+
+    def _drop_stale_open_books(self) -> int:
+        """Force open positions onto REST tickers while the WS is stale."""
+        dropped = 0
+        for symbol in self._open_position_symbols():
+            if self.order_books.pop(symbol, None) is not None:
+                dropped += 1
+        return dropped
 
     def _feed_channel_symbols(self) -> Dict[str, List[str]]:
         """Scope each public channel to what it actually needs.
@@ -467,6 +485,7 @@ class Orchestrator:
 
     def _note_feed_event(self, event: Any) -> None:
         """Count one processed public event and record genuine feed latency."""
+        self._last_event_at = time.monotonic()
         age_ms: Optional[int] = None
         stamp = getattr(event, "timestamp", None)
         if isinstance(stamp, str) and stamp:
@@ -2064,6 +2083,13 @@ class Orchestrator:
             direct.accrue_funding(self.conn, self.tickers, now)
         except Exception as exc:
             self.log.exception("horology", "funding accrual failed", exc)
+        if self._feed_is_stale():
+            dropped = self._drop_stale_open_books()
+            if dropped:
+                self.log.warning(
+                    "horology",
+                    "stale feed: using REST quotes for open positions",
+                    {"books_dropped": dropped})
         risk_off = self._risk_off()
         closed = position_manager.manage_open_positions(
             self.conn, self.tickers, self.order_books,

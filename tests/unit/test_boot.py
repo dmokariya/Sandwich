@@ -6,6 +6,7 @@ import pathlib
 import sqlite3
 import tempfile
 import unittest
+from decimal import Decimal
 
 from app import db, state
 from app.config import Settings
@@ -137,6 +138,11 @@ class BootSequenceTests(unittest.TestCase):
             finally:
                 ctx.conn.close()
         self.assertIs(current, Power.POWER_OFF)
+        self.assertEqual(
+            ctx.market.sentinel_config.max_positions_per_underlying, 1)
+        self.assertEqual(
+            ctx.market.sentinel_config.max_daily_loss_pct,
+            Decimal("0.0025"))
         self.assertTrue(attached)
         self.assertTrue(snap["integrity"]["ok"])
         self.assertEqual(audit, 1)

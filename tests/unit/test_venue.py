@@ -19,9 +19,12 @@ def specs():
     return [dc.normalize_instrument(item) for item in raw["products"]]
 
 
+FIXTURE_NOW = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
+
+
 class CapabilityMatrixTests(unittest.TestCase):
     def test_matrix_reports_verified_classes_without_inventing_pairs(self):
-        matrix = venue.capability_matrix(specs())
+        matrix = venue.capability_matrix(specs(), now=FIXTURE_NOW)
         rows = {(row["instrument_class"], row["underlying"]): row
                 for row in matrix["rows"]}
         self.assertTrue(rows[("OPTION", "BTC")]["available"])
@@ -33,7 +36,7 @@ class CapabilityMatrixTests(unittest.TestCase):
         self.assertEqual(rows[("OPTION", "SOL")]["status"], venue.NOT_AVAILABLE)
 
     def test_cross_pairs_are_reported_as_not_listed(self):
-        matrix = venue.capability_matrix(specs())
+        matrix = venue.capability_matrix(specs(), now=FIXTURE_NOW)
         self.assertEqual(matrix["cross_pairs"]["BTCETH"]["status"],
                          venue.NOT_AVAILABLE)
         self.assertEqual(matrix["cross_pairs"]["USDTINR"]["status"],
@@ -41,7 +44,7 @@ class CapabilityMatrixTests(unittest.TestCase):
         self.assertIn("No USDT/INR pair", matrix["cross_pairs"]["USDTINR"]["reason"])
 
     def test_spot_quote_currency_is_inr(self):
-        matrix = venue.capability_matrix(specs())
+        matrix = venue.capability_matrix(specs(), now=FIXTURE_NOW)
         self.assertEqual(matrix["spot_quote_currencies"], ["INR"])
 
     def test_register_is_exact_and_rejects_prefixes(self):

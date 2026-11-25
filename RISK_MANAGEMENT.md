@@ -541,3 +541,19 @@ do not apply to it.
 - Internal wallet balances are separated by exchange. A conversion is recorded
   with its exact rate; an insufficient internal balance is a veto, not an
   overdraft.
+
+---
+
+## AMENDMENT 2026-11-25 — PRODUCTION RISK FLOOR
+
+The frozen Sentinel maximums are unchanged. The production boot in
+`app/main.py` applies a stricter operating floor:
+
+- `max_positions_per_underlying = 1` — one parent per underlying.
+- `max_daily_loss_pct = 0.0025` — 0.25% of start-of-day equity.
+
+The 10% trailing drawdown, the per-strategy cap and all other Sentinel gates are
+unchanged. Rationale: the 2026-11-20–24 paper review produced 129 parents from
+only 35 unique underlying/bar signals; 125 parents were duplicate
+same-underlying exposure and produced 76% of the loss. The tighter floor stays
+in force until a forward paper sample demonstrates positive expectancy.

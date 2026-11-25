@@ -14,6 +14,7 @@ from __future__ import annotations
 import signal
 import sqlite3
 import sys
+from decimal import Decimal
 
 from app import db, integrity, logbook, state, web
 from app.adapters.binance_client import BinancePublicClient
@@ -83,7 +84,13 @@ def create_app(settings: Settings = None,
             venues.BINANCE_FUTURES, timeout=10.0),
     }
     orchestrator = Orchestrator(
-        conn, MARKET_SYMBOLS, sentinel.SentinelConfig(),
+        conn, MARKET_SYMBOLS,
+        # Operational risk floor after the 2026-11-25 loss review: one parent
+        # per underlying and a 0.25% daily loss stop. The Sentinel's documented
+        # maximum envelope (5% / 10% / 8 concurrent) remains unchanged.
+        sentinel.SentinelConfig(
+            max_positions_per_underlying=1,
+            max_daily_loss_pct=Decimal("0.0025")),
         matcher.MatcherConfig(allow_partial=True),
         db_lock=ctx.lock, clients=clients,
         primary_symbol=PRIMARY_SYMBOL, on_update=ctx.publish_dashboard)

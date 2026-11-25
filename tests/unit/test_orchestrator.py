@@ -6,6 +6,7 @@ import json
 import pathlib
 import tempfile
 import threading
+import time
 import unittest
 from decimal import Decimal
 
@@ -184,6 +185,31 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.orchestrator.rings, {})
         self.assertEqual(self.orchestrator.tickers, {})
         self.assertEqual(self.orchestrator.order_books, {})
+
+    def test_stale_feed_drops_open_l2_books(self):
+        self.conn.execute(
+            "INSERT INTO positions (reference, trade_id, exchange,"
+            " instrument_symbol, underlying, instrument_type,"
+            " settlement_currency, status, quantity, contract_multiplier,"
+            " entry_price_micro_usdt, metadata_json)"
+            " VALUES ('stale-book','stale-book','DELTA_INDIA','BTCUSD','BTC',"
+            " 'PERP','USDT','OPEN',1,100000000,10000000,'{}')")
+        try:
+            self.orchestrator.order_books["BTCUSD"] = matcher.OrderBook(
+                "BTCUSD", bids=(matcher.BookLevel(99_000_000, 10),),
+                asks=(matcher.BookLevel(100_000_000, 10),))
+            self.orchestrator.order_books["ETHUSD"] = matcher.OrderBook(
+                "ETHUSD", bids=(matcher.BookLevel(9_000_000, 10),),
+                asks=(matcher.BookLevel(9_100_000, 10),))
+            self.assertTrue(self.orchestrator._feed_is_stale())
+            self.assertEqual(self.orchestrator._drop_stale_open_books(), 1)
+            self.assertNotIn("BTCUSD", self.orchestrator.order_books)
+            self.assertIn("ETHUSD", self.orchestrator.order_books)
+            self.orchestrator._last_event_at = time.monotonic()
+            self.assertFalse(self.orchestrator._feed_is_stale())
+        finally:
+            self.conn.execute(
+                "DELETE FROM positions WHERE trade_id='stale-book'")
 
     def test_closed_bar_recovery_only_scans_execution_symbols(self):
         orchestrator = Orchestrator(

@@ -4,6 +4,25 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-25 — RISK FLOOR, STALE-FEED EXITS AND WATCHDOG
+
+- `app/main.py`: production boot now applies `max_positions_per_underlying=1`
+  and `max_daily_loss_pct=0.0025` (0.25% of start-of-day equity). The Sentinel's
+  documented maximum envelope is unchanged.
+- `app/orchestrator.py`: tracks the last public event and, when the WebSocket is
+  stale for more than 30 s, drops the frozen L2 books for open position symbols
+  so the position manager uses the REST-refreshed tickers instead. Stops are
+  no longer silently skipped across a feed gap.
+- `scripts/watchdog.sh` and `make watchdog`: one-shot health check that kills
+  the process on `127.0.0.1:6262` and starts one fresh instance when
+  `/api/health` does not answer within five seconds. It never touches other
+  projects or ports.
+- `RISK_MANAGEMENT.md`: owner amendment recording the production floor.
+- `tests/unit/test_boot.py`, `tests/unit/test_orchestrator.py`: pin the risk
+  values and the stale-book drop.
+
+---
+
 ## 2026-11-20 — DASHBOARD: PRIMARY REGIME CARD
 
 - `app/web.py`: `latest_regime` now prefers the attached orchestrator's

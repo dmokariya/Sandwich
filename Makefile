@@ -30,5 +30,8 @@ run:
 backup:
 	$(PYTHON) tools/backup.py
 
+watchdog:
+	bash scripts/watchdog.sh
+
 smoke:
 	$(PYTHON) -m unittest tests.smoke.test_live_server_smoke tests.smoke.test_port_6262_smoke -v
