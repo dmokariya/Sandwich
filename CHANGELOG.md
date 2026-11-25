@@ -4,6 +4,23 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-25 — OWNER DECISION: RESEARCH PAUSE (TAKE_BREAK)
+
+- The deduplicated 2026-11-20–24 paper sample is 35 unique underlying/bar
+  signals: 2 wins / 33 losses, −4.94 USDT. The raw 129 parents are not
+  independent observations and cannot attribute edge to individual strategies.
+- The autotrader is in `TAKE_BREAK`. Workers, candle rings, regimes,
+  assessments, the funnel and the dashboard remain live; new dispatch is
+  disabled.
+- No strategy is culled. The strategy register, the observational score/LCB
+  law and all 120 strategy/regime buckets remain intact. This is a state
+  decision, not a statistical suspension.
+- Resume only after a forward sample under the one-parent-per-underlying and
+  0.25% daily-loss floor demonstrates positive expectancy. The owner performs
+  the `POWER_ON → AUTOTRADER_RUNNING` transition from the dashboard.
+
+---
+
 ## 2026-11-25 — RISK FLOOR, STALE-FEED EXITS AND WATCHDOG
 
 - `app/main.py`: production boot now applies `max_positions_per_underlying=1`
