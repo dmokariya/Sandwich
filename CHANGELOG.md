@@ -13,6 +13,10 @@ All notable changes are recorded here. Dates are UTC.
   stale for more than 30 s, drops the frozen L2 books for open position symbols
   so the position manager uses the REST-refreshed tickers instead. Stops are
   no longer silently skipped across a feed gap.
+- `app/orchestrator.py`: the four frozen perpetuals and the Delta INR pairs are
+  always retained in the dynamic universe and in the public feed scope. A
+  discovery sweep that cannot score their tickers can no longer leave the feed
+  empty and fail auto-start with `READ_ONLY_VIOLATION`.
 - `scripts/watchdog.sh` and `make watchdog`: one-shot health check that kills
   the process on `127.0.0.1:6262` and starts one fresh instance when
   `/api/health` does not answer within five seconds. It never touches other

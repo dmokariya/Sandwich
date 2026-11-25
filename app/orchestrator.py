@@ -350,6 +350,10 @@ class Orchestrator:
         exists.
         """
         delta = set(self._delta_symbols())
+        # Core symbols are unconditional: a discovery gap must never leave the
+        # public feed empty and fail the boot.
+        delta.update(universe.PERPETUAL_SYMBOLS.values())
+        delta.update(venues.DELTA_SPOT_WATCHLIST)
         options = set(self._option_symbols)
         inr = set(self._inr_symbols)
         open_symbols = {
@@ -1181,6 +1185,11 @@ class Orchestrator:
     def _apply_dynamic_universe(self) -> None:
         """Add rings for new selections and retire symbols with no exposure."""
         selected = set(self._universe_symbols or self.symbols)
+        # The frozen execution core must never disappear because a discovery
+        # sweep could not score its ticker. Without this, an empty Delta
+        # selection leaves the public feed with no symbols and auto-start dies.
+        selected.update(universe.PERPETUAL_SYMBOLS.values())
+        selected.update(venues.DELTA_SPOT_WATCHLIST)
         for symbol in selected:
             if symbol not in self.rings:
                 self.rings[symbol] = CandleRing(

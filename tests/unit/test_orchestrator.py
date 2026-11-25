@@ -186,6 +186,13 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.orchestrator.tickers, {})
         self.assertEqual(self.orchestrator.order_books, {})
 
+    def test_feed_scope_retains_core_symbols_without_a_dynamic_selection(self):
+        self.orchestrator.symbols = []
+        scopes = self.orchestrator._feed_channel_symbols()
+        self.assertIn("BTCUSD", scopes["v2/ticker"])
+        self.assertIn("BTCUSD", scopes["candlestick_5m"])
+        self.assertIn("BTCUSD", scopes["l2_updates"])
+
     def test_stale_feed_drops_open_l2_books(self):
         self.conn.execute(
             "INSERT INTO positions (reference, trade_id, exchange,"
