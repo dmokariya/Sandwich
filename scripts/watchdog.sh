@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One-shot liveness check for Sandwich.
 #
-# Schedule this from cron or launchd, for example every minute:
+# Install as a launchd job (every 60 s): make watchdog-install
+# Or schedule the one-shot manually, for example every minute:
 #   * * * * * /Users/dinesh/Documents/Apps/Sandwich/scripts/watchdog.sh
 #
 # If /api/health does not answer within five seconds, the process listening on
@@ -9,6 +10,7 @@
 # touched; other projects on this machine are never signalled.
 set -u
 
+export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd "$(dirname "$0")/.." || exit 1
 
 if curl -fsS -m 5 http://127.0.0.1:6262/api/health >/dev/null 2>&1; then

@@ -21,6 +21,9 @@ All notable changes are recorded here. Dates are UTC.
   the process on `127.0.0.1:6262` and starts one fresh instance when
   `/api/health` does not answer within five seconds. It never touches other
   projects or ports.
+- `scripts/com.sandwich.watchdog.plist` and `make watchdog-install`: the
+  launchd agent runs the check every 60 s. The installed job is local to
+  this machine and only signals port 6262.
 - `RISK_MANAGEMENT.md`: owner amendment recording the production floor.
 - `tests/unit/test_boot.py`, `tests/unit/test_orchestrator.py`: pin the risk
   values and the stale-book drop.
