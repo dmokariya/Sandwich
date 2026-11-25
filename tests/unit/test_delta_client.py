@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import threading
 import unittest
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app.adapters import delta_client as dc
 
@@ -303,6 +305,37 @@ class WebSocketFeedTests(unittest.TestCase):
         self.assertTrue(fin)
         self.assertEqual(opcode, 0x1)
         self.assertEqual(payload, b'{"type":"v2/ticker"}')
+
+
+class BodyLimitTests(unittest.TestCase):
+    def test_public_payload_above_five_megabytes_is_accepted(self):
+        # Delta /v2/products crossed the old 5 MB ceiling on 2026-11-24 and
+        # discovery failed until the 12:00 UTC option expiry shrank it.
+        body = ('{"result":"' + "x" * (6 * 1024 * 1024) + '"}').encode("utf-8")
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            text = dc._urllib_get(
+                "http://127.0.0.1:{0}/products".format(
+                    server.server_address[1]), 10.0)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+        self.assertGreater(len(text), 5 * 1024 * 1024)
 
 
 if __name__ == "__main__":

@@ -847,18 +847,29 @@ class Orchestrator:
         products_all: List[Any] = []
         tickers_all: List[Any] = []
         adapter_rejections: List[Dict[str, Any]] = []
+        failed: Dict[str, str] = {}
+        succeeded: List[str] = []
         for exchange, client in clients.items():
             if not self._exchange_available(exchange):
                 continue
             try:
                 self._inc_io()
                 products = client.fetch_products()
+                if not products:
+                    raise ValueError("venue returned no products")
                 self._inc_io()
                 tickers = client.fetch_tickers()
             except Exception as exc:
+                detail = "{0}: {1}".format(
+                    type(exc).__name__, str(exc)[:160])
+                failed[exchange] = detail
+                self.log.exception(
+                    "discovery", "venue discovery failed", exc,
+                    {"exchange": exchange})
                 self._mark_api_failure(exchange)
-                self._mark_exchange_health(exchange, False, type(exc).__name__)
+                self._mark_exchange_health(exchange, False, detail)
                 continue
+            succeeded.append(exchange)
             self._mark_api_success(exchange)
             self._mark_exchange_health(exchange, True, "", len(products))
             adapter_rejections.extend(getattr(client, "rejections", []) or [])
@@ -953,7 +964,15 @@ class Orchestrator:
         try:
             with self._db_lock:
                 self.conn.execute("BEGIN IMMEDIATE")
-                self.conn.execute("UPDATE instruments SET is_active = 0")
+                # Only a venue that answered may retire its own rows. A
+                # failed fetch must not deactivate that venue's instruments,
+                # or one outage empties the feed and the dynamic universe.
+                if succeeded:
+                    placeholders = ",".join("?" for _ in succeeded)
+                    self.conn.execute(
+                        "UPDATE instruments SET is_active = 0"
+                        " WHERE exchange IN ({0})".format(placeholders),
+                        tuple(succeeded))
                 for spec in products_all:
                     underlying = universe.normalize_underlying(spec.underlying)
                     exchange_name = str(spec.exchange or venues.DELTA)
@@ -1108,6 +1127,10 @@ class Orchestrator:
                 "discovery", "instrument persistence failed", exc)
             return
         for exchange_name in clients:
+            if exchange_name in failed:
+                # Keep the fetch error that was recorded above; overwriting it
+                # with NO_PERSISTED_INSTRUMENTS hid a 21-hour Delta outage.
+                continue
             count = persisted_by_exchange.get(exchange_name, 0)
             self._mark_exchange_health(
                 exchange_name, count > 0,

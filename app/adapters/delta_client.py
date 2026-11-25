@@ -35,7 +35,11 @@ MICRO_USDT = 1_000_000
 PAISE = 100
 SATOSHI = 100_000_000
 BAR_SECONDS = 300
-MAX_BODY_BYTES = 5 * 1024 * 1024
+# Public REST responses are bounded, but Delta's /v2/products grows with the
+# options that are currently listed (it crossed 5 MB on 2026-11-24 and blocked
+# discovery until the 12:00 UTC expiry shrank it). Keep a generous ceiling so
+# a normal listing cycle cannot silently disable a venue.
+MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_WS_MESSAGE_BYTES = 1 * 1024 * 1024
 
 PUBLIC_PATHS = frozenset({

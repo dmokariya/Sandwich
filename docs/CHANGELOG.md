@@ -4,6 +4,26 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-25 — DISCOVERY 3.0.17: PAYLOAD CEILING AND VENUE ISOLATION
+
+- `app/adapters/delta_client.py`: raise the public REST body ceiling from 5 MB
+  to 32 MB. Delta `/v2/products` grows as options are listed; it crossed the
+  5 MB ceiling on 2026-11-24, so Delta discovery returned zero products for
+  ~21 hours until the 12:00 UTC expiry shrank the payload. The error was
+  invisible because the failure reason was overwritten with
+  `NO_PERSISTED_INSTRUMENTS`.
+- `app/orchestrator.py`: a failed venue fetch no longer deactivates that
+  venue's instruments. Only exchanges that answered retire their own rows, so
+  one venue outage cannot empty the feed or the dynamic universe. Fetch
+  failures are logged with a traceback and the health row keeps the real
+  error. An empty product list is treated as a failure, not a successful
+  empty market.
+- `tests/unit/test_delta_client.py`: a 6 MB public payload is accepted.
+- `tests/unit/test_engine3.py`: a failed Delta fetch preserves its active
+  instruments and health detail while another venue still persists.
+
+---
+
 ## 2026-11-25 — OWNER DECISION: RESEARCH PAUSE (TAKE_BREAK)
 
 - The deduplicated 2026-11-20–24 paper sample is 35 unique underlying/bar

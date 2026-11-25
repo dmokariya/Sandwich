@@ -412,6 +412,76 @@ class PersistenceAndDynamicUniverseTests(unittest.TestCase):
             "SELECT COUNT(*) FROM instruments WHERE instrument_symbol='FAKE:GOOD'"
         ).fetchone()[0], 1)
 
+    def test_failed_venue_keeps_its_instruments_and_error(self):
+        from app.orchestrator import Orchestrator
+        from app.domain import sentinel, venues
+        from app.engine import matcher
+        from app.adapters import delta_client as dc
+
+        self.conn.execute(
+            "INSERT INTO instruments (instrument_symbol, exchange, underlying,"
+            " instrument_type, settlement_currency, quote_currency,"
+            " base_currency, tick_size_micro_usdt, lot_size,"
+            " contract_multiplier, is_active, trading_status)"
+            " VALUES ('BTCUSD','DELTA_INDIA','BTC','PERP','USDT','USDT',"
+            "'BTC',1,1,1,1,'operational')")
+
+        class FailingClient:
+            def fetch_products(self):
+                raise dc.TransportError(
+                    "TRANSPORT_ERROR", "response exceeds size limit")
+
+        good_spec = self._spec(
+            "BINANCE_SPOT:BNB_USDT", exchange="BINANCE_SPOT")
+
+        class GoodClient:
+            def __init__(self):
+                self.spec = good_spec
+                self.ticker = dc.Ticker(
+                    symbol="BINANCE_SPOT:BNB_USDT",
+                    mark_price_micro_usdt=100_000_000,
+                    index_price_micro_usdt=100_000_000,
+                    best_bid_micro_usdt=99_990_000,
+                    best_ask_micro_usdt=100_010_000,
+                    timestamp="2026-11-20T12:00:00.000Z",
+                    exchange="BINANCE_SPOT")
+
+            def fetch_products(self):
+                return (self.spec,)
+
+            def fetch_tickers(self):
+                return (self.ticker,)
+
+            def fetch_ticker(self, symbol):
+                return self.ticker
+
+        orchestrator = Orchestrator(
+            self.conn, ["BTCUSD"], sentinel.SentinelConfig(),
+            matcher.MatcherConfig(),
+            clients={venues.DELTA: FailingClient(),
+                     venues.BINANCE_SPOT: GoodClient()},
+            primary_symbol="BTCUSD")
+        orchestrator._sync_instruments()
+
+        # A failed Delta fetch must not deactivate the Delta instruments.
+        active = self.conn.execute(
+            "SELECT is_active FROM instruments"
+            " WHERE instrument_symbol='BTCUSD'").fetchone()[0]
+        self.assertEqual(active, 1)
+
+        status, error = self.conn.execute(
+            "SELECT status, last_error FROM exchange_health"
+            " WHERE exchange='DELTA_INDIA'").fetchone()
+        self.assertEqual(status, "DEGRADED")
+        self.assertIn("TransportError", error)
+        self.assertNotIn("NO_PERSISTED_INSTRUMENTS", error)
+
+        logged = self.conn.execute(
+            "SELECT metadata_json FROM system_logs"
+            " WHERE message='venue discovery failed'"
+            " ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIn('"exchange": "DELTA_INDIA"', logged[0])
+
     def test_dynamic_selection_exceeds_twenty_eight_instruments(self):
         from app.orchestrator import Orchestrator
         from app.domain import sentinel
