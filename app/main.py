@@ -37,9 +37,13 @@ def start_autotrader(conn: sqlite3.Connection) -> state.Power:
 
     POWER_ON is a transient step, not an operating mode. The four states and
     the POWER_OFF guard are unchanged; the app simply does not idle in ON.
+    ``TAKE_BREAK`` is an owner decision: a restart must not resume trading
+    behind the owner's back, so the break survives boot unchanged.
     """
     current = state.load(conn)
-    if current in (state.Power.POWER_OFF, state.Power.TAKE_BREAK):
+    if current is state.Power.TAKE_BREAK:
+        return current
+    if current is state.Power.POWER_OFF:
         current = state.transition(
             conn, state.Power.POWER_ON,
             audit_context="source=BOOT auto_start")

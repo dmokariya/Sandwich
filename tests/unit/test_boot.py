@@ -111,7 +111,7 @@ class BootSequenceTests(unittest.TestCase):
         self.assertTrue(any(
             "POWER_ON->AUTOTRADER_RUNNING" in item for item in audit))
 
-    def test_start_autotrader_resumes_from_break(self) -> None:
+    def test_start_autotrader_preserves_an_owner_break(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             conn = db.initialise(pathlib.Path(raw) / "sandwich.db")
             try:
@@ -119,9 +119,11 @@ class BootSequenceTests(unittest.TestCase):
                 state.transition(conn, Power.AUTOTRADER_RUNNING)
                 state.transition(conn, Power.TAKE_BREAK)
                 final = start_autotrader(conn)
+                stored = state.load(conn)
             finally:
                 conn.close()
-        self.assertIs(final, Power.AUTOTRADER_RUNNING)
+        self.assertIs(final, Power.TAKE_BREAK)
+        self.assertIs(stored, Power.TAKE_BREAK)
 
     def test_clean_boot_starts_powered_off_and_records_integrity(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

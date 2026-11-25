@@ -18,9 +18,13 @@ All notable changes are recorded here. Dates are UTC.
   failures are logged with a traceback and the health row keeps the real
   error. An empty product list is treated as a failure, not a successful
   empty market.
+- `app/main.py`: a persisted `TAKE_BREAK` now survives a restart. Auto-start
+  no longer overrides an owner pause; the break keeps workers and assessments
+  live while dispatch stays disabled.
 - `tests/unit/test_delta_client.py`: a 6 MB public payload is accepted.
 - `tests/unit/test_engine3.py`: a failed Delta fetch preserves its active
   instruments and health detail while another venue still persists.
+- `tests/unit/test_boot.py`: boot from `TAKE_BREAK` stays in `TAKE_BREAK`.
 
 ---
 
