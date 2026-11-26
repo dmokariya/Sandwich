@@ -4,6 +4,35 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-11-27 — STARTUP HANDSHAKE: BIND BEFORE WARM-UP
+
+- `app/main.py`: the loopback port is now bound before the seven-day candle
+  warm-up and worker start. `create_app` gained `start_lifecycle=False`, and
+  `serve` runs `activate_lifecycle` only after `web.build_server` has opened
+  127.0.0.1:6262. PowerStation treats an open port as the start signal; the
+  previous 28-60 s bind delay made it record a healthy boot as failed and
+  spawn a duplicate, which then failed with `PortInUseError`.
+- `app/main.py`: the lifecycle activation and boot report are separate helpers
+  so the same power-on, `POWER_OFF` recovery and audit behaviour runs either
+  inline (tests) or after the bind (production).
+- `app/adapters/delta_client.py`: `fetch_ticker` rejects a `null` result with a
+  structured `ResponseError`. Delta returns `result: null` for expired
+  contracts, so the boot exit review raised `TypeError` while settling the
+  three 2026-11-26 BTC options.
+- `scripts/watchdog.sh`: read-only. It reports `/api/health` and exits 1 when
+  unhealthy; it never kills a process or starts an instance. PowerStation is
+  the only lifecycle owner. `scripts/com.sandwich.watchdog.plist` and the
+  `make watchdog-install` target are removed; the installed launchd job was
+  unloaded. The 60 s watchdog was racing boot and spawning duplicate copies.
+- `com.sandwich.server`: launchd override re-enabled so PowerStation can
+  bootstrap the dedicated server agent again.
+- `tests/unit/test_boot.py`: deferred lifecycle leaves the app `POWER_OFF` with
+  zero workers; `serve` calls build_server before activation.
+- `tests/unit/test_delta_client.py`: a `null` ticker result is a clean
+  `ResponseError`.
+
+---
+
 ## 2026-11-25 — DISCOVERY 3.0.17: PAYLOAD CEILING AND VENUE ISOLATION
 
 - `app/adapters/delta_client.py`: raise the public REST body ceiling from 5 MB

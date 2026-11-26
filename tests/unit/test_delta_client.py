@@ -250,6 +250,18 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(dc.ResponseError):
             client.fetch_tickers()
 
+    def test_expired_instrument_null_ticker_is_a_clean_response_error(self):
+        # Delta answers {"success": true, "result": null} once a contract has
+        # expired. The exit review must skip it, not trip on a None payload.
+        transport = FakeTransport({
+            "/v2/tickers/C-BTC-63400-261126": {
+                "success": True, "result": None},
+        })
+        client = dc.DeltaPublicClient(transport=transport)
+        with self.assertRaises(dc.ResponseError) as caught:
+            client.fetch_ticker("C-BTC-63400-261126")
+        self.assertIn("missing", str(caught.exception))
+
 
 class FakeConnection:
     def __init__(self, messages, fail=False):

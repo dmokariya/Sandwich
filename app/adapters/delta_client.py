@@ -622,6 +622,13 @@ class DeltaPublicClient:
             if not payload:
                 raise ResponseError("RESPONSE_ERROR", "empty ticker result")
             payload = payload[0]
+        if not isinstance(payload, Mapping):
+            # Delta returns {"success": true, "result": null} once an
+            # instrument expires. Fail cleanly instead of tripping inside
+            # normalize_ticker while the exit review is closing the position.
+            raise ResponseError(
+                "RESPONSE_ERROR",
+                "ticker result missing for {0}".format(symbol))
         return normalize_ticker(payload)
 
     def fetch_candles(self, symbol: str, start: Any, end: Any,

@@ -5,7 +5,7 @@ Order is deliberate and fail-closed:
 1. load settings (port must be 6262, host must be loopback);
 2. verify protected document hashes;
 3. initialise SQLite (WAL + FULL) and record the verdict;
-4. bind 127.0.0.1:6262 and serve.
+4. bind 127.0.0.1:6262 before the warm-up, then power on and serve.
 
 Any failure stops the process. There is no fallback port and no degraded mode.
 """
@@ -55,7 +55,14 @@ def start_autotrader(conn: sqlite3.Connection) -> state.Power:
 
 
 def create_app(settings: Settings = None,
-               auto_start: bool = True) -> web.Context:
+               auto_start: bool = True,
+               start_lifecycle: bool = True) -> web.Context:
+    """Build the process context.
+
+    ``start_lifecycle=False`` leaves the orchestrator idle so ``serve`` can
+    bind the loopback port before the seven-day warm-up runs. The production
+    entrypoint always defers it; tests keep the one-call default.
+    """
     settings = settings or load_settings()
 
     report = integrity.check(settings.manifest_path,
@@ -100,6 +107,20 @@ def create_app(settings: Settings = None,
         primary_symbol=PRIMARY_SYMBOL, on_update=ctx.publish_dashboard)
     ctx.attach_market(orchestrator)
     ctx.attach_lifecycle(orchestrator.sync_state)
+    if start_lifecycle:
+        activate_lifecycle(ctx, orchestrator, conn, auto_start=auto_start)
+        report_boot(ctx)
+    return ctx
+
+
+def activate_lifecycle(ctx: web.Context, orchestrator: Orchestrator,
+                       conn: sqlite3.Connection,
+                       auto_start: bool = True) -> None:
+    """Power on and start the workers, or sync an idle lifecycle.
+
+    Deliberately separate from ``create_app``: the port is bound first, so a
+    supervisor never mistakes the seven-day warm-up for a dead process.
+    """
     current = state.load(conn)
     if auto_start:
         # A launched application is a trading application: power on and start
@@ -108,50 +129,66 @@ def create_app(settings: Settings = None,
         try:
             current = start_autotrader(conn)
             orchestrator.sync_state(current)
+            return
         except Exception as exc:
             ctx.log.exception(
                 "boot", "auto-start lifecycle failed", exc,
                 {"action": "forced POWER_OFF"})
-            try:
-                state.transition(conn, state.Power.POWER_OFF,
-                                 audit_context="source=BOOT lifecycle_failure")
-            except Exception as inner:
-                ctx.log.exception(
-                    "boot", "POWER_OFF recovery after boot failure failed",
-                    inner)
-    elif current is not state.Power.POWER_OFF:
+            _force_power_off(ctx, conn)
+            return
+    if current is not state.Power.POWER_OFF:
         try:
             orchestrator.sync_state(current)
         except Exception as exc:
             ctx.log.exception(
                 "boot", "lifecycle sync failed", exc,
                 {"action": "forced POWER_OFF"})
-            try:
-                state.transition(conn, state.Power.POWER_OFF,
-                                 audit_context="source=BOOT lifecycle_failure")
-            except Exception as inner:
-                ctx.log.exception(
-                    "boot", "POWER_OFF recovery after sync failure failed",
-                    inner)
+            _force_power_off(ctx, conn)
+
+
+def _force_power_off(ctx: web.Context, conn: sqlite3.Connection) -> None:
+    try:
+        state.transition(conn, state.Power.POWER_OFF,
+                         audit_context="source=BOOT lifecycle_failure")
+    except Exception as inner:
+        ctx.log.exception(
+            "boot", "POWER_OFF recovery after boot failure failed", inner)
+
+
+def report_boot(ctx: web.Context) -> None:
+    """Log and print the boot summary once the lifecycle is actually up."""
     snap = ctx.snapshot()
+    integrity = snap["integrity"]
     ctx.log.info("boot", "Sandwich booted", {
-        "db": str(settings.db_path),
-        "port": settings.port,
+        "db": str(ctx.settings.db_path),
+        "port": ctx.settings.port,
         "state": snap["state"]["app_power_state"],
-        "integrity": report.ok,
+        "integrity": integrity["ok"],
         "counts": snap["counts"],
     })
-    print("Sandwich boot: db={0}".format(settings.db_path))
-    print("  integrity: PASS ({0} documents)".format(report.checked))
+    print("Sandwich boot: db={0}".format(ctx.settings.db_path))
+    print("  integrity: {0} ({1} documents)".format(
+        "PASS" if integrity["ok"] else "FAIL", integrity["checked"]))
     print("  state: {0}".format(snap["state"]["app_power_state"]))
     print("  counts: {0}".format(snap["counts"]))
-    return ctx
 
 
-def serve(ctx: web.Context) -> None:
+def serve(ctx: web.Context, activate=None) -> None:
+    """Bind 127.0.0.1:6262 before any slow boot work, then serve.
+
+    Supervisors (PowerStation, launchd) use an open port as the liveness
+    signal. Binding here keeps the 28-60s warm-up inside their wait window
+    instead of reporting the app as off and spawning a duplicate.
+    """
     server = web.build_server(ctx.settings, ctx)
     print("  listening: http://{0}:{1}".format(
         ctx.settings.host, ctx.settings.port))
+    if activate is not None:
+        try:
+            activate()
+        except BaseException:
+            server.server_close()
+            raise
 
     def shutdown(_signum, _frame):
         raise KeyboardInterrupt
@@ -202,7 +239,7 @@ def main() -> int:
         return 3
 
     try:
-        ctx = create_app(settings)
+        ctx = create_app(settings, start_lifecycle=False)
     except (db.BootError, ConfigError) as exc:
         logbook.log_exception("boot", "Sandwich refused to start", exc)
         print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
@@ -212,8 +249,12 @@ def main() -> int:
         print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)
         return 1
 
+    def activate() -> None:
+        activate_lifecycle(ctx, ctx.market, ctx.conn, auto_start=True)
+        report_boot(ctx)
+
     try:
-        serve(ctx)
+        serve(ctx, activate=activate)
     except web.PortInUseError as exc:
         logbook.log_exception("boot", "port 6262 unavailable", exc)
         print("Sandwich refused to start: {0}".format(exc), file=sys.stderr)

@@ -7,8 +7,9 @@ import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
+from unittest import mock
 
-from app import db, state
+from app import db, main, state, web
 from app.config import Settings
 from app.main import create_app, start_autotrader
 from app.state import Power
@@ -197,6 +198,48 @@ class BootSequenceTests(unittest.TestCase):
             finally:
                 conn.close()
         self.assertEqual(fired, 1)
+
+
+class StartupHandshakeTests(unittest.TestCase):
+    """The port must open before the expensive warm-up starts.
+
+    PowerStation treats an open port as the start signal. Binding after the
+    seven-day hydration made it mark a healthy boot as failed and spawn a
+    duplicate.
+    """
+
+    def test_create_app_can_defer_the_lifecycle_until_after_bind(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            ctx = create_app(settings_for(pathlib.Path(raw)),
+                             auto_start=True, start_lifecycle=False)
+            try:
+                current = state.load(ctx.conn)
+                workers = ctx.snapshot()["state"]["workers"]
+            finally:
+                ctx.conn.close()
+        self.assertIs(current, Power.POWER_OFF)
+        self.assertEqual(workers, 0)
+
+    def test_serve_binds_before_it_activates_the_lifecycle(self) -> None:
+        calls = []
+
+        class FakeServer:
+            def serve_forever(self) -> None:
+                calls.append("serve")
+
+            def server_close(self) -> None:
+                calls.append("close")
+
+        with tempfile.TemporaryDirectory() as raw:
+            ctx = create_app(settings_for(pathlib.Path(raw)),
+                             start_lifecycle=False)
+            with mock.patch.object(
+                    web, "build_server",
+                    side_effect=lambda *_: (calls.append("bind"),
+                                            FakeServer())[1]), \
+                    mock.patch.object(main.signal, "signal"):
+                main.serve(ctx, activate=lambda: calls.append("activate"))
+        self.assertEqual(calls[:3], ["bind", "activate", "serve"])
 
 
 if __name__ == "__main__":
