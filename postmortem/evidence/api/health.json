@@ -1,0 +1,1 @@
+{"app": "Sandwich", "integrity": {"checked": 19, "failures": [], "ok": true}, "mode": "SCAFFOLD_ONLY", "ok": true, "port": 6262, "state": {"app_power_state": "AUTOTRADER_RUNNING", "workers": 64, "workers_allowed": true}}

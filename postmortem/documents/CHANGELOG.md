@@ -4,6 +4,37 @@ All notable changes are recorded here. Dates are UTC.
 
 ---
 
+## 2026-12-04 — PROJECT CLOSED: FINAL EVIDENCE AND POSTMORTEM
+
+- The project is closed. The runtime was placed in `POWER_OFF`
+  (`AUTOTRADER_RUNNING -> POWER_OFF`, `resources_torn_down: true`), the
+  `com.sandwich.server` launchd job was unloaded, and the process was stopped.
+  Port 6262 is free; 0 positions were open; `shutdown_clean = 1`.
+- Final closed-trade evidence: 509 positions, 482 scored (41 WIN / 425 LOSS /
+  16 SCRATCH), 8.51% win rate, profit factor 0.110, net
+  **−81.533841 USDT** on a 21,299.435028 USDT starting NAV (−0.383%), on
+  10,000 USDT trading capital (−0.816%).
+- Loss concentration: `SOLUSD` −53.68 USDT (65.9%); `STRAT-15` and `STRAT-02`
+  together −60.68 USDT (74.4%). Fees were 17.12 USDT; gross trading P&L before
+  fees was still −64.25 USDT.
+- The documented `TAKE_BREAK` resume gate was not met. Trading resumed on
+  2026-11-25T14:15Z after a two-hour pause and continued to 2026-12-04. This is
+  recorded as a governance finding in the postmortem.
+- Operational evidence: 2,812 ERROR rows, overwhelmingly public-feed crashes;
+  the final feed crash at 2026-12-04T09:44:09Z left the process listening and
+  reporting healthy with a dead feed thread. v3.0.17/v3.0.18 discovery and
+  watchdog fixes are recorded above.
+- Final verification: `make test` = 453 tests, OK, 28.010 s; `make verify` =
+  all doctrine gates passed (19/19 protected hashes, 19/19 mirrors) on the
+  pre-archive tree; `PRAGMA integrity_check = ok`; one verified backup written.
+- Final state frozen in `postmortem/`: `POSTMORTEM.md`, `EVIDENCE.md`,
+  `evidence/queries.sql`, `evidence/final_metrics.json`, final `/api/*`
+  snapshots, and the moved root specifications under `documents/`.
+- No strategy, execution, risk or state-machine behaviour changed by this
+  entry. It records the closure and its evidence only.
+
+---
+
 ## 2026-11-27 — STARTUP HANDSHAKE: BIND BEFORE WARM-UP
 
 - `app/main.py`: the loopback port is now bound before the seven-day candle

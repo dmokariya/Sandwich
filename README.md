@@ -1,118 +1,67 @@
-# SANDWICH
+# SANDWICH — CLOSED
 
-Sandwich is a deterministic local paper-execution engine for crypto derivatives
-on Delta Exchange India. The governance baseline fixes the venue, 24/7 lifecycle,
-twenty BTC/ETH strategy contracts, six-regime waterfall, fee/funding model, risk
-sentinel and multi-asset integer ledger. The runtime still contains no domain
-implementation: the specifications are frozen in documentation, while public
-ingestion, execution and scoring remain Phase 2 work.
+**Status:** CLOSED on 2026-12-04
+**Mode:** paper only, public data only, no private endpoints
+**Final lifecycle state:** `POWER_OFF`, 0 open positions
+**Final paper NAV:** 21,217.901187 USDT
 
-- **Runtime:** scaffold on Python 3.9+; Phase 2 target Python 3.11+ (ADR-001)
-- **Address:** `http://localhost:6262` (`127.0.0.1:6262`, fixed)
-- **Venue:** Delta Exchange India, public read-only REST/WebSocket data
-- **Database:** SQLite, WAL mode, `synchronous = FULL`, paise/micro-USDT/satoshi integers
-- **Backups:** `~/Dashboard/TradingBackups/Sandwich/`
-- **Mode:** `PAPER_ONLY` / documentation freeze `0.3.0-INIT`
-- **Lifecycle on this Mac:** PowerStation (`com.sandwich.server`) may only start
-  and stop the process; it never changes `POWER_ON`/`POWER_OFF` and calls no
-  endpoint inside Sandwich
+Sandwich was a deterministic local paper-execution engine for crypto derivatives
+on Delta Exchange India and Binance public market data. It ran live from
+2026-11-20 to 2026-12-04, executed 509 closed paper trades, and was closed after
+a negative forward sample.
 
----
+## Final result
 
-## QUICK START
+| Measure | Result |
+|---|---|
+| Closed paper trades | 509 (482 scored) |
+| WIN / LOSS / SCRATCH | 41 / 425 / 16 |
+| Win rate | 8.51% |
+| Net P&L | **−81.533841 USDT** |
+| Return on 10,000 USDT trading capital | −0.816% |
+| Return on total starting NAV | −0.383% |
+| Fees | 17.118029 USDT |
+| Profit factor | 0.110 |
+| Positive trading days | 2 of 14 |
 
-```bash
-cp .env.example .env          # optional; defaults already point at 6262
-make verify                   # doctrine gates
-make test                     # unit + doctrine + smoke tests
-make run                      # http://127.0.0.1:6262
-```
+The engine did what it was designed to do. The strategy hypothesis did not
+survive contact with the market: two short-horizon strategies produced 74% of
+the loss, and the SOL perpetual alone produced 66%.
 
-Health check:
+## Read the closure record first
 
-```bash
-curl -s http://127.0.0.1:6262/api/health
-```
+Everything that matters is under [`postmortem/`](postmortem/README.md):
 
-One verified backup:
+- [`postmortem/POSTMORTEM.md`](postmortem/POSTMORTEM.md) — findings, root
+  causes, lessons and disposition.
+- [`postmortem/EVIDENCE.md`](postmortem/EVIDENCE.md) — raw metrics,
+  reconciliation, daily P&L and operational incidents.
+- [`postmortem/evidence/queries.sql`](postmortem/evidence/queries.sql) — every
+  figure reproduced from the database.
+- [`postmortem/documents/`](postmortem/documents/) — the moved governance and
+  specification documents, including the full changelog.
 
-```bash
-make backup
-```
+## Why it closed
 
----
+The closure is a decision, not a crash. The engine produced negative expectancy
+after costs across the full sample, including the period after the discovery
+and execution-math defects were fixed. The documented `TAKE_BREAK` resume gate
+(a forward sample with positive expectancy) was not met, and a dead feed thread
+could leave a healthy-looking process with no market data. Continuing would
+have generated more correlated observations of the same negative edge.
 
-## WHAT IS INCLUDED
+## What remains
 
-| Area | Location | State |
-|---|---|---|
-| Loopback server, fixed port | `app/main.py`, `app/web.py` | Implemented |
-| PowerGate state machine | `app/state.py` | Implemented |
-| SQLite WAL + FULL harness | `app/db.py`, `db/` | Implemented |
-| Protected-document hashing | `app/integrity.py`, `protected.manifest.json` | Implemented |
-| Secret redaction | `app/redaction.py` | Implemented |
-| Backup / restore / prune | `app/backup.py`, `tools/backup.py` | Implemented |
-| CI doctrine gates | `tools/ci/verify.py` | Implemented |
-| Read-only Delta REST/WS adapter | `app/adapters/delta_client.py` | Implemented (Step 2) |
-| PowerStation state webhook | `POST /api/power/state` | Implemented (Step 3) |
-| G0–G7 regime classifier | `app/domain/regimes.py` | Implemented (Phase 3.1) |
-| 20 bounded option contracts | `app/domain/strategies.py` | Implemented (Phase 3.2) |
-| Layer 4 risk Sentinel | `app/domain/sentinel.py` | Implemented (Phase 3.3) |
-| Experience scorecard | `app/engine/scorecard.py` | Implemented (Phase 4.1) |
-| Synthetic paper matcher | `app/engine/matcher.py` | Implemented (Phase 4.2) |
-| Session horology | `app/engine/horology.py` | Implemented (Phase 4.3) |
-| Candidate dispatch pipeline | `app/engine/pipeline.py` | Implemented (Phase 4.4) |
-| Live orchestration | `app/orchestrator.py` | Implemented (Phase 5.1) |
-| Visual identity assets | `app/static/*.svg`, `style.css` | Implemented (Phase 5.2) |
-| Reactive dashboard | `app/templates/index.html`, `app/static/app.js` | Implemented (Phase 5.3) |
-| Live bootstrap and cutover | `app/engine/bootstrap.py`, `app/main.py`, `tests/smoke/` | Implemented (Phase 5.4) |
-| Domain execution logic | — | Deliberately absent |
+The engine code (`app/`), tests (`tests/`), migrations (`db/`), static assets and
+tooling remain in the repository as an archive. Frozen governance documents are
+still pinned in `protected.manifest.json` under `docs/`. The database and logs
+are local and ignored by git.
+
+**Do not restart this engine expecting a different result.** A revival needs a
+new hypothesis, a new out-of-sample period and a hard resume gate. See
+`postmortem/POSTMORTEM.md` §11.
 
 ---
 
-## DOCUMENTATION
-
-Start with `SANDWICH_CONSTITUTION.md` (`1.0.0-LOCKED`), then
-`PROJECT_OVERVIEW.md`, `LEARNING_ENGINE.md`, `RISK_MANAGEMENT.md`,
-`MARKET_REGIMES.md`, `ARCHITECTURE.md`, `DECISIONS.md` and
-`OPEN_QUESTIONS.md`. Operational detail lives in `DEVELOPMENT_GUIDE.md`,
-`DATABASE_SCHEMA.md`, `BACKUP_AND_RECOVERY.md` and `BACKUP.md`. Every root
-specification is mirrored byte-identically under `docs/`; `make verify` fails on
-drift.
-
----
-
-## BACKUP
-
-Canonical rules live in `~/Dashboard/TradingBackups/BACKUP-RULES.md`. This
-project uses one checksummed zip per run in
-`~/Dashboard/TradingBackups/Sandwich/`, never loose files and never `.env`.
-See `BACKUP.md` for the exact command and `BACKUP_AND_RECOVERY.md` for the full
-restore procedure.
-
----
-
-## Active engine (amendment 2.0.0)
-
-Sandwich now evaluates `BTCUSD`, `ETHUSD`, `SOLUSD` and `XRPUSD` independently,
-publishes a directional assessment for every closed five-minute bar, selects an
-option, perpetual or spot paper expression, and manages every open position with
-executable stop/target/trail/time/expiry exits. Capacity is 20 concurrent
-parents, bounded by the eleven Sentinel gates and a 50-entry IST-day objective.
-See `INSTRUMENT_UNIVERSE.md`, `DATA_INTEGRITY.md`, `RISK_MANAGEMENT.md` §2C–2D
-and `EXECUTION_SPECIFICATION.md`.
-
-Read-only dashboard endpoints: `/api/dashboard`, `/api/intelligence`,
-`/api/telemetry/status`. Control remains `POST /api/power/state` (loopback,
-`source=POWERSTATION`) and `POST /api/state` (loopback same-origin).
-
----
-
-## Engine 3.0 (multi-venue)
-
-Public read-only adapters cover Delta Exchange India, Binance Spot and Binance
-USDⓈ-M Futures. The engine discovers instruments, hydrates a 28-symbol
-five-minute watchlist, ranks opportunities across the universe, executes paper
-options/perpetuals/futures/USDT-equivalent spot, and maintains an internal
-INR/USDT/USD/crypto wallet. See `INSTRUMENT_UNIVERSE.md`, `DATA_INTEGRITY.md`,
-`RISK_MANAGEMENT.md` §2E and `LEARNING_ENGINE.md`.
+*Built 2026-11-19 → archived 2026-12-04. 60 commits, 15,782 lines of engine
+code, 8,753 lines of tests, 453 passing tests at closure.*
