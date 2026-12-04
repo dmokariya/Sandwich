@@ -1,6 +1,6 @@
 # SANDWICH — CLOSED
 
-**Status:** CLOSED on 2026-12-04
+**Status:** CLOSED and local files deleted on 2026-12-04
 **Mode:** paper only, public data only, no private endpoints
 **Final lifecycle state:** `POWER_OFF`, 0 open positions
 **Final paper NAV:** 21,217.901187 USDT
@@ -28,18 +28,26 @@ The engine did what it was designed to do. The strategy hypothesis did not
 survive contact with the market: two short-horizon strategies produced 74% of
 the loss, and the SOL perpetual alone produced 66%.
 
-## Read the closure record first
+## Where the record now lives
 
-Everything that matters is under [`postmortem/`](postmortem/README.md):
+The postmortem, evidence and moved specifications live **outside this
+repository** under the workspace postmortem archive:
 
-- [`postmortem/POSTMORTEM.md`](postmortem/POSTMORTEM.md) — findings, root
-  causes, lessons and disposition.
-- [`postmortem/EVIDENCE.md`](postmortem/EVIDENCE.md) — raw metrics,
-  reconciliation, daily P&L and operational incidents.
-- [`postmortem/evidence/queries.sql`](postmortem/evidence/queries.sql) — every
-  figure reproduced from the database.
-- [`postmortem/documents/`](postmortem/documents/) — the moved governance and
-  specification documents, including the full changelog.
+```text
+~/Dashboard/Postmortem/Sandwich/
+  POSTMORTEM.md      findings, root causes, lessons and disposition
+  EVIDENCE.md        raw metrics, reconciliation, daily P&L, incidents
+  SHUTDOWN.md        shutdown order and deletion record
+  README.md          archive guide
+  documents/         governance and specification documents, incl. CHANGELOG
+  evidence/          queries.sql, final_metrics.json, /api snapshots, backup zip
+  environment/       archived com.sandwich.server.plist
+```
+
+Start with `~/Dashboard/Postmortem/Sandwich/POSTMORTEM.md`. The frozen
+governance documents remain pinned by SHA-256 in `protected.manifest.json` and
+are still mirrored under `docs/` in this repository; `docs/CHANGELOG.md` carries
+the closure entry.
 
 ## Why it closed
 
@@ -50,18 +58,24 @@ and execution-math defects were fixed. The documented `TAKE_BREAK` resume gate
 could leave a healthy-looking process with no market data. Continuing would
 have generated more correlated observations of the same negative edge.
 
-## What remains
+## Repository contents
 
-The engine code (`app/`), tests (`tests/`), migrations (`db/`), static assets and
-tooling remain in the repository as an archive. Frozen governance documents are
-still pinned in `protected.manifest.json` under `docs/`. The database and logs
-are local and ignored by git.
+The engine code (`app/`), tests (`tests/`), migrations (`db/`) and tooling remain
+in git history and on the remote as the code archive. The root specification
+files and the full changelog were moved into the Dashboard archive; their
+pinned mirrors remain under `docs/`.
+
+The local project directory, database, logs, `.env`, launchd plist and old
+backup folder were deleted on 2026-12-04. No Sandwich process, port 6262
+listener or launchd job remains. The final database backup is preserved at
+`~/Dashboard/Postmortem/Sandwich/evidence/Sandwich-backup-20261204-094812.zip`
+(SHA-256 `669bc571f405462104eed986a519a037f566ae09bd726aff59df9fe541fc90b4`).
 
 **Do not restart this engine expecting a different result.** A revival needs a
 new hypothesis, a new out-of-sample period and a hard resume gate. See
-`postmortem/POSTMORTEM.md` §11.
+`POSTMORTEM.md` §11 in the archive.
 
 ---
 
-*Built 2026-11-19 → archived 2026-12-04. 60 commits, 15,782 lines of engine
-code, 8,753 lines of tests, 453 passing tests at closure.*
+*Built 2026-11-19 → closed and deleted 2026-12-04. 60 commits, 15,782 lines of
+engine code, 8,753 lines of tests, 453 passing tests at closure.*
